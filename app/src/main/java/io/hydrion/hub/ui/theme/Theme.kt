@@ -35,6 +35,7 @@ object HubStyle {
     val PageMargin = 16.dp
     val ControlIcon = 20.dp
     val ComposerActionDiameter = 32.dp
+    internal val ExpandedChatComposerInset = 12.dp
 }
 
 private val NightColors = darkColorScheme(

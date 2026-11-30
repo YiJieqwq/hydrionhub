@@ -465,7 +465,7 @@ internal fun HubComposer(
     }
     // An empty folded chat uses the same physical bottom and side margin. Keep the parked draft's dock.
     val restingInset = if (chat) lerp(34.dp, 35.dp, rowGate) else 35.dp
-    val expandedSide = if (chat) 12.dp else 12.25.dp
+    val expandedSide = if (chat) HubStyle.ExpandedChatComposerInset else 12.25.dp
     val normalSide = lerp(restingInset, expandedSide, expansion)
     // Bottom insets have already been consumed by the host. A parked draft keeps its dock.
     val compactGap = (restingInset - with(density) { nav.toDp() }).coerceAtLeast(8.dp)

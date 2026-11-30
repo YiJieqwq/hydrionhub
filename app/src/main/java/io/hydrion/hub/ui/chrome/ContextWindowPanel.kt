@@ -17,6 +17,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -129,7 +131,8 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
     val exact = stringResource(R.string.context_used_of, usage.tokens?.let(numbers::exact) ?: unknown, limit?.let(numbers::exact) ?: unknownLimit)
     val share = usage.share(usage.tokens)?.let(numbers::share)
     val parts = remember(usage) { ContextPart.entries.filter { it != ContextPart.Unattributed || usage.count(it) != null } }
-    Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 14.dp, vertical = 10.dp)) {
+    Column(Modifier.fillMaxWidth().summaryScrollbar(scroll, colors.onSurfaceVariant)
+        .verticalScroll(scroll).padding(horizontal = 14.dp, vertical = 10.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.context_window), Modifier.weight(1f), fontSize = 17.sp,
                 lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
@@ -194,6 +197,23 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
             }
         }
     }
+}
+
+/** Draw on the viewport. Its native scroll state already owns touch and accessibility. */
+private fun Modifier.summaryScrollbar(scroll: ScrollState, ink: Color) = drawWithContent {
+    drawContent()
+    val overflow = scroll.maxValue
+    if (overflow <= 0 || overflow == Int.MAX_VALUE || size.height <= 0f) return@drawWithContent
+    val thickness = 3.dp.toPx()
+    val x = size.width - 4.dp.toPx() - thickness
+    val top = minOf(16.dp.toPx(), size.height / 4f)
+    val track = size.height - 2f * top
+    val visibleFraction = size.height / (size.height + overflow)
+    val thumb = (track * visibleFraction).coerceAtLeast(minOf(thickness, track))
+    val offset = (track - thumb) * (scroll.value.toFloat() / overflow).coerceIn(0f, 1f)
+    val radius = CornerRadius(thickness / 2f)
+    drawRoundRect(ink.copy(alpha = .22f), Offset(x, top), Size(thickness, track), radius)
+    drawRoundRect(ink.copy(alpha = .86f), Offset(x, top + offset), Size(thickness, thumb), radius)
 }
 
 @Composable

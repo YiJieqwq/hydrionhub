@@ -48,6 +48,7 @@ import io.hydrion.hub.ui.ChatPanelMotionMillis
 import io.hydrion.hub.ui.messages.LocalMessageStyle
 import io.hydrion.hub.ui.messages.timelineScheme
 import io.hydrion.hub.ui.theme.HubShapes
+import io.hydrion.hub.ui.theme.HubStyle
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -119,20 +120,25 @@ internal fun ContextWindowOverlay(state: ContextWindowState, usage: ContextUsage
         val density = LocalDensity.current
         val ltr = LocalLayoutDirection.current == LayoutDirection.Ltr
         val roomFromPill = with(density) { (if (ltr) maxWidth - anchor.left.toDp() else anchor.right.toDp()) - gutter }
-        // Keep the summary on the title's leading edge. Shift it into the gutter only when
-        // that edge would leave too little room for the labels and token amounts.
+        // The title-anchored footprint still determines the panel's right edge.
         val preferredWidth = if (state.preview) 396.dp else roomFromPill.coerceIn(240.dp, 288.dp)
-        val width = minOf(preferredWidth, maxWidth - gutter * 2)
+        val anchoredWidth = minOf(preferredWidth, maxWidth - gutter * 2)
         val top = with(density) { anchor.bottom.toDp() } + 4.dp
-        val height = if (state.preview) maxHeight - top - 4.dp else minOf(384.dp, maxHeight - top - 12.dp)
-        if (width <= 0.dp || height <= 0.dp) return@BoxWithConstraints
-        val left = with(density) {
+        val height = maxHeight - top - (if (state.preview) 4.dp else 12.dp)
+        if (anchoredWidth <= 0.dp || height <= 0.dp) return@BoxWithConstraints
+        val anchoredLeft = with(density) {
             val preferred = when {
-                state.preview -> anchor.center.x - width.toPx() / 2
+                state.preview -> anchor.center.x - anchoredWidth.toPx() / 2
                 ltr -> anchor.left
-                else -> anchor.right - width.toPx()
+                else -> anchor.right - anchoredWidth.toPx()
             }
-            preferred.coerceIn(gutter.toPx(), (maxWidth - gutter - width).toPx().coerceAtLeast(gutter.toPx()))
+            preferred.coerceIn(gutter.toPx(), (maxWidth - gutter - anchoredWidth).toPx().coerceAtLeast(gutter.toPx()))
+        }
+        val left = if (state.preview) anchoredLeft else with(density) { HubStyle.ExpandedChatComposerInset.roundToPx().toFloat() }
+        val width = if (state.preview) anchoredWidth else with(density) {
+            // Layout rounds the offset and width separately, including at fractional densities.
+            val right = anchoredLeft.roundToInt() + anchoredWidth.roundToPx()
+            (right - left.roundToInt()).toDp()
         }
         DisposableEffect(state) { onDispose { state.panel = Rect.Zero } }
         val source = anchor.translate(-left, 0f)

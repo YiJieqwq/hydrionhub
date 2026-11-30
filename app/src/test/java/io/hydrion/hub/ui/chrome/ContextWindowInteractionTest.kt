@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.os.Looper
 import android.view.View
 import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -34,6 +35,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.util.ReflectionHelpers
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 // Seed only Robolectric's private app directory before the normal Activity restores its workspace.
@@ -77,6 +79,38 @@ class ContextWindowInteractionTest {
     private fun tag(name: String) = screen.onNodeWithTag(name, useUnmergedTree = true)
     private fun part(type: ContextPart) = screen.onNodeWithTag("context-part-" + type.name)
     private fun chip() = tag("conversation-chip")
+    private fun summaryScroll() = screen.onNode(hasScrollAction() and hasAnyAncestor(hasTestTag("context-window")), useUnmergedTree = true)
+
+    private data class ScrollInk(val track: IntRange, val thumb: IntRange) {
+        val visibleShare get() = (thumb.last - thumb.first + 1f) / (track.last - track.first + 1f)
+    }
+
+    /** Sample the painted edge against its adjacent empty padding, clear of text and the token bar. */
+    private fun scrollbarInk(): ScrollInk? {
+        val panel = tag("context-window").fetchSemanticsNode().boundsInWindow.roundToIntRect()
+        val density = screen.density.density
+        return screen.runOnIdle {
+            val bitmap = screen.activity.window.decorView.drawToBitmap()
+            try {
+                val x = (panel.right - 5.5f * density).toInt()
+                val background = (panel.right - 10.5f * density).toInt()
+                val inset = (14f * density).roundToInt()
+                val track = mutableListOf<Int>()
+                val thumb = mutableListOf<Int>()
+                for (y in panel.top + inset until panel.bottom - inset) {
+                    val difference = abs(Color.red(bitmap.getPixel(x, y)) - Color.red(bitmap.getPixel(background, y)))
+                    if (difference > 10) track += y
+                    if (difference > 75) thumb += y
+                }
+                if (track.isEmpty()) null else {
+                    assertTrue("Visible rail without a thumb", thumb.isNotEmpty())
+                    ScrollInk(track.first()..track.last(), thumb.first()..thumb.last())
+                }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+    }
     private fun awaitText(text: String) {
         try {
             screen.waitUntil(10000) {
@@ -120,9 +154,13 @@ class ContextWindowInteractionTest {
         val panel = tag("context-window").fetchSemanticsNode().boundsInRoot
         assertTrue("anchor=$anchor panel=$panel", panel.top >= anchor.bottom && panel.left <= anchor.center.x && panel.right >= anchor.center.x)
         val density = screen.density.density
-        assertEquals(anchor.left, panel.left, 1f)
-        assertEquals(288f, panel.width / density, 1f)
-        assertTrue(panel.height / density <= 385f)
+        assertEquals(12f * density, panel.left, 1f)
+        assertEquals("v45 right edge on a 407 dp window", anchor.left + 288f * density, panel.right, 1f)
+        assertTrue("Enough room to show more than the previous cap", panel.height > 384f * density)
+        assertEquals(0f, summaryScroll().fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].maxValue(), 0f)
+        screen.onNodeWithText("Context Management").assertIsDisplayed()
+        assertNull("Fully visible summary must have no painted scrollbar", scrollbarInk())
+        println("Full summary: x=" + panel.left / density + ".." + panel.right / density + " dp, height=" + panel.height / density + " dp")
         assertEquals(anchor, chip().fetchSemanticsNode().boundsInRoot)
         val bar = tag("context-segments").fetchSemanticsNode().boundsInRoot
         val bitmap = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
@@ -170,9 +208,9 @@ class ContextWindowInteractionTest {
             val anchor = chip().fetchSemanticsNode().boundsInRoot
             tapChip()
             val panel = bounds("context-window")
-            assertEquals(anchor.left, panel.left, 1f)
+            assertEquals(12f * density, panel.left, 1f)
+            assertEquals("v45 right edge on a 320 dp window", 308f * density, panel.right, 1f)
             assertEquals(anchor.bottom + 4f * density, panel.top, 1f)
-            assertTrue("narrow popover: $panel", panel.width < screen.onRoot().fetchSemanticsNode().boundsInRoot.width * .85f)
             assertTrue("panel=$panel editor=$editor", editor.top - panel.bottom >= 12f * density - 1f)
             assertEquals(editor, bounds("composer-capsule"))
             assertEquals(message, bounds("message-turn-Reading-a"))
@@ -183,6 +221,8 @@ class ContextWindowInteractionTest {
         keyboard(0)
         val closedEditorTop = bounds("composer-capsule").top
         val closedHeight = openAndMeasure("IME hidden")
+        val parkedPanelLeft = bounds("context-window").left
+        assertTrue("The folded editor is inset further", parkedPanelLeft < bounds("composer-capsule").left)
         field.performTouchInput { click() }
         tag("context-window").assertDoesNotExist()
         field.assertIsFocused().performTextReplacement("Keep editing this draft")
@@ -191,7 +231,13 @@ class ContextWindowInteractionTest {
         keyboard(260)
         assertTrue("IME inset must actually move the editor", bounds("composer-capsule").top < closedEditorTop - 180f * density)
         val openHeight = openAndMeasure("IME shown")
+        assertEquals("Both opened summaries use the actual expanded composer edge", bounds("composer-capsule").left, parkedPanelLeft, 1f)
         assertTrue(openHeight < closedHeight)
+        val range = summaryScroll().fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+        assertEquals(0f, range.value(), 0f)
+        val first = requireNotNull(scrollbarInk()) { "Scrollbar missing before first scroll" }
+        assertEquals(first.track.first.toFloat(), first.thumb.first.toFloat(), 2f)
+        assertEquals(openHeight / (openHeight + range.maxValue()), first.visibleShare, .025f)
         assertEquals(caret, field.assertIsFocused().fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
         field.performTextInput("!")
         tag("context-window").assertIsDisplayed()
@@ -200,11 +246,27 @@ class ContextWindowInteractionTest {
         val smaller = bounds("context-window")
         assertTrue(smaller.height < openHeight)
         assertTrue(smaller.bottom <= bounds("composer-capsule").top - 12f * density + 1f)
+        val top = requireNotNull(scrollbarInk())
+        assertTrue(top.visibleShare < first.visibleShare)
+        val scroll = summaryScroll()
+        scroll.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, range.maxValue() / 2) }
+        val middle = requireNotNull(scrollbarInk())
+        assertEquals(.5f, range.value() / range.maxValue(), .02f)
+        assertEquals(top.track, middle.track)
+        assertEquals((middle.track.first + middle.track.last) / 2f, (middle.thumb.first + middle.thumb.last) / 2f, 2f)
+        assertEquals(top.visibleShare, middle.visibleShare, .025f)
+        scroll.performTouchInput { swipeUp() }
+        val bottom = requireNotNull(scrollbarInk())
+        assertEquals(range.maxValue(), range.value(), 1f)
+        assertEquals(bottom.track.last.toFloat(), bottom.thumb.last.toFloat(), 2f)
+        screen.onNodeWithText("Context Management").assertIsDisplayed()
+        println("Painted scrollbar: first=" + first.thumb + ", resized=" + top.thumb +
+            ", middle=" + middle.thumb + ", bottom=" + bottom.thumb + ", track=" + bottom.track)
 
         val preview = screen.onNodeWithText("Context preview")
         preview.performScrollTo().assertIsDisplayed().performTouchInput { click() }
         tag("context-preview").assertIsDisplayed()
-        assertTrue("The preview keeps its reading width", bounds("context-window").width > smaller.width)
+        assertEquals("The preview keeps its previous reading width", 296f * density, bounds("context-window").width, 1f)
         back()
         field.assertIsFocused().assertTextContains("Keep! editing this draft")
         screen.onNodeWithText("Context Management").performScrollTo().assertIsDisplayed().performTouchInput { click() }
