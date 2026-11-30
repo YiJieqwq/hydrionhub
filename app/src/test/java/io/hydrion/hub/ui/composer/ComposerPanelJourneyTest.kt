@@ -436,6 +436,19 @@ class ComposerPanelJourneyTest {
 
     private fun reloadModels() = ui.runOnIdle { ProviderStore(vm.getApplication<android.app.Application>()).backupCatalog() }
 
+    private fun assertRoundModelMark(option: SemanticsNodeInteraction) {
+        val box = option.fetchSemanticsNode().boundsInWindow
+        val density = ui.density.density
+        val pixels = windowFrame()
+        fun sample(dx: Float, dy: Float) = pixels.getPixel((box.left + (12 + dx) * density).roundToInt(),
+            (box.center.y + dy * density).roundToInt())
+        val background = sample(15f, 0f)
+        fun ink(x: Float, y: Float) = ColorUtils.calculateContrast(sample(x, y), background) > 1.5
+        assertTrue("The mark paints its upper arc", (7..10).any { ink(0f, -it.toFloat()) })
+        for (x in listOf(-8f, 8f)) for (y in listOf(-8f, 8f))
+            assertFalse("The circular mark leaves its corners clear", ink(x, y))
+    }
+
     @Test fun longPressModelEditorSavesThreeTabsAndDiscardsLaterChanges() {
         val profile = ModelProfile(type = ModelType.Chat, externalId = "orchard-v1", input = setOf("text", "image"),
             output = setOf("text"), abilities = setOf("reasoning"), levels = listOf("Low", "High"),
@@ -461,6 +474,14 @@ class ComposerPanelJourneyTest {
         capture("model-editor-basic")
         modelField(R.string.model_id).performTextReplacement("orchard-v2")
         modelField(R.string.model_name).performTextReplacement("Orchard notes")
+        val video = modelOption(R.string.model_io_video, UiRole.Checkbox)
+        val pdf = ui.onNode(hasText("PDF") and SemanticsMatcher.expectValue(SemanticsProperties.Role, UiRole.Checkbox))
+        video.performScrollTo().assertIsOff()
+        assertRoundModelMark(video)
+        video.performTouchInput { click(percentOffset(.85f, .5f)) }.assertIsOn()
+        assertRoundModelMark(video)
+        pdf.performScrollTo().assertIsOff().performClick().assertIsOn()
+        video.performScrollTo().assertIsOn().performClick().assertIsOff()
         modelField(R.string.model_window).performScrollTo().assertTextContains("4096")
         assertEquals(titleY, modelText(R.string.model_edit).fetchSemanticsNode().boundsInRoot.top, 1f)
         modelOption(R.string.model_tab_reasoning, UiRole.Tab).performClick()
@@ -480,7 +501,7 @@ class ComposerPanelJourneyTest {
         ui.onNodeWithContentDescription(ui.activity.getString(R.string.model_save)).performClick()
         tag("chat-model-search-field").assertTextContains("orchard")
         val edited = model.copy(name = "Orchard notes", profile = profile.copy(
-            externalId = "orchard-v2", defaultLevel = "High", imageLinks = true))
+            externalId = "orchard-v2", input = profile.input + "pdf", defaultLevel = "High", imageLinks = true))
         assertEquals(edited, saved(vm.providers))
         val persisted = edited.copy(profile = edited.profile.copy(headers = mapOf("X-Sample" to "")))
         assertEquals(persisted, reloadModels().providers.single { it.id == provider.id }.models.single())
@@ -494,9 +515,12 @@ class ComposerPanelJourneyTest {
         longPressModel(route)
         modelField(R.string.model_id).assertTextContains("orchard-v2")
         modelField(R.string.model_name).assertTextContains("Orchard notes")
+        video.performScrollTo().assertIsOff()
+        pdf.performScrollTo().assertIsOn()
         modelOption(R.string.model_tab_reasoning, UiRole.Tab).performClick()
         modelText(R.string.model_default_level).performScrollTo().performClick()
         modelOption(R.string.model_high, UiRole.RadioButton).assertIsSelected()
+        modelOption(R.string.model_low, UiRole.RadioButton).assertIsNotSelected()
         modelOption(R.string.model_low, UiRole.RadioButton).performClick()
         modelOption(R.string.model_tab_advanced, UiRole.Tab).performClick()
         modelOption(R.string.model_remote_images, UiRole.Switch).performScrollTo().assertIsOn().performClick().assertIsOff()

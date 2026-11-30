@@ -15,6 +15,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -139,8 +140,7 @@ internal fun ModelChoice(label: String, value: String, options: List<Pair<String
                         onChange(key)
                     }).heightIn(min = 48.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(text, Modifier.weight(1f))
-                        if (key == value) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.primary)
+                        if (key == value) ModelSelectionMark(true, Modifier.size(18.dp))
                     }
                 }
             }
@@ -155,10 +155,16 @@ internal fun ModelChecks(options: List<Pair<String, String>>, selected: Collecti
         Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox, onValueChange = { onClick(key) })
             .heightIn(min = 44.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked, onCheckedChange = null)
+            ModelSelectionMark(checked, Modifier.size(24.dp))
             Text(label, fontSize = 15.sp)
         }
     }
+}
+
+@Composable
+internal fun ModelSelectionMark(selected: Boolean, modifier: Modifier) {
+    Icon(if (selected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked, null, modifier,
+        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 internal val profileIcons = listOf("chat" to R.string.model_type_chat, "image" to R.string.model_io_image, "bolt" to R.string.model_bolt, "code" to R.string.model_code,

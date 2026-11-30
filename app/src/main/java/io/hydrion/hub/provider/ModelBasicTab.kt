@@ -84,7 +84,7 @@ internal fun ModelBasicTab(draft: ModelEditDraft) {
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         ProfileIcon(key, draft.type, Modifier.size(20.dp))
                         Text(title, Modifier.weight(1f))
-                        if (key == profile.icon) Icon(Icons.Outlined.Check, null, Modifier.size(17.dp))
+                        if (key == profile.icon) ModelSelectionMark(true, Modifier.size(17.dp))
                     }
                 }
             } }, confirmButton = { TextButton(onClick = { iconPicker = false }) { Text(stringResource(R.string.settings_cancel)) } })
