@@ -43,6 +43,20 @@ class ContextTokenEstimateTest {
             assertNull(estimateRequestInput(body, completions))
             body.put(key, JSONArray().put(JSONObject().put("type", "reasoning").put("encrypted_content", "opaque")))
             assertNull(estimateRequestInput(body, completions))
+            for (item in listOf(JSONObject().put("type", "item_reference").put("id", "item-A"),
+                JSONObject().put("type", "reasoning").put("id", "reason-A").put("summary", JSONArray()),
+                JSONObject().put("type", "message").put("role", "assistant").put("id", "message-A"),
+                row("user", JSONArray().put(JSONObject().put("attachment_reference", "opaque"))),
+                row("user", JSONArray().put(JSONObject().put("type", "future_media").put("data", "ref"))))) {
+                body.put(key, JSONArray().put(row("user", "visible text")).put(item))
+                assertNull(estimateRequestInput(body, completions))
+            }
+            body.put(key, parts)
+            for (field in listOf("previous_response_id", "conversation", "prompt", "custom_context")) {
+                body.put(field, "remote-reference")
+                assertNull(estimateRequestInput(body, completions))
+                body.remove(field)
+            }
             body.put(key, JSONArray().put(row("user", "a".repeat(1_000_001))))
             assertNull(estimateRequestInput(body, completions))
         }
@@ -76,7 +90,9 @@ class ContextTokenEstimateTest {
         val observed = transport.withInputMeter()
         withContext(meter) {
             observed(ChatProtocol.ChatCompletionsHttp, request, reply).toList()
-            assertEquals(73L, meter.reading.value?.reported)
+            val first = requireNotNull(meter.reading.value)
+            assertEquals(73L, first.reported?.inputTokens)
+            assertEquals(1, first.number)
             val previous = meter.reading.value!!.estimate!!.total
             body.getJSONArray("messages").put(row("tool", "submitted answer"))
             try {
@@ -85,6 +101,9 @@ class ContextTokenEstimateTest {
             } catch (_: java.io.IOException) { }
             assertNull(meter.reading.value?.reported)
             assertTrue(meter.reading.value!!.estimate!!.total > previous)
+            meter.record(first)
+            assertEquals(2, meter.reading.value!!.number)
+            assertNull(meter.reading.value!!.reported)
         }
     }
 }

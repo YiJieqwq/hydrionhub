@@ -52,18 +52,20 @@ import io.hydrion.hub.ui.theme.HubStyle
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+internal enum class ContextWindowPage(val title: Int) {
+    Summary(R.string.context_window), Usage(R.string.context_usage_details), Preview(R.string.context_preview)
+}
+
 internal class ContextWindowState {
     private var showing by mutableStateOf(false)
     var open: Boolean
         get() = showing
         set(value) {
-            if (value && !showing) preview = false
+            if (value && !showing) page = ContextWindowPage.Summary
             showing = value
         }
-    var preview by mutableStateOf(false)
-        private set
-    fun showPreview() { preview = true }
-    fun back() { if (preview) preview = false else open = false }
+    var page by mutableStateOf(ContextWindowPage.Summary)
+    fun back() { if (page != ContextWindowPage.Summary) page = ContextWindowPage.Summary else open = false }
     var anchor by mutableStateOf(Rect.Zero)
     var panel = Rect.Zero
     var hostOrigin = Offset.Zero
@@ -121,28 +123,29 @@ internal fun ContextWindowOverlay(state: ContextWindowState, usage: ContextUsage
         val ltr = LocalLayoutDirection.current == LayoutDirection.Ltr
         val roomFromPill = with(density) { (if (ltr) maxWidth - anchor.left.toDp() else anchor.right.toDp()) - gutter }
         // The title-anchored footprint still determines the panel's right edge.
-        val preferredWidth = if (state.preview) 396.dp else roomFromPill.coerceIn(240.dp, 288.dp)
+        val preview = state.page == ContextWindowPage.Preview
+        val preferredWidth = if (preview) 396.dp else roomFromPill.coerceIn(240.dp, 288.dp)
         val anchoredWidth = minOf(preferredWidth, maxWidth - gutter * 2)
         val top = with(density) { anchor.bottom.toDp() } + 4.dp
-        val height = maxHeight - top - (if (state.preview) 4.dp else 12.dp)
+        val height = maxHeight - top - (if (preview) 4.dp else 12.dp)
         if (anchoredWidth <= 0.dp || height <= 0.dp) return@BoxWithConstraints
         val anchoredLeft = with(density) {
             val preferred = when {
-                state.preview -> anchor.center.x - anchoredWidth.toPx() / 2
+                preview -> anchor.center.x - anchoredWidth.toPx() / 2
                 ltr -> anchor.left
                 else -> anchor.right - anchoredWidth.toPx()
             }
             preferred.coerceIn(gutter.toPx(), (maxWidth - gutter - anchoredWidth).toPx().coerceAtLeast(gutter.toPx()))
         }
-        val left = if (state.preview) anchoredLeft else with(density) { HubStyle.ExpandedChatComposerInset.roundToPx().toFloat() }
-        val width = if (state.preview) anchoredWidth else with(density) {
+        val left = if (preview) anchoredLeft else with(density) { HubStyle.ExpandedChatComposerInset.roundToPx().toFloat() }
+        val width = if (preview) anchoredWidth else with(density) {
             // Layout rounds the offset and width separately, including at fractional densities.
             val right = anchoredLeft.roundToInt() + anchoredWidth.roundToPx()
             (right - left.roundToInt()).toDp()
         }
         DisposableEffect(state) { onDispose { state.panel = Rect.Zero } }
         val source = anchor.translate(-left, 0f)
-        val title = stringResource(if (state.preview) R.string.context_preview else R.string.context_window)
+        val title = stringResource(state.page.title)
         val colors = timelineScheme(LocalMessageStyle.current.tone)
         val surface = if (colors.surface.luminance() < colors.onSurface.luminance()) Color(0xFF1E1E1E) else colors.surfaceContainerHigh
         // On return the live title pill stays in front of the moving shell. Clip in viewport
@@ -174,8 +177,13 @@ internal fun ContextWindowOverlay(state: ContextWindowState, usage: ContextUsage
                     alpha = ((reveal.value - 0.15f) / 0.85f).coerceIn(0f, 1f)
                     translationY = -8.dp.toPx() * (1f - reveal.value)
                 }) {
-                    if (state.preview) previewContent()
-                    else ContextWindowPanel(usage, historyEstimate(), onManage, state::showPreview, summaryScroll)
+                    when (state.page) {
+                        ContextWindowPage.Summary -> ContextWindowPanel(usage, historyEstimate(), onManage,
+                            onPreview = { state.page = ContextWindowPage.Preview },
+                            onUsage = { state.page = ContextWindowPage.Usage }, scroll = summaryScroll)
+                        ContextWindowPage.Usage -> ContextUsageDetails(usage, onBack = state::back)
+                        ContextWindowPage.Preview -> previewContent()
+                    }
                 }
             }
         }

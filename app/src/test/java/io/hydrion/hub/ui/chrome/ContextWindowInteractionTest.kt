@@ -313,6 +313,13 @@ class ContextWindowInteractionTest {
             screen.onNodeWithTag("context-visible-history").assertTextContains("≈10")
             part(ContextPart.Free).assertTextContains("未统计")
             part(ContextPart.Unattributed).assertDoesNotExist()
+            screen.onNodeWithText("用量明细").performScrollTo().performTouchInput { click() }
+            screen.onNodeWithTag("usage-estimate").assertTextContains("无可比估算")
+            screen.onNodeWithTag("usage-reported-input").assertTextContains("未回传")
+            screen.onNodeWithTag("usage-reported-total").assertTextContains("999")
+            screen.onNodeWithTag("usage-input-difference").assertDoesNotExist()
+            back()
+            screen.onNodeWithText("— / 1,000").assertIsDisplayed()
         } finally {
             screen.mainClock.autoAdvance = true
             systemScale(previousScale)

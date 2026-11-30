@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.model.Conversation
 import io.hydrion.hub.model.Mode
+import io.hydrion.hub.model.TokenUsage
 import io.hydrion.hub.model.newId
 import io.hydrion.hub.runtime.ProotEnvironment
 import io.hydrion.hub.ui.theme.HydrionTheme
@@ -45,7 +46,7 @@ class ConversationChipTest {
                         Box(Modifier.width(330.dp)) {
                             val current = chat.value
                             Header(mode = Mode.Chat, locked = true, title = current.title, pinned = false,
-                                contextUsage = ContextUsage(123400, 150000), contextWindow = remember { ContextWindowState() },
+                                contextUsage = ContextUsage(TokenUsage(inputTokens = 123400), 150000), contextWindow = remember { ContextWindowState() },
                                 environmentName = conversationEnvironmentName(current) { env.takeIf { e -> e.id == it } },
                                 onMode = {}, onDrawer = {}, onNew = {}, onRename = {}, onPin = {}, onFind = {}, onDelete = {})
                         }

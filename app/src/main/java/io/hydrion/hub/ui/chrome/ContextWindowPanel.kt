@@ -5,12 +5,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccountTree
+import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,10 +26,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -91,7 +96,7 @@ private class ContextNumbers(locale: Locale) {
 }
 
 internal val ContextUsage.sourceLabel: Int get() = when {
-    estimate != null -> R.string.context_estimated
+    usesEstimate -> R.string.context_estimated
     tokens != null -> R.string.context_reported
     else -> R.string.context_unreported
 }
@@ -118,7 +123,8 @@ internal fun visibleHistoryEstimate(history: List<Message>, active: Message?): L
 }
 
 @Composable
-internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onManage: (() -> Unit)?, onPreview: () -> Unit, scroll: ScrollState) {
+internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onManage: (() -> Unit)?, onPreview: () -> Unit,
+    onUsage: () -> Unit, scroll: ScrollState) {
     val locale = LocalConfiguration.current.locales[0]
     val numbers = remember(locale) { ContextNumbers(locale) }
     val colors = MaterialTheme.colorScheme
@@ -126,7 +132,7 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
     val unknown = stringResource(R.string.context_unmeasured)
     val limit = usage.window?.toLong()
     val unknownLimit = stringResource(R.string.context_unknown_limit)
-    val used = usage.tokens?.let { (if (usage.estimate != null) "≈" else "") + numbers.count(it) }
+    val used = usage.tokens?.let { (if (usage.usesEstimate) "≈" else "") + numbers.count(it) }
     val ratio = stringResource(R.string.context_used_of, used ?: "—", limit?.let(numbers::count) ?: unknownLimit)
     val exact = stringResource(R.string.context_used_of, usage.tokens?.let(numbers::exact) ?: unknown, limit?.let(numbers::exact) ?: unknownLimit)
     val share = usage.share(usage.tokens)?.let(numbers::share)
@@ -141,7 +147,7 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
                 textAlign = TextAlign.End, fontWeight = FontWeight.Medium, color = colors.onSurface)
         }
         Text(stringResource(usage.sourceLabel), Modifier.fillMaxWidth(), style = MaterialTheme.typography.labelSmall,
-            color = if (usage.estimate != null) colors.primary else colors.onSurfaceVariant, textAlign = TextAlign.End)
+            color = if (usage.usesEstimate) colors.primary else colors.onSurfaceVariant, textAlign = TextAlign.End)
         Spacer(Modifier.height(8.dp))
         Canvas(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).testTag("context-segments")) {
             // A neutral track with no colored segment means the share is unknown.
@@ -176,14 +182,8 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
             }
         }
         Spacer(Modifier.height(4.dp))
-        Row(Modifier.fillMaxWidth().clip(HubShapes.Small).clickable(role = Role.Button, onClick = onPreview)
-            .heightIn(min = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.Forum, null, Modifier.size(19.dp), tint = colors.onSurface)
-            Spacer(Modifier.width(10.dp))
-            Text(stringResource(R.string.context_preview), Modifier.weight(1f), fontSize = 15.sp,
-                fontWeight = FontWeight.Medium, color = colors.onSurface)
-            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(19.dp), tint = colors.onSurfaceVariant)
-        }
+        ContextPanelLink(R.string.context_usage_details, Icons.Outlined.BarChart, onUsage)
+        ContextPanelLink(R.string.context_preview, Icons.Outlined.Forum, onPreview)
         if (onManage != null) {
             Row(Modifier.fillMaxWidth().clip(HubShapes.Small).clickable(role = Role.Button, onClick = onManage)
                 .heightIn(min = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -197,6 +197,76 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
             }
         }
     }
+}
+
+@Composable
+private fun ContextPanelLink(label: Int, icon: ImageVector, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().clip(HubShapes.Small).clickable(role = Role.Button, onClick = onClick)
+        .heightIn(min = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.size(19.dp), tint = colors.onSurface)
+        Spacer(Modifier.width(10.dp))
+        Text(stringResource(label), Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.onSurface)
+        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(19.dp), tint = colors.onSurfaceVariant)
+    }
+}
+
+@Composable
+internal fun ContextUsageDetails(usage: ContextUsage, onBack: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val locale = LocalConfiguration.current.locales[0]
+    val numbers = remember(locale) { ContextNumbers(locale) }
+    val scroll = rememberScrollState()
+    val estimate = usage.estimate
+    val reported = usage.reported
+    Column(Modifier.fillMaxWidth().testTag("context-usage-details")) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.settings_back)) }
+            Text(stringResource(R.string.context_usage_details), style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+        }
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).summaryScrollbar(scroll, colors.onSurfaceVariant)
+            .verticalScroll(scroll).padding(start = 14.dp, end = 14.dp, bottom = 12.dp)) {
+            usage.modelName?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = colors.onSurface) }
+            Text(usage.requestNumber?.let { stringResource(R.string.context_usage_request_number, it) }
+                ?: stringResource(R.string.context_usage_request_scope),
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            UsageSection(R.string.context_local_estimate)
+            ContextInfoRow(R.string.context_input_tokens, estimate?.let { "≈" + numbers.exact(it.total) }
+                ?: stringResource(R.string.context_no_estimate), "usage-estimate")
+            if (estimate != null) {
+                ContextInfoRow(R.string.context_messages, "≈" + numbers.exact(estimate.messages), "usage-estimate-messages")
+                ContextInfoRow(R.string.context_system, "≈" + numbers.exact(estimate.system), "usage-estimate-system")
+                ContextInfoRow(R.string.context_tools, "≈" + numbers.exact(estimate.tools), "usage-estimate-tools")
+            } else {
+                Text(stringResource(R.string.context_estimate_scope), style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant)
+            }
+            UsageSection(R.string.context_provider_usage)
+            ContextInfoRow(R.string.context_input_tokens, usage.reportedInput?.let(numbers::exact)
+                ?: stringResource(R.string.context_usage_not_reported), "usage-reported-input")
+            ReportedCount(R.string.context_cached_input, reported?.cachedInputTokens, numbers, "usage-reported-cache")
+            ReportedCount(R.string.context_output_tokens, reported?.outputTokens, numbers, "usage-reported-output")
+            ReportedCount(R.string.context_reasoning_tokens, reported?.reasoningTokens, numbers, "usage-reported-reasoning")
+            ReportedCount(R.string.context_total_tokens, reported?.totalTokens, numbers, "usage-reported-total")
+            if (estimate != null && usage.reportedInput != null) {
+                val difference = usage.reportedInput - estimate.total
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                ContextInfoRow(R.string.context_input_difference, (if (difference > 0) "+" else "") + numbers.exact(difference),
+                    "usage-input-difference")
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsageSection(title: Int) {
+    Text(stringResource(title), Modifier.padding(top = 12.dp, bottom = 4.dp).semantics { heading() },
+        style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+}
+
+@Composable
+private fun ReportedCount(label: Int, count: Long?, numbers: ContextNumbers, tag: String) {
+    if (count != null && count >= 0) ContextInfoRow(label, numbers.exact(count), tag)
 }
 
 /** Draw on the viewport. Its native scroll state already owns touch and accessibility. */

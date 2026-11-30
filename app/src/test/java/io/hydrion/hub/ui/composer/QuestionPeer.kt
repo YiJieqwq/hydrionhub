@@ -9,7 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** A byte-level HTTP fixture behind both production SSE readers. Both peers deliberately reuse the same call id. */
-internal class QuestionPeer {
+internal class QuestionPeer(private val receipt: (Exchange) -> JSONObject? = { null }) {
     data class Exchange(val host: String, val prompt: String, val body: JSONObject, val answer: JSONObject?)
     val sent = CopyOnWriteArrayList<Exchange>()
     val transport = ResponsesTransport { url ->
@@ -33,24 +33,27 @@ internal class QuestionPeer {
         val prompt = items.last { it.optString("role") == "user" }.getString("content")
         val returned = items.last().takeIf { it.optString("role") == "tool" || it.optString("type") == "function_call_output" }
         val answer = returned?.let { JSONObject(it.getString(if (completions) "content" else "output")) }
-        sent += Exchange(host, prompt, body, answer)
+        val exchange = Exchange(host, prompt, body, answer)
+        sent += exchange
         val q = JSONObject().put("id", "pick").put("question", "Choose for $prompt")
             .put("options", JSONArray(listOf("Blue", "Green")))
         val arguments = JSONObject().put("questions", JSONArray().put(q)).toString()
         val text = "Finished $prompt"
         fun frame(value: JSONObject) = "data: " + value + "\n\n"
+        val usage = receipt(exchange)
         if (completions) {
             fun delta(chunk: JSONObject, reason: String? = null) = frame(JSONObject().put("choices", JSONArray().put(
                 JSONObject().put("index", 0).put("delta", chunk).put("finish_reason", reason ?: JSONObject.NULL))))
             val thought = delta(JSONObject().put("reasoning_content", if (answer == null) "Before" else "After"))
-            if (answer != null) return thought + delta(JSONObject().put("content", text), "stop") + "data: [DONE]\n\n"
+            val end = (usage?.let { frame(JSONObject().put("choices", JSONArray()).put("usage", it)) }.orEmpty()) + "data: [DONE]\n\n"
+            if (answer != null) return thought + delta(JSONObject().put("content", text), "stop") + end
             fun call(function: JSONObject, start: Boolean) = JSONObject().put("index", 0).put("function", function).apply {
                 if (start) put("id", "shared-call").put("type", "function")
             }
             val head = call(JSONObject().put("name", ASK_USER).put("arguments", arguments.take(8)), true)
             val tail = call(JSONObject().put("arguments", arguments.drop(8)), false)
             return thought + delta(JSONObject().put("tool_calls", JSONArray().put(head))) +
-                delta(JSONObject().put("tool_calls", JSONArray().put(tail)), "tool_calls") + "data: [DONE]\n\n"
+                delta(JSONObject().put("tool_calls", JSONArray().put(tail)), "tool_calls") + end
         }
         val item = if (answer == null) JSONObject().put("type", "function_call").put("id", "function-item")
             .put("name", ASK_USER).put("call_id", "shared-call").put("arguments", arguments)
@@ -65,6 +68,6 @@ internal class QuestionPeer {
                 JSONArray().put(JSONObject().put("type", "summary_text").put("text", note))))
         }
         return frame(JSONObject().put("type", "response.completed").put("response",
-            JSONObject().put("status", "completed").put("output", output)))
+            JSONObject().put("status", "completed").put("output", output).put("usage", usage)))
     }
 }

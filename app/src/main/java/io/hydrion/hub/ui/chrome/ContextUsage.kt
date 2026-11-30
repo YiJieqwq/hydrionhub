@@ -9,6 +9,7 @@ import io.hydrion.hub.model.RemoteModel
 import io.hydrion.hub.model.RequestInput
 import io.hydrion.hub.model.RequestInputEstimate
 import io.hydrion.hub.model.Role
+import io.hydrion.hub.model.TokenUsage
 import io.hydrion.hub.model.isActive
 import io.hydrion.hub.provider.CONFIGURED_WINDOW_PARAMETER
 import io.hydrion.hub.provider.CONTEXT_WINDOW_PARAMETER
@@ -23,23 +24,27 @@ import java.util.Locale
 
 internal enum class ContextPart { Messages, Tools, Skills, System, Memory, Workspace, Search, Unattributed, Free }
 
-internal data class ContextUsage(val tokens: Long?, val window: Int?, val estimate: RequestInputEstimate? = null,
-    val modelName: String? = null) {
+internal data class ContextUsage(val reported: TokenUsage?, val window: Int?, val estimate: RequestInputEstimate? = null,
+    val modelName: String? = null, val requestNumber: Int? = null) {
     init { require(window == null || window > 0) }
 
+    val reportedInput = reported?.inputTokens?.takeIf { it >= 0 }
+    val tokens = reportedInput ?: estimate?.total
+    val usesEstimate = reportedInput == null && estimate != null
+    private val attributed = estimate.takeIf { usesEstimate }
     fun share(count: Long?): Double? = if (count == null || window == null) null else count.toDouble() / window
     val fraction: Float get() = (share(tokens) ?: 0.0).coerceIn(0.0, 1.0).toFloat()
     val high: Boolean get() = tokens != null && window != null && tokens >= (window * 4L + 4) / 5
     val label: String? get() = tokens?.let {
         val compact = if (it >= 1000) String.format(Locale.ROOT, "%.1fk", it / 1000.0) else it.toString()
-        if (estimate == null) compact else "≈$compact"
+        if (usesEstimate) "≈$compact" else compact
     }
 
     fun count(part: ContextPart): Long? = when (part) {
-        ContextPart.Messages -> estimate?.messages
-        ContextPart.System -> estimate?.system
-        ContextPart.Tools -> estimate?.tools
-        ContextPart.Unattributed -> tokens.takeIf { estimate == null }
+        ContextPart.Messages -> attributed?.messages
+        ContextPart.System -> attributed?.system
+        ContextPart.Tools -> attributed?.tools
+        ContextPart.Unattributed -> reportedInput
         ContextPart.Free -> if (tokens != null && window != null) (window - tokens).coerceAtLeast(0) else null
         else -> null
     }
@@ -76,7 +81,8 @@ internal fun contextUsage(
     // An interrupted legacy question continuation can contain usage from its previous wire
     // request. Without the live observer the stored record cannot disambiguate those rounds.
     val ambiguous = (turn.status == Generation.Error || turn.status == Generation.Stopped) && turn.toolCalls.any { it.name == ASK_USER }
-    val reported = if (input != null) input.reported else turn.usage?.inputTokens?.takeUnless { ambiguous }
-    if (reported != null && reported >= 0) return base.copy(tokens = reported)
-    return base.copy(tokens = input?.estimate?.total, estimate = input?.estimate)
+    // A live meter owns the entire pair, even while waiting for this request's receipt.
+    // Stored replies can supply a receipt alone; the original estimate cannot be reconstructed.
+    if (input != null) return base.copy(reported = input.reported, estimate = input.estimate, requestNumber = input.number)
+    return base.copy(reported = turn.usage?.takeUnless { ambiguous })
 }

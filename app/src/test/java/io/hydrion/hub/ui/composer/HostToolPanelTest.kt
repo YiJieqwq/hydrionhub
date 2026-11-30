@@ -38,6 +38,7 @@ import java.nio.file.Path
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -451,7 +452,15 @@ class HostToolPanelTest {
     }
 
     @Test fun askCardsKeepDraftAndDeliverOnceOnlyToTheirOriginalTurn() {
-        val peer = QuestionPeer()
+        val peer = QuestionPeer { exchange ->
+            when (exchange.prompt) {
+                "Chat A" -> if (exchange.answer == null) JSONObject().put("input_tokens", 41).put("total_tokens", 53)
+                    else JSONObject().put("total_tokens", 517)
+                "B again" -> if (exchange.answer == null) JSONObject().put("prompt_tokens", 19).put("total_tokens", 25)
+                    else JSONObject().put("prompt_tokens", 117).put("total_tokens", 129)
+                else -> null
+            }
+        }
         chatStream = { protocol, request, reply -> when (protocol) {
             ChatProtocol.ResponsesHttp -> peer.transport.stream(request, reply)
             ChatProtocol.ChatCompletionsHttp -> peer.transport.streamChatCompletions(request, reply)
@@ -499,12 +508,27 @@ class HostToolPanelTest {
         fun option(label: String) = screen.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(hasTestTag("ask-form")))
         fun submit() = screen.onNodeWithTag("ask-submit")
         fun expectQuestion(prompt: String) { waitForText("Choose for $prompt"); form().assertExists(); submit().assertIsNotEnabled() }
-        fun checkCurrentInput(prompt: String) {
-            val body = peer.sent.last { it.prompt == prompt }.body
+        fun checkCurrentInput(prompt: String, reported: Long? = null, total: Long? = null) {
+            val rounds = peer.sent.filter { it.prompt == prompt }
+            val body = rounds.last().body
             val expected = requireNotNull(estimateRequestInput(body, completions = body.has("messages"))).total
-            val ratio = screen.activity.getString(R.string.context_used_of, expected.toString(), label(R.string.context_unknown_limit))
+            val ratio = screen.activity.getString(R.string.context_used_of, (reported ?: expected).toString(), label(R.string.context_unknown_limit))
             screen.onNodeWithTag("context-usage-ring", useUnmergedTree = true)
-                .assert(hasStateDescription(label(R.string.context_estimated) + " · " + ratio))
+                .assert(hasStateDescription(label(if (reported != null) R.string.context_reported else R.string.context_estimated) + " · " + ratio))
+            screen.onNodeWithTag("conversation-chip").performTouchInput { click() }
+            screen.onNodeWithText("Usage details").performScrollTo().performTouchInput { click() }
+            screen.onNodeWithText(screen.activity.getString(R.string.context_usage_request_number, rounds.size)).assertIsDisplayed()
+            screen.onNodeWithTag("usage-estimate").assertTextContains("≈$expected")
+            screen.onNodeWithTag("usage-reported-input").assertTextContains(reported?.toString() ?: "Not reported")
+            val difference = screen.onNodeWithTag("usage-input-difference")
+            if (reported == null) difference.assertDoesNotExist() else {
+                val delta = reported - expected
+                difference.assertTextContains(if (delta > 0) "+$delta" else delta.toString())
+            }
+            if (rounds.size > 1) assertNotEquals(expected, estimateRequestInput(rounds.first().body, body.has("messages"))!!.total)
+            val totalRow = screen.onNodeWithTag("usage-reported-total")
+            if (total == null) totalRow.assertDoesNotExist() else totalRow.assertTextContains(total.toString())
+            screen.onNodeWithTag("conversation-chip").performTouchInput { click() }
         }
         fun checkExchange(prompt: String, host: String, choice: String, completions: Boolean) {
             val requests = peer.sent.filter { it.prompt == prompt }
@@ -532,7 +556,7 @@ class HostToolPanelTest {
         }
 
         localPanel(); localSwitch().performScrollTo().assertIsOff().performClick().assertIsOn(); back()
-        send("Chat A"); expectQuestion("Chat A"); checkCurrentInput("Chat A")
+        send("Chat A"); expectQuestion("Chat A"); checkCurrentInput("Chat A", reported = 41, total = 53)
         assertEquals(3, vm.state.value.current.messages.last().replySteps.size)
         // The real unanswered form is before both tail steps. Its action must still be reachable.
         screen.onNodeWithText("Show 1 more step").assertDoesNotExist()
@@ -569,7 +593,7 @@ class HostToolPanelTest {
         assertEquals(listOf(ReplyStep.Tool(0), ReplyStep.Thought(1, 0, 0, 6), ReplyStep.Thought(2, 0, 8, 14),
             ReplyStep.Thought(3, 0, 14, 19)), finishedA.messages.last().replySteps)
         screen.onNodeWithText("Show 2 more steps").assertExists()
-        checkCurrentInput("Chat A")
+        checkCurrentInput("Chat A", total = 517)
         checkExchange("Chat A", "questions-a.invalid", "Blue", false)
 
         visit("Chat B"); send("B stop"); expectQuestion("B stop")
@@ -577,13 +601,14 @@ class HostToolPanelTest {
         val late = submit().fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
         screen.onNodeWithContentDescription("停止生成").performClick()
         awaitUi { vm.state.value.current.messages.last().status == Generation.Stopped }
-        send("B again"); expectQuestion("B again")
+        send("B again"); expectQuestion("B again"); checkCurrentInput("B again", reported = 19, total = 25)
         screen.runOnIdle { late() }
         submit().assertIsNotEnabled()
         assertEquals(1, peer.sent.count { it.prompt == "B stop" })
         assertEquals(1, peer.sent.count { it.prompt == "B again" })
         option("Green").performClick(); submit().performScrollTo().performClick()
         waitForText("Finished B again")
+        checkCurrentInput("B again", reported = 117, total = 129)
         checkExchange("B again", "questions-b.invalid", "Green", true)
         val continued = vm.state.value.current.messages.last()
         assertEquals("BeforeAfter", continued.thought)

@@ -213,7 +213,7 @@ class ChatRevisionFlowTest {
         val next = "查书"
         val release = mapOf(first to CompletableDeferred<Unit>(), next to CompletableDeferred<Unit>())
         open(ChatProtocol.ResponsesHttp) { pending -> flow {
-            val counts = if (pending.prompt == first) """{"input_tokens":73,"output_tokens":21,"total_tokens":94}"""
+            val counts = if (pending.prompt == first) """{"input_tokens":73,"output_tokens":21,"total_tokens":94,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":4}}"""
                 else """{"total_tokens":999}"""
             val event = """{"type":"response.completed","response":{"status":"completed","usage":$counts,"output":[{"type":"message","id":"answer","content":[{"type":"output_text","text":"Ready"}]}]}}"""
             readResponsesEvents(("data: " + event + "\n\n").reader().buffered(), pending) { part ->
@@ -255,12 +255,64 @@ class ChatRevisionFlowTest {
             val historyRow = hasTestTag("context-visible-history") and hasText(history)
             awaitHost { screen.onAllNodes(historyRow).fetchSemanticsNodes().isNotEmpty() }
             screen.onNodeWithTag("context-part-System").assertTextContains(expected.system.toString())
+            screen.onNodeWithText("Usage details").performScrollTo().performTouchInput { click() }
+            screen.onNodeWithTag("usage-estimate").assertTextContains("≈" + expected.total)
+            screen.onNodeWithTag("usage-estimate-system").assertTextContains("≈" + expected.system)
+            screen.onNodeWithTag("usage-reported-input").assertTextContains("Not reported")
+            screen.onNodeWithTag("usage-input-difference").assertDoesNotExist()
             release.getValue(prompt).complete(Unit)
             awaitHost { !vm.state.value.isGenerating }
+            screen.onNodeWithTag("usage-estimate").assertTextContains("≈" + expected.total)
+            if (i == 0) {
+                screen.onNodeWithTag("usage-reported-input").assertTextContains("73")
+                screen.onNodeWithTag("usage-reported-output").assertTextContains("21")
+                screen.onNodeWithTag("usage-reported-cache").assertTextContains("0")
+                screen.onNodeWithTag("usage-reported-reasoning").assertTextContains("4")
+                val difference = 73 - expected.total
+                screen.onNodeWithTag("usage-input-difference").assertTextContains(if (difference > 0) "+$difference" else difference.toString())
+            } else {
+                screen.onNodeWithTag("usage-reported-input").assertTextContains("Not reported")
+                screen.onNodeWithTag("usage-input-difference").assertDoesNotExist()
+                screen.onNodeWithTag("usage-reported-output").assertDoesNotExist()
+            }
+            screen.onNodeWithTag("usage-reported-total").assertTextContains(if (i == 0) "94" else "999")
+            screen.onNodeWithContentDescription("Back").performClick()
             if (i == 0) checkInput("73", reported, false) else checkInput(expected.total.toString(), estimated, true)
             chip()
         }
         assertEquals(999L, vm.state.value.current.messages.last().totalTokens)
+        chip()
+        screen.onNodeWithText("Usage details").performScrollTo().performClick()
+        screen.runOnIdle { vm.providers.configure(Mode.Chat, currentRoute.copy(modelId = olderModel.id), emptyMap()) }
+        screen.onNodeWithTag("usage-estimate").assertTextContains("No comparable estimate")
+        screen.onNodeWithTag("usage-reported-input").assertTextContains("Not reported")
+        screen.onNodeWithTag("usage-reported-total").assertDoesNotExist()
+        screen.onNodeWithTag("usage-input-difference").assertDoesNotExist()
+        assertEquals(2, requests.size)
+    }
+
+    @Test fun imageRequestShowsOnlyTheRecordedInputInUsageDetails() {
+        open(ChatProtocol.ResponsesHttp) { pending ->
+            flowOf(pending.copy(status = Generation.Completed, text = "One pixel", usage = TokenUsage(inputTokens = 0)))
+        }
+        val image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jY9kAAAAASUVORK5CYII="
+        screen.runOnIdle {
+            val provider = vm.providers.catalog.value.selectedEntry(Mode.Chat)!!.second
+            val model = currentModel.copy(profile = currentModel.profile.copy(input = setOf("text", "image")))
+            vm.providers.save(provider.copy(models = listOf(model, olderModel)), "offline-fixture", model.id)
+            vm.addAttachment(Attachment("pixel", "pixel.png", uri = image, mimeType = "image/png"))
+        }
+        send("Describe one pixel")
+        awaitHost { vm.state.value.current.messages.last().text == "One pixel" }
+        val input = JSONObject(requests.single()).getJSONArray("input")
+        val parts = input.getJSONObject(input.length() - 1).getJSONArray("content")
+        assertEquals("input_image", parts.getJSONObject(1).getString("type"))
+        screen.onNodeWithTag("conversation-chip").performTouchInput { click() }
+        screen.onNodeWithText("Usage details").performScrollTo().performTouchInput { click() }
+        screen.onNodeWithTag("usage-estimate").assertTextContains("No comparable estimate")
+        screen.onNodeWithTag("usage-reported-input").assertTextContains("0")
+        screen.onNodeWithTag("usage-reported-total").assertDoesNotExist()
+        screen.onNodeWithTag("usage-input-difference").assertDoesNotExist()
     }
 
     @Test fun chartsPlotRealCoordinatesAndExportThroughTheChatActions() {

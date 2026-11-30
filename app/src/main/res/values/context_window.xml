@@ -1,5 +1,19 @@
 <resources>
     <string name="context_window">Context window</string>
+    <string name="context_usage_details">Usage details</string>
+    <string name="context_usage_request_number">Request %1$d of this reply. Counts apply only to this request.</string>
+    <string name="context_usage_request_scope">Token counts for the latest request of this reply, when available.</string>
+    <string name="context_local_estimate">Local estimate</string>
+    <string name="context_provider_usage">Provider report</string>
+    <string name="context_input_tokens">Input tokens</string>
+    <string name="context_no_estimate">No comparable estimate</string>
+    <string name="context_estimate_scope">Estimates are kept for this session when the full input can be counted locally. Media and server-managed inputs cannot be estimated here.</string>
+    <string name="context_usage_not_reported">Not reported</string>
+    <string name="context_cached_input">Cached input tokens</string>
+    <string name="context_output_tokens">Output tokens (includes reasoning)</string>
+    <string name="context_reasoning_tokens">Reasoning tokens</string>
+    <string name="context_total_tokens">Total tokens</string>
+    <string name="context_input_difference">Input difference (reported − estimated)</string>
     <string name="context_open">Show context window</string>
     <string name="context_close">Close context window</string>
     <string name="context_estimated">This request’s input · Local estimate</string>

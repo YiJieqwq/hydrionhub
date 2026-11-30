@@ -12,7 +12,8 @@ import java.lang.ref.WeakReference
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
-internal data class RequestInput(val model: String, val estimate: RequestInputEstimate? = null, val reported: Long? = null)
+internal data class RequestInput(val model: String, val estimate: RequestInputEstimate? = null,
+    val reported: TokenUsage? = null, val number: Int = 1)
 
 /** One generation owns this observer. A tool continuation replaces the last wire reading.
  * Only counts survive transport, and only while this revision is still available in memory. */
@@ -36,7 +37,12 @@ internal class RequestInputMeter(reply: Message) : AbstractCoroutineContextEleme
     private val mutable = MutableStateFlow<RequestInput?>(null)
     val reading = mutable.asStateFlow()
 
-    fun record(input: RequestInput) { mutable.value = input }
+    @Synchronized fun begin(model: String): RequestInput =
+        RequestInput(model, number = (mutable.value?.number ?: 0) + 1).also { mutable.value = it }
+
+    @Synchronized fun record(input: RequestInput) {
+        if (mutable.value?.number == input.number) mutable.value = input
+    }
 }
 
 internal fun ChatStream.withInputMeter(): ChatStream = { protocol, request, reply ->
@@ -45,16 +51,15 @@ internal fun ChatStream.withInputMeter(): ChatStream = { protocol, request, repl
         if (meter == null) {
             emitAll(this@withInputMeter(protocol, request, reply))
         } else {
-            var input = RequestInput(request.body.optString("model"))
-            meter.record(input)
+            var input = meter.begin(request.body.optString("model"))
             val estimate = withContext(Dispatchers.Default) {
                 estimateRequestInput(request.body, completions = protocol == ChatProtocol.ChatCompletionsHttp)
             }
             input = input.copy(estimate = estimate)
             meter.record(input)
             this@withInputMeter(protocol, request, reply).collect { part ->
-                val reported = part.usage?.inputTokens
-                if (reported != null && reported >= 0 && reported != input.reported) {
+                val reported = part.usage
+                if (reported != null && reported != input.reported) {
                     input = input.copy(reported = reported)
                     meter.record(input)
                 }
