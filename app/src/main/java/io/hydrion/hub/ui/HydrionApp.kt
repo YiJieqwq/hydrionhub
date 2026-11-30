@@ -51,6 +51,9 @@ import io.hydrion.hub.ui.chrome.ContextWindowState
 import io.hydrion.hub.ui.chrome.contextWindowInput
 import io.hydrion.hub.ui.chrome.conversationEnvironmentName
 import io.hydrion.hub.ui.chrome.contextUsage
+import io.hydrion.hub.ui.chrome.contextTurnIndex
+import io.hydrion.hub.ui.chrome.visibleHistoryEstimate
+import io.hydrion.hub.model.isActive
 import io.hydrion.hub.ui.composer.ChatToolsPage
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -220,8 +223,12 @@ private fun Workspace(vm: HubViewModel) {
             val selectedEntry = remember(composerCatalog, current.mode) { composerCatalog.selectedEntry(current.mode) }
             val assistant = state.assistants.find { it.id == current.assistantId }
             val contextMessages = vm.contextMessages(current)
-            val reading = remember(contextMessages, current.mode, current.contextStart, current.modelRoutes, selectedEntry, assistant?.contextLimit) {
-                contextUsage(current, selectedEntry, assistant?.contextLimit, contextMessages)
+            val turnIndex = remember(contextMessages) { contextTurnIndex(contextMessages) }
+            val turn = turnIndex?.let(contextMessages::get)
+            val meter = vm.inputReading(current.id, turn)
+            val input = key(meter) { meter?.collectAsStateWithLifecycle()?.value }
+            val reading = remember(current.mode, current.modelRoutes, selectedEntry, turn, input) {
+                contextUsage(current, selectedEntry, turn, input)
             }
             // Legacy IMEs can remove the entire inset between composition and layout.
             // Place the host using the same inset frame that determines the composer shape.
@@ -369,7 +376,10 @@ private fun Workspace(vm: HubViewModel) {
                                 editContextLimit = true
                                 assistantEditor = assistant.id
                             }) else null,
-                            modifier = Modifier.fillMaxSize().padding(bottom = timelineDock))
+                            modifier = Modifier.fillMaxSize().padding(bottom = timelineDock)) {
+                            val active = if (turnIndex != null && turn?.status?.isActive == true) current.messages[turnIndex] else null
+                            visibleHistoryEstimate(contextMessages, active)
+                        }
                     }
                 }
             }

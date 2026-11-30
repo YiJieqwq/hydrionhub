@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlin.coroutines.EmptyCoroutineContext
 
 internal fun Message.retriesImage(mode: Mode, original: Message?): Boolean =
     mode == Mode.Image || imageInvocation != null ||
@@ -44,8 +45,11 @@ internal class ConversationSession(
     private val dictatedDrafts = mutableMapOf<String, Draft>()
     private class GenerationAttempt(val job: Job, val startingMessages: List<Message>)
     private val attempts = mutableMapOf<String, GenerationAttempt>()
-    // Partial stream events replace the active row. Context statistics use terminal rows and the
-    // visible message count, so all those events can share the same immutable list.
+    private val inputMeters = mutableMapOf<String, RequestInputMeter>()
+    fun inputReading(chatId: String, row: Message?) =
+        inputMeters[chatId]?.takeIf { it.matches(row) }?.reading
+
+    // Keep a stable base for history estimates during a stream. Only the active row changes.
     fun contextMessages(chat: Conversation): List<Message> =
         attempts[chat.id]?.startingMessages?.takeIf { it.size == chat.messages.size } ?: chat.messages
     private val observations = mutableMapOf<String, ReplyObservation>()
@@ -109,6 +113,7 @@ internal class ConversationSession(
     /** Apply a verified local import/undo while keeping an existing open thread selected. */
     fun adoptBackup(saved: SavedWorkspace) {
         val oldId = screen.current.id
+        inputMeters.clear()
         parked.clear()
         lastThreads.clear()
         drafts.clear()
@@ -369,6 +374,7 @@ internal class ConversationSession(
         if (screen.current.id in ids) removable += screen.current.id
         if (removable.isEmpty()) return
         removable.forEach { id ->
+            inputMeters.remove(id)
             observations.remove(id)
             attempts.remove(id)?.job?.cancel()
             dictatedDrafts.remove(id)
@@ -456,7 +462,10 @@ internal class ConversationSession(
             else chat.messages.take(chat.messages.indexOfFirst { it.id == response.replyTo } + 1)
         val context = chat.contextStart?.let { anchor -> prefix.dropWhile { it.id != anchor } } ?: prefix
         val history = profile?.contextLimit?.let(context::takeLast) ?: context
-        val job = scope.launch(start = CoroutineStart.LAZY) {
+        val meter = if (mode == Mode.Chat && response.remoteModel != null && response.imageInvocation == null)
+            RequestInputMeter(response) else null
+        if (meter != null) inputMeters[id] = meter else inputMeters.remove(id)
+        val job = scope.launch(meter ?: EmptyCoroutineContext, start = CoroutineStart.LAZY) {
             val generation = coroutineContext[Job]
             try {
                 val events = if (response.remoteModel != null && profile != null && !chat.panelActionsDenied &&
@@ -496,6 +505,7 @@ internal class ConversationSession(
         } else {
             // Release this attempt before observers can start another one for the same reply.
             attempts.remove(conversationId)
+            inputMeters[conversationId]?.finished(reply)
             val restoredDraft = dictatedDrafts.remove(conversationId)?.takeIf { reply.status == Generation.Error }
             if (restoredDraft != null) drafts[conversationId] = restoredDraft
             touch(updated, restoredDraft)

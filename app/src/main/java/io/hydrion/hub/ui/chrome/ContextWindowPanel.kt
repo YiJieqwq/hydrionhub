@@ -12,8 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,7 +32,15 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.hydrion.hub.R
+import io.hydrion.hub.model.Message
+import io.hydrion.hub.model.isActive
+import io.hydrion.hub.model.visibleTextTokens
 import io.hydrion.hub.ui.theme.HubShapes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.withContext
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -80,8 +87,35 @@ private class ContextNumbers(locale: Locale) {
     }
 }
 
+internal val ContextUsage.sourceLabel: Int get() = when {
+    estimate != null -> R.string.context_estimated
+    tokens != null -> R.string.context_reported
+    else -> R.string.context_unreported
+}
+
+/** Only subscribed while the panel is visible. The rest of history is immutable during a
+ * stream, so sampling an in-flight reply never requires recounting past turns or the draft. */
 @Composable
-internal fun ContextWindowPanel(usage: ContextUsage, onManage: (() -> Unit)?, modifier: Modifier = Modifier) {
+internal fun visibleHistoryEstimate(history: List<Message>, active: Message?): Long? {
+    val latest by rememberUpdatedState(active)
+    val count = remember(history) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(count) {
+        val base = withContext(Dispatchers.Default) {
+            history.sumOf { message ->
+                ensureActive()
+                if (message.status.isActive) 0L else message.visibleTextTokens()
+            }
+        }
+        snapshotFlow { latest }.conflate().collect { row ->
+            count.value = if (row == null) base else base + withContext(Dispatchers.Default) { row.visibleTextTokens() }
+            if (row != null) delay(300)
+        }
+    }
+    return count.value
+}
+
+@Composable
+internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onManage: (() -> Unit)?, modifier: Modifier = Modifier) {
     val locale = LocalConfiguration.current.locales[0]
     val numbers = remember(locale) { ContextNumbers(locale) }
     val colors = MaterialTheme.colorScheme
@@ -89,7 +123,8 @@ internal fun ContextWindowPanel(usage: ContextUsage, onManage: (() -> Unit)?, mo
     val unknown = stringResource(R.string.context_unmeasured)
     val limit = usage.window?.toLong()
     val unknownLimit = stringResource(R.string.context_unknown_limit)
-    val ratio = stringResource(R.string.context_used_of, usage.tokens?.let(numbers::count) ?: "—", limit?.let(numbers::count) ?: unknownLimit)
+    val used = usage.tokens?.let { (if (usage.estimate != null) "≈" else "") + numbers.count(it) }
+    val ratio = stringResource(R.string.context_used_of, used ?: "—", limit?.let(numbers::count) ?: unknownLimit)
     val exact = stringResource(R.string.context_used_of, usage.tokens?.let(numbers::exact) ?: unknown, limit?.let(numbers::exact) ?: unknownLimit)
     val share = usage.share(usage.tokens)?.let(numbers::share)
     val parts = remember(usage) { ContextPart.entries.filter { it != ContextPart.Unattributed || usage.count(it) != null } }
@@ -101,11 +136,8 @@ internal fun ContextWindowPanel(usage: ContextUsage, onManage: (() -> Unit)?, mo
                 Text(if (share == null) ratio else stringResource(R.string.context_used_share, ratio, share),
                     Modifier.semantics { stateDescription = exact }, fontSize = 14.sp, lineHeight = 18.sp, textAlign = TextAlign.End,
                     fontWeight = FontWeight.Medium, color = colors.onSurface)
-                Text(stringResource(when {
-                    usage.estimated -> R.string.context_estimated
-                    usage.tokens != null -> R.string.context_reported
-                    else -> R.string.context_unreported
-                }), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, textAlign = TextAlign.End)
+                Text(stringResource(usage.sourceLabel), style = MaterialTheme.typography.labelSmall,
+                    color = if (usage.estimate != null) colors.primary else colors.onSurfaceVariant, textAlign = TextAlign.End)
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -122,6 +154,10 @@ internal fun ContextWindowPanel(usage: ContextUsage, onManage: (() -> Unit)?, mo
             }
         }
         Spacer(Modifier.height(10.dp))
+        ContextInfoRow(R.string.context_model_limit, limit?.let(numbers::exact) ?: unknownLimit, "context-model-limit", usage.modelName)
+        ContextInfoRow(R.string.context_visible_history, historyTokens?.let { "≈" + numbers.exact(it) } ?: unknown, "context-visible-history")
+        Text(stringResource(R.string.context_history_scope), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        Spacer(Modifier.height(8.dp))
         for (part in parts) {
             val amount = usage.count(part)
             val portion = usage.share(amount)
@@ -150,5 +186,17 @@ internal fun ContextWindowPanel(usage: ContextUsage, onManage: (() -> Unit)?, mo
                 Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(19.dp), tint = colors.onSurfaceVariant)
             }
         }
+    }
+}
+
+@Composable
+private fun ContextInfoRow(label: Int, value: String, tag: String, detail: String? = null) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 27.dp).testTag(tag).semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(stringResource(label), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+            if (detail != null) Text(detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(value, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

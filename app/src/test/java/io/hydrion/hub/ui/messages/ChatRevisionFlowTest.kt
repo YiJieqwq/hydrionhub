@@ -131,6 +131,61 @@ class ChatRevisionFlowTest {
         screen.onNodeWithContentDescription("发送消息").assertIsEnabled().performClick()
     }
 
+    @Test fun chipSeparatesVisibleHistoryFromThisWireInputAndNeverReusesThePreviousReceipt() {
+        val first = "Count the lamps"
+        val next = "查书"
+        val release = mapOf(first to CompletableDeferred<Unit>(), next to CompletableDeferred<Unit>())
+        open(ChatProtocol.ResponsesHttp) { pending -> flow {
+            val counts = if (pending.prompt == first) """{"input_tokens":73,"output_tokens":21,"total_tokens":94}"""
+                else """{"total_tokens":999}"""
+            val event = """{"type":"response.completed","response":{"status":"completed","usage":$counts,"output":[{"type":"message","id":"answer","content":[{"type":"output_text","text":"Ready"}]}]}}"""
+            readResponsesEvents(("data: " + event + "\n\n").reader().buffered(), pending) { part ->
+                emit(part)
+                if (part.status.isActive) release.getValue(pending.prompt).await()
+            }
+        } }
+        screen.runOnIdle {
+            val a = vm.state.value.assistants.single()
+            assertTrue(vm.updateAssistant(a.id, a.name, a.avatarText, "Compare items", a.chatModel, 1))
+            vm.setContextStart("q2")
+        }
+        fun chip() = screen.onNodeWithTag("conversation-chip").performTouchInput { click() }
+        fun checkInput(value: String, source: String, estimated: Boolean) {
+            val chipNumber = (if (estimated) "≈" else "") + value
+            screen.onNodeWithText("$chipNumber / Limit unknown").assertIsDisplayed()
+            screen.onNodeWithText(source).assertIsDisplayed()
+            screen.onNodeWithTag("context-usage-ring", useUnmergedTree = true)
+                .assert(hasStateDescription("$source · $value / Limit unknown"))
+            screen.onNodeWithTag("context-model-limit").assertTextContains(currentModel.name)
+            screen.onNode(hasText(chipNumber) and hasAnyAncestor(hasTestTag("conversation-chip")), useUnmergedTree = true)
+                .assertIsDisplayed()
+        }
+        val estimated = "This request’s input · Local estimate"
+        val reported = "This request’s input · Server reported"
+        for ((i, prompt) in listOf(first, next).withIndex()) {
+            send(prompt)
+            awaitHost { requests.size == i + 1 }
+            val wire = JSONObject(requests[i])
+            val messages = wire.getJSONArray("input")
+            assertEquals(2, messages.length())
+            assertEquals("Compare items", messages.getJSONObject(0).getString("content"))
+            assertEquals(prompt, messages.getJSONObject(1).getString("content"))
+            val expected = requireNotNull(estimateRequestInput(wire, completions = false))
+            chip()
+            checkInput(expected.total.toString(), estimated, true)
+            val visible = listOf(question, newer, laterQ, laterA, first) + if (i == 0) emptyList() else listOf("Ready", next)
+            val history = "≈" + visible.sumOf(::estimateTextTokens)
+            val historyRow = hasTestTag("context-visible-history") and hasText(history)
+            awaitHost { screen.onAllNodes(historyRow).fetchSemanticsNodes().isNotEmpty() }
+            screen.onNodeWithTag("context-part-System").assertTextContains(expected.system.toString())
+            release.getValue(prompt).complete(Unit)
+            awaitHost { !vm.state.value.isGenerating }
+            if (i == 0) checkInput("73", reported, false) else checkInput(expected.total.toString(), estimated, true)
+            chip()
+        }
+        assertEquals(999L, vm.state.value.current.messages.last().totalTokens)
+    }
+
     @Test fun chartsPlotRealCoordinatesAndExportThroughTheChatActions() {
         val scatter = """{"style":"scatter","title":"Garden samples","series":[{"name":"Mint","color":"#ef2367","points":[{"x":1,"y":2},{"x":3,"y":6},{"x":10,"y":4}]},{"name":"Basil","color":"#167cbd","points":[{"x":2,"y":1},{"x":9,"y":3}]}]}"""
         val unknown = """{"style":"radar","series":[]}"""

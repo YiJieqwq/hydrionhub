@@ -24,9 +24,10 @@ internal class ChatGenerationRepository(
     private val currentCatalog: () -> ModelCatalog,
     private val sessionKey: (Provider) -> String,
     private val attachmentSources: suspend (List<Attachment>, Provider) -> Map<Attachment, String>,
-    private val stream: ChatStream = ChatTransports::stream
+    stream: ChatStream = ChatTransports::stream
 ) : GenerationRepository {
     private val local = FakeGenerationRepository()
+    private val stream = stream.withInputMeter()
 
     override fun generate(mode: Mode, request: Message, retry: Boolean, history: List<Message>, systemPrompt: String) =
         generate(mode, request, retry, history, systemPrompt, null)

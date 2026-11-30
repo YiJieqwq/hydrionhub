@@ -16,6 +16,7 @@ import androidx.lifecycle.ViewModelProvider
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.model.*
 import io.hydrion.hub.provider.ProviderStore
+import io.hydrion.hub.provider.externalModelId
 import io.hydrion.hub.provider.deepSeekProvider
 import io.hydrion.hub.ui.ChatPanelMotionMillis
 import io.hydrion.hub.ui.messages.MessageStyleStore
@@ -46,14 +47,16 @@ class ContextWindowFixture : Application() {
         fun chat(id: String, model: String, usage: TokenUsage?): Conversation {
             val route = RemoteModel(provider.id, model)
             val q = Message(id = id + "-q", role = Role.User, text = "A fixture question")
-            val a = Message(id = id + "-a", role = Role.Assistant, replyTo = q.id, text = "A fixture reply", remoteModel = route, usage = usage)
+            val a = Message(id = id + "-a", role = Role.Assistant, replyTo = q.id, text = "A fixture reply", remoteModel = route,
+                parameters = mapOf("model" to provider.models.single { it.id == model }.externalModelId), usage = usage)
             return Conversation(id = id, title = id, messages = listOf(q, a), modelRoutes = mapOf(Mode.Chat to route))
         }
         val sample = chat("Reading", known.id, TokenUsage(200, 50, 250, 90, 20))
-        val over = chat("Over", known.id, TokenUsage(totalTokens = 1250))
+        val over = chat("Over", known.id, TokenUsage(inputTokens = 1250, totalTokens = 1400))
         val unknown = chat("Unknown", opaque.id, TokenUsage(inputTokens = 27))
+        val totalOnly = chat("Total only", known.id, TokenUsage(totalTokens = 999))
         val owner = LocalAssistant.Default.copy(chatModel = sample.modelRoutes?.get(Mode.Chat))
-        HistoryFile(this).save(SavedWorkspace(history = listOf(sample, over, unknown),
+        HistoryFile(this).save(SavedWorkspace(history = listOf(sample, over, unknown, totalOnly),
             drafts = mapOf(sample.id to Draft(text = "Existing draft")), assistants = listOf(owner), lastThreads = mapOf(owner.id to sample.id)))
     }
 }
@@ -102,20 +105,24 @@ class ContextWindowInteractionTest {
         field.performClick().assertIsFocused().assertTextContains("Existing draft")
         val anchor = chip().fetchSemanticsNode().boundsInRoot
         tapChip()
-        screen.onNodeWithText("250 / 1,000 (25%)").assertIsDisplayed()
-        part(ContextPart.Unattributed).assertTextContains("250").assertTextContains("25%")
+        screen.onNodeWithText("200 / 1,000 (20%)").assertIsDisplayed()
+        part(ContextPart.Unattributed).assertTextContains("200").assertTextContains("20%")
         part(ContextPart.Messages).assertTextContains("Not measured")
-        part(ContextPart.Free).assertTextContains("750").assertTextContains("75%")
+        part(ContextPart.Free).assertTextContains("800").assertTextContains("80%")
+        screen.onNodeWithTag("context-model-limit").assertTextContains("1,000")
+        awaitText("≈10")
+        screen.onNodeWithTag("context-visible-history").assertTextContains("≈10")
+        tag("context-usage-ring").assert(hasStateDescription("This request’s input · Server reported · 200 / 1000"))
         val panel = tag("context-window").fetchSemanticsNode().boundsInRoot
         assertTrue("anchor=$anchor panel=$panel", panel.top >= anchor.bottom && panel.left <= anchor.center.x && panel.right >= anchor.center.x)
         assertEquals(anchor, chip().fetchSemanticsNode().boundsInRoot)
         val bar = tag("context-segments").fetchSemanticsNode().boundsInRoot
         val bitmap = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
         fun ink(x: Float) = bitmap.getPixel((bar.left + bar.width * x).roundToInt(), bar.center.y.roundToInt())
-        assertEquals(0xFFA79AD1.toInt(), ink(.20f))
+        assertEquals(0xFFA79AD1.toInt(), ink(.15f))
         assertEquals(0xFF383838.toInt(), ink(.30f))
         field.assertIsFocused().performTextReplacement("Existing draft with edits")
-        screen.onNodeWithText("250 / 1,000 (25%)").assertIsDisplayed()
+        screen.onNodeWithText("200 / 1,000 (20%)").assertIsDisplayed()
         back()
         tag("context-window").assertDoesNotExist()
         field.assertIsFocused().assertTextContains("Existing draft with edits")
@@ -160,12 +167,20 @@ class ContextWindowInteractionTest {
             screen.mainClock.autoAdvance = true
             openFixture("Unknown")
             tapChip()
-            screen.onNodeWithText("— / 上限未知").assertIsDisplayed()
-            screen.onNodeWithText("用量未上报").assertIsDisplayed()
+            screen.onNodeWithText("27 / 上限未知").assertIsDisplayed()
+            screen.onNodeWithText("本轮请求输入 · 服务端实报").assertIsDisplayed()
             part(ContextPart.Free).assertTextContains("未统计")
-            part(ContextPart.Unattributed).assertDoesNotExist()
+            part(ContextPart.Unattributed).assertTextContains("27")
             back()
             tag("context-window").assertDoesNotExist()
+            openFixture("Total only")
+            tapChip()
+            screen.onNodeWithText("— / 1,000").assertIsDisplayed()
+            screen.onNodeWithText("本轮请求输入 · 未统计").assertIsDisplayed()
+            awaitText("≈10")
+            screen.onNodeWithTag("context-visible-history").assertTextContains("≈10")
+            part(ContextPart.Free).assertTextContains("未统计")
+            part(ContextPart.Unattributed).assertDoesNotExist()
         } finally {
             screen.mainClock.autoAdvance = true
             systemScale(previousScale)
@@ -213,7 +228,7 @@ class ContextWindowInteractionTest {
                 clock.advanceTimeByFrame()
                 screen.waitForIdle()
                 clock.advanceTimeBy(ChatPanelMotionMillis.toLong())
-                screen.onNodeWithText("250 / 1,000 (25%)").assertIsDisplayed()
+                screen.onNodeWithText("200 / 1,000 (20%)").assertIsDisplayed()
                 close()
                 // Include the frames that dispatch the close and the first settled frames.
                 val finish = clock.currentTime + (ChatPanelMotionMillis * scale).toLong() + 64

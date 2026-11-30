@@ -1,11 +1,14 @@
 package io.hydrion.hub.ui.chrome
 
+import io.hydrion.hub.model.ASK_USER
 import io.hydrion.hub.model.Conversation
+import io.hydrion.hub.model.Generation
 import io.hydrion.hub.model.Message
 import io.hydrion.hub.model.Mode
 import io.hydrion.hub.model.RemoteModel
+import io.hydrion.hub.model.RequestInput
+import io.hydrion.hub.model.RequestInputEstimate
 import io.hydrion.hub.model.Role
-import io.hydrion.hub.model.TokenUsage
 import io.hydrion.hub.model.isActive
 import io.hydrion.hub.provider.CONFIGURED_WINDOW_PARAMETER
 import io.hydrion.hub.provider.CONTEXT_WINDOW_PARAMETER
@@ -13,8 +16,6 @@ import io.hydrion.hub.provider.DEFAULT_CONTEXT_WINDOW_TOKENS
 import io.hydrion.hub.provider.Provider
 import io.hydrion.hub.provider.ProviderModel
 import io.hydrion.hub.provider.chatProtocol
-import io.hydrion.hub.provider.contextWindowTokens
-import io.hydrion.hub.provider.defaultContextWindowTokens
 import io.hydrion.hub.provider.externalModelId
 import io.hydrion.hub.provider.knownContextWindowTokens
 import io.hydrion.hub.provider.namedContextWindowTokens
@@ -22,69 +23,60 @@ import java.util.Locale
 
 internal enum class ContextPart { Messages, Tools, Skills, System, Memory, Workspace, Search, Unattributed, Free }
 
-internal data class ContextUsage(
-    val tokens: Long?,
-    val window: Int?,
-    val estimated: Boolean = false,
-    val usage: TokenUsage? = null
-) {
+internal data class ContextUsage(val tokens: Long?, val window: Int?, val estimate: RequestInputEstimate? = null,
+    val modelName: String? = null) {
     init { require(window == null || window > 0) }
 
     fun share(count: Long?): Double? = if (count == null || window == null) null else count.toDouble() / window
     val fraction: Float get() = (share(tokens) ?: 0.0).coerceIn(0.0, 1.0).toFloat()
     val high: Boolean get() = tokens != null && window != null && tokens >= (window * 4L + 4) / 5
     val label: String? get() = tokens?.let {
-        if (estimated || it >= 1000) String.format(Locale.ROOT, "%.1fk", it / 1000.0) else it.toString()
+        val compact = if (it >= 1000) String.format(Locale.ROOT, "%.1fk", it / 1000.0) else it.toString()
+        if (estimate == null) compact else "≈$compact"
     }
 
-    // The demo estimate counts message rows. Provider usage includes all request content and
-    // the reply; neither cached/reasoning subtotals nor local settings identify its sources.
     fun count(part: ContextPart): Long? = when (part) {
-        ContextPart.Messages -> tokens.takeIf { estimated }
-        ContextPart.Unattributed -> tokens.takeUnless { estimated }
+        ContextPart.Messages -> estimate?.messages
+        ContextPart.System -> estimate?.system
+        ContextPart.Tools -> estimate?.tools
+        ContextPart.Unattributed -> tokens.takeIf { estimate == null }
         ContextPart.Free -> if (tokens != null && window != null) (window - tokens).coerceAtLeast(0) else null
         else -> null
     }
 }
 
-private fun Message?.recordedWindow(route: RemoteModel?): Int? {
-    val named = namedContextWindowTokens(this?.parameters?.get("model") ?: route?.modelId.orEmpty())
-    val saved = this?.parameters.orEmpty()
-    return saved[CONTEXT_WINDOW_PARAMETER]?.toIntOrNull()?.takeIf {
-        it > 0 && (it != DEFAULT_CONTEXT_WINDOW_TOKENS || named != null || saved[CONFIGURED_WINDOW_PARAMETER] == "true")
+private fun Message.recordedWindow(): Int? {
+    val named = namedContextWindowTokens(parameters["model"] ?: model.ifBlank { remoteModel?.modelId.orEmpty() })
+    return parameters[CONTEXT_WINDOW_PARAMETER]?.toIntOrNull()?.takeIf {
+        it > 0 && (it != DEFAULT_CONTEXT_WINDOW_TOKENS || named != null || parameters[CONFIGURED_WINDOW_PARAMETER] == "true")
     } ?: named
 }
 
+// Choose the turn before checking its model or usage. A newer user row, failed attempt or
+// different model must never uncover an older receipt. An active retry can be mid-transcript.
+internal fun contextTurnIndex(messages: List<Message>): Int? =
+    messages.indexOfFirst { it.status.isActive }.takeIf { it >= 0 }
+        ?: messages.indices.reversed().maxByOrNull { messages[it].createdAt }
+
 internal fun contextUsage(
-    conversation: Conversation, selected: Pair<ProviderModel, Provider>?, messageLimit: Int? = null,
-    messages: List<Message> = conversation.messages,
+    conversation: Conversation, selected: Pair<ProviderModel, Provider>?,
+    turn: Message? = contextTurnIndex(conversation.messages)?.let(conversation.messages::get), input: RequestInput? = null,
 ): ContextUsage {
-    val newestFirst = messages.asReversed()
-    if (conversation.mode == Mode.Image) {
-        val last = if (selected == null) newestFirst.maxByOrNull { it.createdAt } else null
-        val window = selected?.first?.contextWindowTokens
-            ?: last?.parameters?.get(CONTEXT_WINDOW_PARAMETER)?.toIntOrNull()?.takeIf { it > 0 }
-            ?: defaultContextWindowTokens(last?.remoteModel?.modelId.orEmpty())
-        return ContextUsage(0, window, estimated = true)
-    }
-    // A retry can replace an earlier transcript row with a newer request.
+    if (conversation.mode != Mode.Chat) return ContextUsage(null, null)
     val route = selected?.let { (model, provider) -> RemoteModel(provider.id, model.id) }
-        ?: conversation.modelRoutes?.get(Mode.Chat)
-        ?: newestFirst.maxByOrNull { it.createdAt }?.remoteModel
-    val window = if (selected != null) selected.first.knownContextWindowTokens else
-        newestFirst.asSequence().filter { it.remoteModel == route }.maxByOrNull { it.createdAt }.recordedWindow(route)
-    val expectsReport = selected?.let { it.second.chatProtocol() != null } ?: (route != null)
-    if (expectsReport && route != null) {
-        val externalId = selected?.first?.externalModelId
-        val latest = newestFirst.asSequence()
-            .filter { it.role == Role.Assistant && it.remoteModel == route && !it.status.isActive }
-            .filter { externalId == null || it.parameters["model"] == null || it.parameters["model"] == externalId }
-            .maxByOrNull { it.createdAt }
-        val usage = latest?.reportedUsage
-        return ContextUsage(usage?.contextTokens, window, usage = usage)
-    }
-    if (selected == null && messages.isEmpty()) return ContextUsage(null, window)
-    val start = conversation.contextStart?.let { id -> messages.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: messages.size } ?: 0
-    val visibleCount = messages.size - start
-    return ContextUsage(minOf(visibleCount, messageLimit ?: visibleCount) * 260L, window, estimated = true)
+        ?: conversation.modelRoutes?.get(Mode.Chat) ?: turn?.remoteModel
+    val sameRoute = turn != null && route != null && turn.remoteModel == route
+    val window = if (selected != null) selected.first.knownContextWindowTokens else turn?.takeIf { sameRoute }?.recordedWindow()
+    val modelName = selected?.first?.name ?: turn?.takeIf { sameRoute }?.model?.takeIf(String::isNotBlank)
+    val base = ContextUsage(null, window, modelName = modelName)
+    if (turn == null || !sameRoute || turn.role != Role.Assistant || turn.imageInvocation != null) return base
+    val wireModel = input?.model ?: turn.parameters["model"] ?: turn.model
+    if (selected != null && (selected.second.chatProtocol() == null || selected.first.externalModelId != wireModel))
+        return base
+    // An interrupted legacy question continuation can contain usage from its previous wire
+    // request. Without the live observer the stored record cannot disambiguate those rounds.
+    val ambiguous = (turn.status == Generation.Error || turn.status == Generation.Stopped) && turn.toolCalls.any { it.name == ASK_USER }
+    val reported = if (input != null) input.reported else turn.usage?.inputTokens?.takeUnless { ambiguous }
+    if (reported != null && reported >= 0) return base.copy(tokens = reported)
+    return base.copy(tokens = input?.estimate?.total, estimate = input?.estimate)
 }

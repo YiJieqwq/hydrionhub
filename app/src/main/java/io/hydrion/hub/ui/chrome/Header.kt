@@ -178,8 +178,9 @@ private fun ConversationChip(
                 Text(mode.name, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, color = detailColor)
             }
             val ringColor = if (usage.high) Color(0xFFEF4444) else Color(0xFF3B82F6)
-            val reading = stringResource(R.string.context_used_of, usage.tokens?.toString() ?: stringResource(R.string.context_unmeasured),
+            val ratio = stringResource(R.string.context_used_of, usage.tokens?.toString() ?: stringResource(R.string.context_unmeasured),
                 usage.window?.toString() ?: stringResource(R.string.context_unknown_limit))
+            val reading = stringResource(usage.sourceLabel) + " · " + ratio
             val ring = Modifier.size(11.dp).testTag("context-usage-ring").semantics { stateDescription = reading }
             if (usage.share(usage.tokens) == null) Spacer(ring.border(1.6.dp, detailColor, CircleShape))
             else CircularProgressIndicator(

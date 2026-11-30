@@ -84,7 +84,8 @@ private class ContextShell(private val source: Rect, private val progress: Float
 }
 
 @Composable
-internal fun ContextWindowOverlay(state: ContextWindowState, usage: ContextUsage, onManage: (() -> Unit)?, modifier: Modifier = Modifier) {
+internal fun ContextWindowOverlay(state: ContextWindowState, usage: ContextUsage, onManage: (() -> Unit)?, modifier: Modifier = Modifier,
+    historyEstimate: @Composable () -> Long?) {
     val reveal = remember(state) { Animatable(0f) }
     val systemScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
     val animate = (systemScale?.scaleFactor ?: 1f) > 0f && ValueAnimator.areAnimatorsEnabled()
@@ -140,7 +141,7 @@ internal fun ContextWindowOverlay(state: ContextWindowState, usage: ContextUsage
             .then(if (state.open) Modifier.semantics { paneTitle = title } else Modifier.clearAndSetSemantics {})
             .testTag("context-window")) {
             MaterialTheme(colorScheme = colors) {
-                ContextWindowPanel(usage, onManage, Modifier.graphicsLayer {
+                ContextWindowPanel(usage, historyEstimate(), onManage, Modifier.graphicsLayer {
                     alpha = ((reveal.value - 0.15f) / 0.85f).coerceIn(0f, 1f)
                     translationY = -8.dp.toPx() * (1f - reveal.value)
                 })

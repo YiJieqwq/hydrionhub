@@ -477,7 +477,11 @@ class HostToolPanelTest {
             if (screen.onAllNodesWithTag("panel-switch:AskUser").fetchSemanticsNodes().isEmpty())
                 screen.onNodeWithTag("chat-tools-group:local").performScrollTo().performClick()
         }
-        fun back() = screen.onNodeWithTag("composer-panel-dismiss").performClick()
+        fun back() {
+            // The center of the full-screen scrim can lie behind the open panel.
+            screen.onNodeWithTag("composer-panel-dismiss").performTouchInput { click(percentOffset(.5f, .06f)) }
+            awaitUi { screen.onAllNodesWithContentDescription("消息输入框").fetchSemanticsNodes().size == 1 }
+        }
         fun send(text: String) {
             screen.onNodeWithContentDescription("消息输入框").performTextReplacement(text)
             screen.onNodeWithContentDescription("发送消息").assertIsEnabled().performClick()
@@ -495,6 +499,13 @@ class HostToolPanelTest {
         fun option(label: String) = screen.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(hasTestTag("ask-form")))
         fun submit() = screen.onNodeWithTag("ask-submit")
         fun expectQuestion(prompt: String) { waitForText("Choose for $prompt"); form().assertExists(); submit().assertIsNotEnabled() }
+        fun checkCurrentInput(prompt: String) {
+            val body = peer.sent.last { it.prompt == prompt }.body
+            val expected = requireNotNull(estimateRequestInput(body, completions = body.has("messages"))).total
+            val ratio = screen.activity.getString(R.string.context_used_of, expected.toString(), label(R.string.context_unknown_limit))
+            screen.onNodeWithTag("context-usage-ring", useUnmergedTree = true)
+                .assert(hasStateDescription(label(R.string.context_estimated) + " · " + ratio))
+        }
         fun checkExchange(prompt: String, host: String, choice: String, completions: Boolean) {
             val requests = peer.sent.filter { it.prompt == prompt }
             assertEquals(2, requests.size)
@@ -521,7 +532,7 @@ class HostToolPanelTest {
         }
 
         localPanel(); localSwitch().performScrollTo().assertIsOff().performClick().assertIsOn(); back()
-        send("Chat A"); expectQuestion("Chat A")
+        send("Chat A"); expectQuestion("Chat A"); checkCurrentInput("Chat A")
         assertEquals(3, vm.state.value.current.messages.last().replySteps.size)
         // The real unanswered form is before both tail steps. Its action must still be reachable.
         screen.onNodeWithText("Show 1 more step").assertDoesNotExist()
@@ -530,7 +541,7 @@ class HostToolPanelTest {
         val aId = vm.state.value.current.id
         val replyId = vm.state.value.current.messages.last().id
         newChat(); choose(b)
-        send("Chat B"); expectQuestion("Chat B")
+        send("Chat B"); expectQuestion("Chat B"); checkCurrentInput("Chat B")
         assertEquals(listOf(0, 0), vm.questions.pending.value.keys.map { it.slot })
         assertEquals(2, vm.questions.pending.value.keys.distinctBy { it.turn.chatId }.size)
         option("Green").performClick()
@@ -558,6 +569,7 @@ class HostToolPanelTest {
         assertEquals(listOf(ReplyStep.Tool(0), ReplyStep.Thought(1, 0, 0, 6), ReplyStep.Thought(2, 0, 8, 14),
             ReplyStep.Thought(3, 0, 14, 19)), finishedA.messages.last().replySteps)
         screen.onNodeWithText("Show 2 more steps").assertExists()
+        checkCurrentInput("Chat A")
         checkExchange("Chat A", "questions-a.invalid", "Blue", false)
 
         visit("Chat B"); send("B stop"); expectQuestion("B stop")
