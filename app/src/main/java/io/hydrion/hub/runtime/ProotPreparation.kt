@@ -71,6 +71,12 @@ internal class ProotFiles(private val filesDir: File, private val nativeLibraryD
         return path
     }
 
+    fun <T> withWorkspaceFile(target: WorkspaceFileTarget, action: (WorkspaceTextFile) -> T): T {
+        require(isGuestPath(target.guestPath) && target.guestPath.startsWith("/workspace/"))
+        val parent = workspaceDirectory(ProotWorkspace(target.workspaceId), target.guestPath.substringBeforeLast('/'))
+        return withSelectedWorkspaceFile(ownedRoot(filesDir), parent.resolve(target.guestPath.substringAfterLast('/')), action)
+    }
+
     private fun imageExecutable(rootfs: Path, guestPath: String): Path? {
         // Guest absolute symlinks are rooted in the guest image, never the Android host.
         val remaining = ArrayDeque(guestPath.removePrefix("/").split('/'))

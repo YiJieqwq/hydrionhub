@@ -68,6 +68,20 @@ internal class ProotEnvironmentStore(context: Context, private val replaceFile: 
         readWorkspaceDirectory(files.workspaceDirectory(ProotWorkspace(env.workspaceId), guestPath))
     }
 
+    suspend fun previewFile(target: WorkspaceFileTarget, permitted: () -> Boolean): WorkspaceTextSnapshot? =
+        selectedFile(target, permitted) { it.preview(target) }
+
+    suspend fun saveFile(snapshot: WorkspaceTextSnapshot, draft: String, permitted: () -> Boolean) =
+        selectedFile(snapshot.target, permitted) { it.save(snapshot, draft, permitted) }
+
+    private suspend fun <T> selectedFile(target: WorkspaceFileTarget, permitted: () -> Boolean, action: (WorkspaceTextFile) -> T): T =
+        withContext(Dispatchers.IO) {
+            synchronized(lock) {
+                check(permitted() && read().environments.any { it.id == target.environmentId && it.workspaceId == target.workspaceId })
+                files.withWorkspaceFile(target, action)
+            }
+        }
+
     suspend fun setWorkingDirectory(environmentId: String, previous: String, guestPath: String) = update { catalog ->
         val env = catalog.environments.single { it.id == environmentId }
         require(env.guestCwd == previous)

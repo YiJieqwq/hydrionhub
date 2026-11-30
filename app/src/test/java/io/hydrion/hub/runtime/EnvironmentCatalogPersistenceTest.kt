@@ -26,6 +26,28 @@ class EnvironmentCatalogPersistenceTest {
         }
     }
 
+    @Test fun selectedFileChecksTheEnvironmentBindingAndTheLivePanelPermission() {
+        val store = ProotEnvironmentStore(app)
+        val (one, two) = runBlocking {
+            store.saveContainer(null, "Container", null)
+            val container = store.catalog().containers.single()
+            store.createEnvironment(container.id, "One")
+            store.createEnvironment(container.id, "Two")
+            store.catalog().environments
+        }
+        val workspaces = temp.root.resolve("proot-v1/workspaces")
+        workspaces.resolve(one.workspaceId).resolve("same.txt").writeText("One")
+        workspaces.resolve(two.workspaceId).resolve("same.txt").writeText("Two")
+        val target = WorkspaceFileTarget(one.id, one.workspaceId, "/workspace/same.txt")
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { store.previewFile(target.copy(workspaceId = two.workspaceId)) { true } }
+        }
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { store.previewFile(target) { false } }
+        }
+        assertEquals("Two", workspaces.resolve(two.workspaceId).resolve("same.txt").readText())
+    }
+
     @Test fun refusedReplacementKeepsTheSavedCatalogAndRollsBackOnlyTheNewWorkspace() = runBlocking {
         val first = ProotEnvironmentStore(app)
         first.saveContainer(null, "Fixture container", null)

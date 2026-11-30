@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.rememberScrollState
@@ -38,6 +39,8 @@ import io.hydrion.hub.provider.ModelSettingsFrame
 import io.hydrion.hub.runtime.ProotCatalog
 import io.hydrion.hub.runtime.ProotEnvironment
 import io.hydrion.hub.runtime.ProotPreparation
+import io.hydrion.hub.runtime.WorkspaceEntry
+import io.hydrion.hub.runtime.WorkspaceFileTarget
 import io.hydrion.hub.ui.settings.ContainerSettings
 import io.hydrion.hub.ui.settings.McpSettings
 import io.hydrion.hub.ui.settings.runtimeUnavailableLabel
@@ -203,7 +206,7 @@ private fun RadioChoice(title: String, selected: Boolean, enabled: Boolean = tru
 }
 
 @Composable
-private fun PanelWindow(close: () -> Unit, content: @Composable () -> Unit) {
+internal fun PanelWindow(close: () -> Unit, content: @Composable () -> Unit) {
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), content = content)
     }
@@ -244,6 +247,14 @@ private fun WorkspaceDirectoryPage(vm: HubViewModel, env: ProotEnvironment, sele
     var revision by remember { mutableIntStateOf(0) }
     val entries = panelData(env.id to path, revision) { vm.environments.directory(env.id, path) }
     val scope = rememberCoroutineScope()
+    val list = rememberLazyListState()
+    var selected by remember(env.id, env.workspaceId, path, selecting) { mutableStateOf<WorkspaceEntry?>(null) }
+    val file = selected
+    if (file != null) {
+        val target = WorkspaceFileTarget(env.id, env.workspaceId, path + "/" + file.name)
+        WorkspaceFilePage(vm.environments, target, file.bytes, permitted) { selected = null; revision++ }
+        return
+    }
     fun parent() { path = path.substringBeforeLast('/') }
     PanelWindow(close) {
         ModelSettingsFrame(stringResource(if (selecting) R.string.panel_path else R.string.panel_files), close) {
@@ -259,11 +270,15 @@ private fun WorkspaceDirectoryPage(vm: HubViewModel, env: ProotEnvironment, sele
                 if (entries == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 val items = entries?.getOrNull().orEmpty()
                 if (entries?.isSuccess == true && items.isEmpty()) Text(stringResource(R.string.panel_empty_folder), Modifier.padding(vertical = 12.dp))
-                LazyColumn(Modifier.weight(1f)) {
+                LazyColumn(Modifier.weight(1f), state = list) {
                     items(items, key = { it.name }) { item ->
                         if (item.directory) DirectoryRow(item.name, Icons.Outlined.Folder, !busy, "folder:" + item.name) {
                             if (permitted()) path += "/" + item.name
-                        } else Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                        } else Row(Modifier.fillMaxWidth().then(if (selecting) Modifier else
+                            Modifier.testTag("panel-action:file:" + item.name).clickable(role = Role.Button,
+                                onClickLabel = stringResource(R.string.workspace_file_preview)) {
+                                if (permitted()) selected = item
+                            }).padding(12.dp), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Icon(Icons.Outlined.Description, null, Modifier.size(20.dp))
                             Text(item.name, Modifier.weight(1f))

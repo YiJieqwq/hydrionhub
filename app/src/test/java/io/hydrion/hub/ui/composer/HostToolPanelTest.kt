@@ -35,6 +35,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.SecureDirectoryStream
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.runBlocking
@@ -216,6 +218,107 @@ class HostToolPanelTest {
         val saved = screen.runOnIdle { decodeWorkspace(encodeWorkspace(vm.backupSnapshot())) }
         assertTrue(saved.unsent!!.panelActionsDenied)
         assertEquals(env.id, saved.unsent.environmentId)
+    }
+
+    @Test fun selectedWorkspaceTextCanBeSavedOrDiscardedAndAConflictKeepsBothVersions() {
+        // The Android editor requires directory-relative POSIX file operations. Windows-host
+        // Robolectric uses the host filesystem rather than emulating those operations.
+        org.junit.Assume.assumeTrue(Files.newDirectoryStream(files).use { it is SecureDirectoryStream<*> })
+        val store = vm.environments
+        val env = runBlocking {
+            store.saveContainer(null, "Fixture container", null)
+            store.createEnvironment(store.catalog().containers.single().id, "Text workspace")
+            store.catalog().environments.single()
+        }
+        val root = files.resolve("proot-v1/workspaces").resolve(env.workspaceId)
+        val note = Files.write(root.resolve("note.md"), "\uFEFFone\r\ntwo\r\n".toByteArray())
+        Files.write(root.resolve("binary.dat"), byteArrayOf(65, 0, 66))
+        val readOnly = Files.write(root.resolve("read-only.txt"), "Readable only".toByteArray())
+        Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("r--------"))
+
+        open()
+        tap("Environment")
+        waitForText("Text workspace")
+        screen.onNode(hasText("Text workspace") and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+        tap("Files")
+        dialogButton(android.R.string.cancel)
+        screen.onNodeWithTag("panel-directory-path").assertDoesNotExist()
+        tap("Files")
+        dialogButton(R.string.panel_allow_once)
+        waitForText("note.md")
+        screen.onNodeWithTag("workspace-file-text").assertDoesNotExist()
+        tap("file:note.md")
+        val editor = screen.onNodeWithTag("workspace-file-editor")
+        fun edit(body: String, expected: String? = null) {
+            waitForText(label(R.string.workspace_file_edit))
+            dialogButton(R.string.workspace_file_edit)
+            awaitUi { screen.onAllNodesWithTag("workspace-file-editor").fetchSemanticsNodes().isNotEmpty() }
+            editor.assertIsFocused()
+            if (expected != null) editor.assertTextContains(expected)
+            editor.performTextReplacement(body)
+        }
+        fun preview(body: String) {
+            waitForText(body)
+            screen.onNodeWithTag("workspace-file-text").assertTextEquals(body)
+        }
+        fun back() = screen.onNodeWithContentDescription(label(R.string.settings_back)).performClick()
+        preview("one\ntwo\n")
+        Files.write(note, "\uFEFFnew before editing\r\n".toByteArray())
+        edit("saved\ntext\n", "new before editing\n")
+        dialogButton(R.string.settings_save)
+        preview("saved\ntext\n")
+        val saved = "\uFEFFsaved\r\ntext\r\n".toByteArray()
+        assertArrayEquals(saved, Files.readAllBytes(note))
+        back()
+        tap("file:note.md")
+        preview("saved\ntext\n")
+        edit("discard this")
+        dialogButton(android.R.string.cancel)
+        dialogButton(R.string.model_settings_drop)
+        preview("saved\ntext\n")
+        assertArrayEquals(saved, Files.readAllBytes(note))
+
+        edit("my unsaved draft")
+        val stamp = Files.getLastModifiedTime(note)
+        val external = "\uFEFFother\r\ntext\r\n".toByteArray()
+        Files.write(note, external)
+        Files.setLastModifiedTime(note, stamp)
+        dialogButton(R.string.settings_save)
+        waitForText(label(R.string.workspace_file_conflict))
+        editor.assertTextContains("my unsaved draft")
+        assertArrayEquals(external, Files.readAllBytes(note))
+        back()
+        dialogButton(R.string.model_settings_keep)
+        editor.assertTextContains("my unsaved draft")
+        dialogButton(android.R.string.cancel)
+        dialogButton(R.string.model_settings_drop)
+        preview("other\ntext\n")
+        edit("retry this")
+        val mode = Files.getPosixFilePermissions(note)
+        Files.setPosixFilePermissions(note, PosixFilePermissions.fromString("r--------"))
+        dialogButton(R.string.settings_save)
+        waitForText(label(R.string.workspace_file_save_failed))
+        editor.assertTextContains("retry this")
+        assertArrayEquals(external, Files.readAllBytes(note))
+        Files.setPosixFilePermissions(note, mode)
+        dialogButton(R.string.settings_save)
+        preview("retry this")
+        back()
+
+        tap("file:read-only.txt")
+        preview("Readable only")
+        screen.onNodeWithText(label(R.string.workspace_file_read_only)).assertIsDisplayed()
+        screen.onNodeWithText(label(R.string.workspace_file_edit)).assertDoesNotExist()
+        back()
+        tap("file:binary.dat")
+        waitForText(label(R.string.workspace_file_metadata))
+        screen.onNodeWithText(label(R.string.workspace_file_edit)).assertDoesNotExist()
+        back()
+        back()
+        tap("Path")
+        dialogButton(R.string.panel_allow_once)
+        waitForText("note.md")
+        act("file:note.md").assertDoesNotExist()
     }
 
     private fun installCalendarAndBrowser() {

@@ -34,6 +34,15 @@
     <string name="panel_open_app">打开应用</string>
     <string name="panel_address">HTTPS 地址</string>
     <string name="panel_confirm_files">允许工具面板列出此环境的工作区文件？</string>
+    <string name="workspace_file_preview">预览此文件</string>
+    <string name="workspace_file_edit">编辑文本</string>
+    <string name="workspace_file_metadata">此文件仅显示文件信息。</string>
+    <string name="workspace_file_read_only">只读</string>
+    <string name="workspace_file_unsaved">有未保存的修改</string>
+    <string name="workspace_file_open_failed">当前工作区已无法打开此文件。</string>
+    <string name="workspace_file_conflict">文件已变更或移除。草稿仍在编辑框中，返回预览可查看当前文件。</string>
+    <string name="workspace_file_save_failed">未能保存文件。草稿仍在编辑框中。</string>
+    <string name="workspace_file_draft_limit">草稿超出纯文本编辑范围。已保留当前编辑内容。</string>
     <string name="panel_allow_once">仅允许本次</string>
     <string name="panel_empty_folder">此目录为空</string>
     <string name="panel_use_folder">使用此目录</string>
