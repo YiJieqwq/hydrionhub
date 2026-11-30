@@ -5,12 +5,16 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Looper
+import android.view.View
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.roundToIntRect
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.drawToBitmap
 import androidx.lifecycle.ViewModelProvider
 import io.hydrion.hub.MainActivity
@@ -115,6 +119,10 @@ class ContextWindowInteractionTest {
         tag("context-usage-ring").assert(hasStateDescription("This request’s input · Server reported · 200 / 1000"))
         val panel = tag("context-window").fetchSemanticsNode().boundsInRoot
         assertTrue("anchor=$anchor panel=$panel", panel.top >= anchor.bottom && panel.left <= anchor.center.x && panel.right >= anchor.center.x)
+        val density = screen.density.density
+        assertEquals(anchor.left, panel.left, 1f)
+        assertEquals(288f, panel.width / density, 1f)
+        assertTrue(panel.height / density <= 385f)
         assertEquals(anchor, chip().fetchSemanticsNode().boundsInRoot)
         val bar = tag("context-segments").fetchSemanticsNode().boundsInRoot
         val bitmap = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
@@ -140,6 +148,68 @@ class ContextWindowInteractionTest {
         screen.onNodeWithContentDescription("更多会话操作").performTouchInput { click() }
         awaitText("Rename conversation")
         tag("context-window").assertDoesNotExist()
+    }
+
+    @Test @Config(sdk = [35], application = ContextWindowFixture::class, qualifiers = "en-rUS-w320dp-h640dp-mdpi")
+    fun narrowSummaryLeavesTheLiveEditorReachableWithAndWithoutTheKeyboard() {
+        openFixture("Reading")
+        val field = screen.onNodeWithContentDescription("消息输入框")
+        val density = screen.density.density
+        fun bounds(id: String) = tag(id).fetchSemanticsNode().boundsInRoot
+        // Drive the Activity's real inset consumer. Robolectric supplies no physical keyboard.
+        fun keyboard(dp: Int) = screen.runOnUiThread {
+            val content = screen.activity.findViewById<View>(android.R.id.content)
+            val frame = WindowInsetsCompat.Builder(ViewCompat.getRootWindowInsets(content) ?: WindowInsetsCompat.CONSUMED)
+                .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, (dp * density).roundToInt()))
+                .setVisible(WindowInsetsCompat.Type.ime(), dp > 0).build()
+            ViewCompat.dispatchApplyWindowInsets(content, frame)
+        }
+        fun openAndMeasure(label: String): Float {
+            val editor = bounds("composer-capsule")
+            val message = bounds("message-turn-Reading-a")
+            val anchor = chip().fetchSemanticsNode().boundsInRoot
+            tapChip()
+            val panel = bounds("context-window")
+            assertEquals(anchor.left, panel.left, 1f)
+            assertEquals(anchor.bottom + 4f * density, panel.top, 1f)
+            assertTrue("narrow popover: $panel", panel.width < screen.onRoot().fetchSemanticsNode().boundsInRoot.width * .85f)
+            assertTrue("panel=$panel editor=$editor", editor.top - panel.bottom >= 12f * density - 1f)
+            assertEquals(editor, bounds("composer-capsule"))
+            assertEquals(message, bounds("message-turn-Reading-a"))
+            println("$label: summary " + panel.width / density + " x " + panel.height / density +
+                " dp, gap " + (editor.top - panel.bottom) / density + " dp")
+            return panel.height
+        }
+        keyboard(0)
+        val closedEditorTop = bounds("composer-capsule").top
+        val closedHeight = openAndMeasure("IME hidden")
+        field.performTouchInput { click() }
+        tag("context-window").assertDoesNotExist()
+        field.assertIsFocused().performTextReplacement("Keep editing this draft")
+        val caret = TextRange(4)
+        field.performTextInputSelection(caret)
+        keyboard(260)
+        assertTrue("IME inset must actually move the editor", bounds("composer-capsule").top < closedEditorTop - 180f * density)
+        val openHeight = openAndMeasure("IME shown")
+        assertTrue(openHeight < closedHeight)
+        assertEquals(caret, field.assertIsFocused().fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+        field.performTextInput("!")
+        tag("context-window").assertIsDisplayed()
+        field.assertTextContains("Keep! editing this draft")
+        keyboard(284)
+        val smaller = bounds("context-window")
+        assertTrue(smaller.height < openHeight)
+        assertTrue(smaller.bottom <= bounds("composer-capsule").top - 12f * density + 1f)
+
+        val preview = screen.onNodeWithText("Context preview")
+        preview.performScrollTo().assertIsDisplayed().performTouchInput { click() }
+        tag("context-preview").assertIsDisplayed()
+        assertTrue("The preview keeps its reading width", bounds("context-window").width > smaller.width)
+        back()
+        field.assertIsFocused().assertTextContains("Keep! editing this draft")
+        screen.onNodeWithText("Context Management").performScrollTo().assertIsDisplayed().performTouchInput { click() }
+        screen.onNodeWithContentDescription("Limit chat context").assertIsDisplayed()
+        screen.runOnIdle { assertEquals("Keep! editing this draft", model().state.value.draft.text) }
     }
 
     @Test @Config(sdk = [35], application = ContextWindowFixture::class, qualifiers = "zh-rCN-w360dp-h720dp")

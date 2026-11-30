@@ -32,6 +32,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -110,20 +111,30 @@ internal fun ContextWindowOverlay(state: ContextWindowState, usage: ContextUsage
     if (!visible) return
 
     var origin by remember { mutableStateOf<Offset?>(null) }
-    DisposableEffect(state) { onDispose { state.panel = Rect.Zero } }
     BoxWithConstraints(modifier.onGloballyPositioned { origin = it.positionInRoot() }, contentAlignment = AbsoluteAlignment.TopLeft) {
         val viewport = origin ?: return@BoxWithConstraints
         val anchor = state.anchor.translate(-viewport)
         if (anchor.isEmpty) return@BoxWithConstraints
         val gutter = 12.dp
-        val width = minOf(396.dp, maxWidth - gutter * 2)
         val density = LocalDensity.current
+        val ltr = LocalLayoutDirection.current == LayoutDirection.Ltr
+        val roomFromPill = with(density) { (if (ltr) maxWidth - anchor.left.toDp() else anchor.right.toDp()) - gutter }
+        // Keep the summary on the title's leading edge. Shift it into the gutter only when
+        // that edge would leave too little room for the labels and token amounts.
+        val preferredWidth = if (state.preview) 396.dp else roomFromPill.coerceIn(240.dp, 288.dp)
+        val width = minOf(preferredWidth, maxWidth - gutter * 2)
         val top = with(density) { anchor.bottom.toDp() } + 4.dp
-        val height = maxHeight - top - 4.dp
+        val height = if (state.preview) maxHeight - top - 4.dp else minOf(384.dp, maxHeight - top - 12.dp)
         if (width <= 0.dp || height <= 0.dp) return@BoxWithConstraints
         val left = with(density) {
-            (anchor.center.x - width.toPx() / 2).coerceIn(gutter.toPx(), (maxWidth - gutter - width).toPx().coerceAtLeast(gutter.toPx()))
+            val preferred = when {
+                state.preview -> anchor.center.x - width.toPx() / 2
+                ltr -> anchor.left
+                else -> anchor.right - width.toPx()
+            }
+            preferred.coerceIn(gutter.toPx(), (maxWidth - gutter - width).toPx().coerceAtLeast(gutter.toPx()))
         }
+        DisposableEffect(state) { onDispose { state.panel = Rect.Zero } }
         val source = anchor.translate(-left, 0f)
         val title = stringResource(if (state.preview) R.string.context_preview else R.string.context_window)
         val colors = timelineScheme(LocalMessageStyle.current.tone)

@@ -269,6 +269,26 @@ private fun Workspace(vm: HubViewModel) {
                             interactionSource = remember { MutableInteractionSource() }, indication = null, onClickLabel = label
                         ) { if (toolsActive) toolsPage?.close() else chatPicker.dismiss() })
                     }) else null,
+                    aboveComposer = if (current.mode == Mode.Chat && state.modeLocked && !contextCovered) ({
+                        ContextWindowOverlay(contextWindow, reading,
+                            onManage = if (assistant != null && load == WorkspaceLoad.Ready) ({
+                                contextWindow.open = false
+                                editContextLimit = true
+                                assistantEditor = assistant.id
+                            }) else null,
+                            modifier = Modifier.fillMaxSize(),
+                            previewContent = {
+                                ContextPreviewPanel(contextMessages, current.versions, current.contextStart, assistant?.contextLimit,
+                                    selectedEntry, turn?.status?.isActive == true, onBack = contextWindow::back,
+                                    onLocate = { id ->
+                                        contextWindow.open = false
+                                        previewJumps.tryEmit(id)
+                                    })
+                            }) {
+                            val active = if (turnIndex != null && turn?.status?.isActive == true) current.messages[turnIndex] else null
+                            visibleHistoryEstimate(contextMessages, active)
+                        }
+                    }) else null,
                     composer = {
                         val bottomBars = WindowInsets.safeDrawing
                         Column(Modifier.windowInsetsPadding(hostImeInsets).windowInsetsPadding(bottomBars.only(WindowInsetsSides.Bottom))) {
@@ -371,26 +391,6 @@ private fun Workspace(vm: HubViewModel) {
                                 onOpen = { id -> focus.clearFocus(); vm.openConversation(id) },
                                 modifier = Modifier.fillMaxSize().padding(bars)
                             )
-                        }
-                    }
-                    if (current.mode == Mode.Chat && state.modeLocked && !contextCovered) {
-                        ContextWindowOverlay(contextWindow, reading,
-                            onManage = if (assistant != null && load == WorkspaceLoad.Ready) ({
-                                contextWindow.open = false
-                                editContextLimit = true
-                                assistantEditor = assistant.id
-                            }) else null,
-                            modifier = Modifier.fillMaxSize().padding(bottom = timelineDock),
-                            previewContent = {
-                                ContextPreviewPanel(contextMessages, current.versions, current.contextStart, assistant?.contextLimit,
-                                    selectedEntry, turn?.status?.isActive == true, onBack = contextWindow::back,
-                                    onLocate = { id ->
-                                        contextWindow.open = false
-                                        previewJumps.tryEmit(id)
-                                    })
-                            }) {
-                            val active = if (turnIndex != null && turn?.status?.isActive == true) current.messages[turnIndex] else null
-                            visibleHistoryEstimate(contextMessages, active)
                         }
                     }
                 }

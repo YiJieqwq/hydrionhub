@@ -129,19 +129,17 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
     val exact = stringResource(R.string.context_used_of, usage.tokens?.let(numbers::exact) ?: unknown, limit?.let(numbers::exact) ?: unknownLimit)
     val share = usage.share(usage.tokens)?.let(numbers::share)
     val parts = remember(usage) { ContextPart.entries.filter { it != ContextPart.Unattributed || usage.count(it) != null } }
-    Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 18.dp, vertical = 12.dp)) {
+    Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 14.dp, vertical = 10.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.context_window), Modifier.weight(1f), fontSize = 17.sp,
                 lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
-            Column(Modifier.weight(1.2f), horizontalAlignment = Alignment.End) {
-                Text(if (share == null) ratio else stringResource(R.string.context_used_share, ratio, share),
-                    Modifier.semantics { stateDescription = exact }, fontSize = 14.sp, lineHeight = 18.sp, textAlign = TextAlign.End,
-                    fontWeight = FontWeight.Medium, color = colors.onSurface)
-                Text(stringResource(usage.sourceLabel), style = MaterialTheme.typography.labelSmall,
-                    color = if (usage.estimate != null) colors.primary else colors.onSurfaceVariant, textAlign = TextAlign.End)
-            }
+            Text(if (share == null) ratio else stringResource(R.string.context_used_share, ratio, share),
+                Modifier.weight(1.2f).semantics { stateDescription = exact }, fontSize = 14.sp, lineHeight = 18.sp,
+                textAlign = TextAlign.End, fontWeight = FontWeight.Medium, color = colors.onSurface)
         }
-        Spacer(Modifier.height(12.dp))
+        Text(stringResource(usage.sourceLabel), Modifier.fillMaxWidth(), style = MaterialTheme.typography.labelSmall,
+            color = if (usage.estimate != null) colors.primary else colors.onSurfaceVariant, textAlign = TextAlign.End)
+        Spacer(Modifier.height(8.dp))
         Canvas(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).testTag("context-segments")) {
             // A neutral track with no colored segment means the share is unknown.
             drawRect(colors.outlineVariant.copy(alpha = .4f))
@@ -154,27 +152,27 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
                 used += width
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
         ContextInfoRow(R.string.context_model_limit, limit?.let(numbers::exact) ?: unknownLimit, "context-model-limit", usage.modelName)
         ContextInfoRow(R.string.context_visible_history, historyTokens?.let { "≈" + numbers.exact(it) } ?: unknown, "context-visible-history")
         Text(stringResource(R.string.context_history_scope), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
         for (part in parts) {
             val amount = usage.count(part)
             val portion = usage.share(amount)
-            Row(Modifier.fillMaxWidth().heightIn(min = 27.dp).testTag("context-part-" + part.name).semantics(mergeDescendants = true) {},
+            Row(Modifier.fillMaxWidth().heightIn(min = 24.dp).testTag("context-part-" + part.name).semantics(mergeDescendants = true) {},
                 verticalAlignment = Alignment.CenterVertically) {
-                Spacer(Modifier.size(10.dp).background(part.color(dark), RoundedCornerShape(3.dp)))
-                Spacer(Modifier.width(9.dp))
+                Spacer(Modifier.size(8.dp).background(part.color(dark), RoundedCornerShape(3.dp)))
+                Spacer(Modifier.width(6.dp))
                 Text(stringResource(part.label), Modifier.weight(1.65f), fontSize = 14.sp, lineHeight = 18.sp,
                     fontWeight = FontWeight.Medium, color = colors.onSurface)
                 Text(amount?.let(numbers::count) ?: unknown, Modifier.weight(1f), fontSize = 13.sp, lineHeight = 17.sp,
                     color = colors.onSurfaceVariant, textAlign = TextAlign.End)
-                Text(portion?.let(numbers::share).orEmpty(), Modifier.weight(.65f).padding(start = 4.dp),
+                if (portion != null) Text(numbers.share(portion), Modifier.weight(.65f).padding(start = 4.dp),
                     fontSize = 13.sp, lineHeight = 17.sp, color = colors.onSurfaceVariant, textAlign = TextAlign.End)
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(4.dp))
         Row(Modifier.fillMaxWidth().clip(HubShapes.Small).clickable(role = Role.Button, onClick = onPreview)
             .heightIn(min = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.Forum, null, Modifier.size(19.dp), tint = colors.onSurface)
@@ -200,7 +198,7 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
 
 @Composable
 private fun ContextInfoRow(label: Int, value: String, tag: String, detail: String? = null) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 27.dp).testTag(tag).semantics(mergeDescendants = true) {},
+    Row(Modifier.fillMaxWidth().heightIn(min = 24.dp).testTag(tag).semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 8.dp)) {
             Text(stringResource(label), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)

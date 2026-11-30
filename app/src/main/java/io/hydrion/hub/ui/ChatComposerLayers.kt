@@ -35,7 +35,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.withTimeoutOrNull
 
-private enum class WorkspaceLayer { Composer, Pages, Picker, PanelDismiss }
+private enum class WorkspaceLayer { Composer, Pages, AboveComposer, Picker, PanelDismiss }
 
 /** Hold the list's bottom in workspace coordinates, including when an IME resizes the window. */
 private class TimelineDockReturn(private val originalBottom: Int, private val originalIme: Int) {
@@ -90,6 +90,7 @@ internal fun ChatComposerLayers(
     modifier: Modifier, composer: @Composable () -> Unit, picker: (@Composable () -> Unit)?,
     trackPickerAnchor: () -> Boolean,
     panelDismissLayer: (@Composable () -> Unit)? = null,
+    aboveComposer: (@Composable () -> Unit)? = null,
     panelEntryImePx: Int? = null,
     dockKey: Any? = null,
     pages: @Composable (timelineDock: Dp) -> Unit,
@@ -128,9 +129,16 @@ internal fun ChatComposerLayers(
         val left = Alignment.CenterHorizontally.align(width, limits.maxWidth, layoutDirection)
         val barLeft = left + if (layoutDirection == LayoutDirection.Rtl) width - bar.width else 0
         val barTop = page.height - bar.height
+        // The timeline can hold its previous bottom during an IME handoff. A header popover
+        // needs the space above the editor measured in this frame, including errors and attachments.
+        val popover = aboveComposer?.let {
+            subcompose(WorkspaceLayer.AboveComposer, it).singleOrNull()
+                ?.measure(contentLimits.copy(minHeight = 0, maxHeight = barTop.coerceAtLeast(0)))
+        }
         val pickerOffset = IntOffset(barLeft, barTop - safe.exclude(consumed).getTop(this))
         layout(limits.maxWidth, page.height) {
             page.place(left, 0)
+            popover?.place(left, 0)
             if (!covered) bar.place(barLeft, barTop)
             // Read alignment lines from the finally placed toolbar, including RTL siblings.
             // The picker is measured and placed in this same frame.
