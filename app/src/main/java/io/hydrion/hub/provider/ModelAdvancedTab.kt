@@ -4,11 +4,9 @@ import androidx.compose.ui.res.stringResource
 import io.hydrion.hub.R
 import io.hydrion.hub.ui.theme.HubShapes
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Visibility
@@ -33,6 +31,7 @@ internal fun ModelAdvancedTab(
     budget: String,
     imageBudget: String,
     headers: List<HeaderDraft>,
+    onlineChat: Boolean,
     onProfile: (ModelProfile) -> Unit,
     onBudget: (String) -> Unit,
     onImageBudget: (String) -> Unit,
@@ -41,10 +40,10 @@ internal fun ModelAdvancedTab(
     var editingBudget by rememberSaveable { mutableStateOf(false) }
     var editingBody by rememberSaveable { mutableStateOf(false) }
     val overrideBudget = imageBudget.isNotBlank() || budget.isNotBlank()
-    ModelGroup("") {
-        AdvancedAction(stringResource(R.string.model_budget), if (overrideBudget) stringResource(R.string.model_custom) else stringResource(R.string.model_inherit)) { editingBudget = true }
-    }
     ModelGroup(stringResource(R.string.model_request_config)) {
+        ModelActionRow(stringResource(R.string.model_budget),
+            stringResource(if (overrideBudget) R.string.model_custom else R.string.model_inherit)) { editingBudget = true }
+        ModelFieldLabel(stringResource(R.string.model_request_headers))
         headers.forEachIndexed { index, header ->
             key(header.id) {
                 HeaderEditor(index + 1, header, update = { edited ->
@@ -57,6 +56,7 @@ internal fun ModelAdvancedTab(
             Spacer(Modifier.width(6.dp))
             Text(stringResource(R.string.model_add_header))
         }
+        ModelFieldLabel(stringResource(R.string.model_request_body))
         if (profile.requestBody.isEmpty()) {
             TextButton(onClick = { editingBody = true }) {
                 Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
@@ -64,14 +64,20 @@ internal fun ModelAdvancedTab(
                 Text(stringResource(R.string.model_add_body))
             }
         } else {
-            AdvancedAction(stringResource(R.string.model_json_body), stringResource(R.string.model_edit_json)) { editingBody = true }
+            ModelActionRow(stringResource(R.string.model_json_body), stringResource(R.string.model_edit_json)) { editingBody = true }
+        }
+        if (profile.type != ModelType.Embedding && (!onlineChat || "image" in profile.input || profile.imageLinks)) {
+            ModelFieldLabel(stringResource(R.string.model_image_input))
+            ModelToggle(stringResource(R.string.model_remote_images), profile.imageLinks) { onProfile(profile.copy(imageLinks = it)) }
         }
     }
-    ModelGroup(stringResource(R.string.model_image_input)) {
-        ModelToggle(stringResource(R.string.model_remote_images), profile.imageLinks) { onProfile(profile.copy(imageLinks = it)) }
-    }
-    ModelGroup(stringResource(R.string.model_builtin_tools)) {
-        ModelToggle(stringResource(R.string.model_interpreter), profile.codeInterpreter) { onProfile(profile.copy(codeInterpreter = it)) }
+    // An old online profile can already have this flag set. Leave it reachable to clear it.
+    if (profile.type != ModelType.Embedding && (!onlineChat || profile.codeInterpreter)) {
+        ModelGroup(stringResource(R.string.model_builtin_tools)) {
+            ModelToggle(stringResource(R.string.model_interpreter), profile.codeInterpreter) { onProfile(profile.copy(codeInterpreter = it)) }
+            if (onlineChat) Text(stringResource(R.string.model_interpreter_unsupported),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
     if (editingBudget) {
         BudgetDialog(imageBudget, budget, onDismiss = { editingBudget = false },
@@ -86,17 +92,6 @@ internal fun ModelAdvancedTab(
             onProfile(profile.copy(requestBody = json))
             editingBody = false
         })
-    }
-}
-
-@Composable
-private fun AdvancedAction(label: String, detail: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(18.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

@@ -107,6 +107,11 @@
     <string name="model_window">上下文窗口（tokens）</string>
     <string name="model_window_preset">默认 %1$d</string>
     <string name="model_type">模型类型</string>
+    <string name="model_limits">限制</string>
+    <string name="model_modalities">模态与能力</string>
+    <string name="model_request_headers">请求头</string>
+    <string name="model_request_body">请求体</string>
+    <string name="model_interpreter_unsupported">请关闭已保存的代码解释器设置，以使用当前聊天协议发送请求。</string>
     <string name="model_input">输入</string>
     <string name="model_output">输出</string>
     <string name="model_abilities">能力</string>

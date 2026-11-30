@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.semantics.Role as UiRole
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -419,6 +420,138 @@ class ComposerPanelJourneyTest {
         editor.assertTextEquals(draft).assertIsNotFocused()
         assertEquals(selection, editor.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
         assertEquals(showBeforeExit, shows)
+    }
+
+    private fun longPressModel(route: RemoteModel) {
+        val row = "chat-model-option:" + route.providerId + "/" + route.modelId
+        tag("chat-model-results").performScrollToNode(hasTestTag(row))
+        tag(row).performTouchInput { longClick(center) }
+        tag("chat-model-config").assertIsDisplayed()
+    }
+
+    private fun modelField(label: Int) = ui.onNode(hasContentDescription(ui.activity.getString(label)) and hasSetTextAction())
+    private fun modelText(label: Int) = ui.onNodeWithText(ui.activity.getString(label))
+    private fun modelOption(label: Int, role: UiRole) = ui.onNode(hasText(ui.activity.getString(label)) and
+        SemanticsMatcher.expectValue(SemanticsProperties.Role, role))
+
+    private fun reloadModels() = ui.runOnIdle { ProviderStore(vm.getApplication<android.app.Application>()).backupCatalog() }
+
+    @Test fun longPressModelEditorSavesThreeTabsAndDiscardsLaterChanges() {
+        val profile = ModelProfile(type = ModelType.Chat, externalId = "orchard-v1", input = setOf("text", "image"),
+            output = setOf("text"), abilities = setOf("reasoning"), levels = listOf("Low", "High"),
+            defaultLevel = "Low", sampling = "keep", replayField = "existing_field", budget = 3, imageBudget = 2,
+            headers = mapOf("X-Sample" to "orchard"), requestBody = """{"temperature":0.25}""", contextWindowTokens = 4096)
+        val model = ProviderModel("stable", "Orchard", listOf(Capability("effort", "Effort", profile.levels)), profile)
+        val provider = Provider("orchard", Mode.Chat, "Orchard lab", ChatProtocol.ChatCompletionsHttp.label,
+            "https://orchard.invalid/v1", listOf(model))
+        val route = RemoteModel(provider.id, model.id)
+        ui.runOnIdle { vm.providers.save(provider, "", null) }
+        fun saved(store: ProviderStore) = store.backupCatalog().providers.single { it.id == provider.id }.models.single()
+        fun request() = vm.providers.catalog.value.let { catalog ->
+            val owner = catalog.providers.single { it.id == provider.id }
+            catalog.chatCompletionsRequest(owner, owner.models.single(),
+                listOf(Message(role = Role.User, text = "Count the trees")), "offline-fixture")
+        }
+        val before = request()
+        assertEquals("low", before.body.getString("reasoning_effort"))
+        openPanel("models")
+        tag("chat-model-search-field").performTextReplacement("orchard")
+        longPressModel(route)
+        val titleY = modelText(R.string.model_edit).fetchSemanticsNode().boundsInRoot.top
+        capture("model-editor-basic")
+        modelField(R.string.model_id).performTextReplacement("orchard-v2")
+        modelField(R.string.model_name).performTextReplacement("Orchard notes")
+        modelField(R.string.model_window).performScrollTo().assertTextContains("4096")
+        assertEquals(titleY, modelText(R.string.model_edit).fetchSemanticsNode().boundsInRoot.top, 1f)
+        modelOption(R.string.model_tab_reasoning, UiRole.Tab).performClick()
+        modelText(R.string.model_dialect).assertIsDisplayed()
+        capture("model-editor-reasoning")
+        modelText(R.string.model_default_level).performScrollTo().performClick()
+        modelOption(R.string.model_low, UiRole.RadioButton).assertIsSelected()
+        modelOption(R.string.model_high, UiRole.RadioButton).performClick()
+        modelOption(R.string.model_tab_advanced, UiRole.Tab).performClick()
+        modelText(R.string.model_budget).assertIsDisplayed()
+        capture("model-editor-advanced")
+        modelText(R.string.model_interpreter).assertDoesNotExist()
+        modelField(R.string.model_header_name).assertTextContains("X-Sample")
+        modelText(R.string.model_json_body).performScrollTo().assertIsDisplayed()
+        modelOption(R.string.model_remote_images, UiRole.Switch).performScrollTo().assertIsOff().performClick().assertIsOn()
+        assertEquals(model, saved(vm.providers))
+        ui.onNodeWithContentDescription(ui.activity.getString(R.string.model_save)).performClick()
+        tag("chat-model-search-field").assertTextContains("orchard")
+        val edited = model.copy(name = "Orchard notes", profile = profile.copy(
+            externalId = "orchard-v2", defaultLevel = "High", imageLinks = true))
+        assertEquals(edited, saved(vm.providers))
+        val persisted = edited.copy(profile = edited.profile.copy(headers = mapOf("X-Sample" to "")))
+        assertEquals(persisted, reloadModels().providers.single { it.id == provider.id }.models.single())
+        val after = request()
+        assertEquals(before.url, after.url)
+        assertEquals(before.headers, after.headers)
+        assertEquals(before.body.put("model", "orchard-v2").put("reasoning_effort", "high").toString(), after.body.toString())
+        assertEquals("3", after.parameters["request_budget"])
+        assertEquals("2", after.parameters["image_budget"])
+
+        longPressModel(route)
+        modelField(R.string.model_id).assertTextContains("orchard-v2")
+        modelField(R.string.model_name).assertTextContains("Orchard notes")
+        modelOption(R.string.model_tab_reasoning, UiRole.Tab).performClick()
+        modelText(R.string.model_default_level).performScrollTo().performClick()
+        modelOption(R.string.model_high, UiRole.RadioButton).assertIsSelected()
+        modelOption(R.string.model_low, UiRole.RadioButton).performClick()
+        modelOption(R.string.model_tab_advanced, UiRole.Tab).performClick()
+        modelOption(R.string.model_remote_images, UiRole.Switch).performScrollTo().assertIsOn().performClick().assertIsOff()
+        modelOption(R.string.model_tab_basic, UiRole.Tab).performClick()
+        modelOption(R.string.model_type_embed, UiRole.RadioButton).performScrollTo().performClick()
+        modelText(R.string.model_output).assertDoesNotExist()
+        modelOption(R.string.model_tab_reasoning, UiRole.Tab).performClick()
+        modelText(R.string.model_for_chat).assertIsDisplayed()
+        back()
+        modelText(R.string.model_settings_drop).performClick()
+        tag("chat-model-search-field").assertTextContains("orchard")
+        assertEquals(edited, saved(vm.providers))
+        assertEquals(persisted, reloadModels().providers.single { it.id == provider.id }.models.single())
+        assertEquals(after.body.toString(), request().body.toString())
+        assertEquals(draft, vm.state.value.draft.text)
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w360dp-h740dp-night-xhdpi")
+    fun legacyModelEditsKeepTheirStoredShapeAndRespectTheActiveTransport() {
+        val legacy = ProviderModel("classic", "Orchard classic", profile = ModelProfile(budget = 2))
+        val local = Provider("orchard-local", Mode.Chat, "Orchard local", "local", "", listOf(legacy))
+        val blocked = legacy.copy(profile = legacy.profile.copy(codeInterpreter = true))
+        val online = Provider("orchard-online", Mode.Chat, "Orchard online", ChatProtocol.ResponsesHttp.label,
+            "https://orchard.invalid/v1", listOf(blocked))
+        ui.runOnIdle {
+            vm.providers.save(local, "", null)
+            vm.providers.save(online, "", null)
+        }
+        val original = vm.providers.backupCatalog()
+        assertEquals(original, decodeCatalog(encodeCatalog(original).toString()))
+        assertEquals(original, reloadModels())
+        openPanel("models")
+        tag("chat-model-search-field").performTextReplacement("orchard")
+        longPressModel(RemoteModel(local.id, legacy.id))
+        modelOption(R.string.model_tab_advanced, UiRole.Tab).performClick()
+        modelText(R.string.model_interpreter).performScrollTo().assertIsOff()
+        ui.onNodeWithContentDescription(ui.activity.getString(R.string.model_save)).performClick()
+        assertEquals(original, reloadModels())
+        val catalog = vm.providers.catalog.value
+        assertEquals("2", catalog.localRequest(legacy, "trees", requests = 2, provider = local).parameters["request_budget"])
+        assertTrue(runCatching { catalog.localRequest(legacy, "trees", requests = 3, provider = local) }.isFailure)
+
+        fun wire() = vm.providers.catalog.value.let { current ->
+            val owner = current.providers.single { it.id == online.id }
+            current.responsesRequest(owner, owner.models.single(), listOf(Message(role = Role.User, text = "trees")), "offline-fixture")
+        }
+        assertTrue(runCatching { wire() }.isFailure)
+        longPressModel(RemoteModel(online.id, blocked.id))
+        modelOption(R.string.model_tab_advanced, UiRole.Tab).performClick()
+        modelText(R.string.model_interpreter_unsupported).performScrollTo().assertIsDisplayed()
+        modelText(R.string.model_interpreter).performScrollTo().assertIsOn().performClick()
+        modelText(R.string.model_interpreter).assertDoesNotExist()
+        ui.onNodeWithContentDescription(ui.activity.getString(R.string.model_save)).performClick()
+        assertFalse(wire().body.has("tools"))
+        assertEquals(legacy, reloadModels().providers.single { it.id == local.id }.models.single())
     }
 
     private fun checkModelPanelDensity(narrow: Boolean, captureName: String) {

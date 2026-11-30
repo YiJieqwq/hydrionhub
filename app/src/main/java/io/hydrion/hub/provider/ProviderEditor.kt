@@ -60,7 +60,7 @@ internal fun ProviderEditor(store: ProviderStore, edit: ProviderDraft, onBack: (
         if (nestedModel != null) {
             key(nestedModel.id) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-                    ModelEditor(draft.mode, nestedModel, draft.models.any { it.id == nestedModel.id },
+                    ModelEditor(draft, nestedModel, draft.models.any { it.id == nestedModel.id },
                         isDefault = nestedModel.id in edit.defaults.values, otherModels = draft.models,
                         onBack = { edit.editingModel = null },
                         onSave = edit::finishModel,

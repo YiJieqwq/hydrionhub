@@ -46,8 +46,10 @@ class ModelEditorFlowTest {
         tab(ui.activity.getString(R.string.model_tab_advanced)).performClick()
         ui.onNodeWithText("图像生成").assertDoesNotExist()
         ui.onNodeWithText("图像模型").assertDoesNotExist()
-        ui.onNodeWithText(ui.activity.getString(R.string.model_remote_images)).assertExists()
-        ui.onNodeWithText(ui.activity.getString(R.string.model_interpreter)).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        ui.onNodeWithText(ui.activity.getString(R.string.model_interpreter)).assertDoesNotExist()
+        ui.onNodeWithText(ui.activity.getString(R.string.model_budget)).performScrollTo().performClick()
+        ui.onNodeWithContentDescription(ui.activity.getString(R.string.model_request_limit)).performTextReplacement("3")
+        ui.onNodeWithText(ui.activity.getString(R.string.model_done)).performClick()
         ui.onNodeWithContentDescription(ui.activity.getString(R.string.model_save)).performClick()
 
         ui.onNodeWithText(modelName).assertExists()
@@ -58,7 +60,7 @@ class ModelEditorFlowTest {
         assertEquals(modelName, saved.name)
         assertTrue("reasoning" in saved.profile.abilities)
         assertTrue(saved.profile.allowDisabling)
-        assertTrue(saved.profile.codeInterpreter)
+        assertEquals(3, saved.profile.budget)
 
         ui.onNodeWithText(providerName).performClick()
         tab(ui.activity.getString(R.string.chat_picker_models)).performClick()
@@ -67,6 +69,7 @@ class ModelEditorFlowTest {
         tab(ui.activity.getString(R.string.model_tab_reasoning)).performClick()
         ui.onNodeWithText(ui.activity.getString(R.string.model_can_disable)).assertIsOn()
         tab(ui.activity.getString(R.string.model_tab_advanced)).performClick()
-        ui.onNodeWithText(ui.activity.getString(R.string.model_interpreter)).assertIsOn()
+        ui.onNodeWithText(ui.activity.getString(R.string.model_budget)).performScrollTo().performClick()
+        ui.onNodeWithContentDescription(ui.activity.getString(R.string.model_request_limit)).assertTextContains("3")
     }
 }

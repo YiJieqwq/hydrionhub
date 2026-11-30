@@ -66,7 +66,7 @@ internal fun ChatModelConfigScreen(store: ProviderStore, route: RemoteModel, ret
                 Column(Modifier.fillMaxSize().windowInsetsPadding(formInsets)
                     .onFocusChanged { if (it.hasFocus) useFormIme = true }.focusGroup()
                     .testTag("chat-model-form").padding(horizontal = 16.dp)) {
-                    ModelEditor(draft, exists = true, otherModels = provider.models, onBack = onBack,
+                    ModelEditor(draft, exists = true, otherModels = provider.models, onlineChat = provider.chatProtocol() != null, onBack = onBack,
                         onSave = { edited, makeDefault ->
                             store.editModel(route, edited, origin, makeDefault && !draft.currentDefault)
                             onBack()

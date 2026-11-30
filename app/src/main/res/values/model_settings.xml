@@ -105,6 +105,11 @@
     <string name="model_copy_id">Copy model ID</string>
     <string name="model_name">Model name</string>
     <string name="model_window">Context window (tokens)</string>
+    <string name="model_limits">Limits</string>
+    <string name="model_modalities">Modalities and capabilities</string>
+    <string name="model_request_headers">Request headers</string>
+    <string name="model_request_body">Request body</string>
+    <string name="model_interpreter_unsupported">Turn off the saved code interpreter setting to send requests with this chat protocol.</string>
     <string name="model_window_preset">Default %1$d</string>
     <string name="model_type">Model type</string>
     <string name="model_input">Input</string>

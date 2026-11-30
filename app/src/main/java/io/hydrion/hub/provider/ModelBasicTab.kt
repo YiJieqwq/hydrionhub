@@ -7,7 +7,6 @@ import io.hydrion.hub.ui.theme.HubShapes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.*
@@ -32,7 +31,7 @@ internal fun ModelBasicTab(draft: ModelEditDraft) {
     var iconPicker by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val profile = draft.profile
-    ModelGroup("") {
+    ModelGroup(stringResource(R.string.model_tab_basic)) {
         Row(Modifier.fillMaxWidth().clickable { iconPicker = true }.heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Surface(shape = HubShapes.Small, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
@@ -41,42 +40,33 @@ internal fun ModelBasicTab(draft: ModelEditDraft) {
             Text(stringResource(R.string.model_icon), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
             Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(18.dp))
         }
+        ModelField(stringResource(R.string.model_id), profile.externalId, { draft.profile = profile.copy(externalId = it) },
+            trailingIcon = { IconButton(enabled = profile.externalId.isNotBlank(), onClick = {
+                clipboard.setText(AnnotatedString(profile.externalId))
+            }) { Icon(Icons.Outlined.ContentCopy, stringResource(R.string.model_copy_id), Modifier.size(19.dp)) } })
+        ModelField(stringResource(R.string.model_name), draft.name, { draft.name = it })
+        ModelFieldLabel(stringResource(R.string.model_type))
+        ModelSegments(modelTypes, draft.type, Role.RadioButton, draft::changeType)
     }
-    ModelField(stringResource(R.string.model_id), profile.externalId, { draft.profile = profile.copy(externalId = it) },
-        trailingIcon = { IconButton(enabled = profile.externalId.isNotBlank(), onClick = {
-            clipboard.setText(AnnotatedString(profile.externalId))
-        }) { Icon(Icons.Outlined.ContentCopy, stringResource(R.string.model_copy_id), Modifier.size(19.dp)) } })
-    ModelField(stringResource(R.string.model_name), draft.name, { draft.name = it })
-    if (draft.type == ModelType.Chat) {
-        val preset = defaultContextWindowTokens(profile.externalId.ifBlank { draft.name })
-        ModelField(stringResource(R.string.model_window), draft.contextWindow, { draft.contextWindow = it },
-            keyboard = KeyboardType.Number, placeholder = stringResource(R.string.model_window_preset, preset))
-    }
-    ModelGroup(stringResource(R.string.model_type)) {
-        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            modelTypes.forEach { (type, label) ->
-                val active = type == draft.type
-                Surface(Modifier.weight(1f), shape = HubShapes.Small,
-                    color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer) {
-                    Box(Modifier.selectable(active, role = Role.RadioButton, onClick = { draft.changeType(type) })
-                        .heightIn(min = 39.dp), contentAlignment = Alignment.Center) {
-                        Text(label, color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
-                    }
-                }
+    ModelGroup(stringResource(R.string.model_modalities)) {
+        ModelFieldLabel(stringResource(R.string.model_input))
+        ModelChecks(inputs, profile.input) { draft.profile = profile.copy(input = profile.input.toggled(it)) }
+        if (draft.type != ModelType.Embedding) {
+            ModelFieldLabel(stringResource(R.string.model_output))
+            ModelChecks(outputs, profile.output) { draft.profile = profile.copy(output = profile.output.toggled(it)) }
+            ModelFieldLabel(stringResource(R.string.model_abilities))
+            ModelChecks(abilities, profile.abilities) { key ->
+                val selected = profile.abilities.toggled(key)
+                val levels = if (key == "reasoning" && key in selected && profile.levels.isEmpty()) listOf("Low", "Medium", "High") else profile.levels
+                draft.profile = profile.copy(abilities = selected, levels = levels)
             }
         }
     }
-    ModelGroup(stringResource(R.string.model_input)) {
-        ModelChips(inputs, profile.input) { draft.profile = profile.copy(input = profile.input.toggled(it)) }
-    }
-    ModelGroup(stringResource(R.string.model_output)) {
-        ModelChips(outputs, profile.output) { draft.profile = profile.copy(output = profile.output.toggled(it)) }
-    }
-    ModelGroup(stringResource(R.string.model_abilities)) {
-        ModelChips(abilities, profile.abilities) { key ->
-            val selected = profile.abilities.toggled(key)
-            val levels = if (key == "reasoning" && key in selected && profile.levels.isEmpty()) listOf("Low", "Medium", "High") else profile.levels
-            draft.profile = profile.copy(abilities = selected, levels = levels)
+    if (draft.type == ModelType.Chat) {
+        ModelGroup(stringResource(R.string.model_limits)) {
+            val preset = defaultContextWindowTokens(profile.externalId.ifBlank { draft.name })
+            ModelField(stringResource(R.string.model_window), draft.contextWindow, { draft.contextWindow = it },
+                keyboard = KeyboardType.Number, placeholder = stringResource(R.string.model_window_preset, preset))
         }
     }
     if (draft.type != ModelType.Embedding) ModelGroup("") {

@@ -13,8 +13,10 @@ import androidx.compose.ui.Modifier
 @Composable
 internal fun ModelReasoningTab(profile: ModelProfile, onUpdate: (ModelProfile) -> Unit) {
     if (profile.type != null && profile.type != ModelType.Chat) {
-        Text(stringResource(R.string.model_for_chat), style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        ModelGroup(stringResource(R.string.model_tab_reasoning)) {
+            Text(stringResource(R.string.model_for_chat), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         return
     }
     if ("reasoning" !in profile.abilities) {
@@ -26,19 +28,18 @@ internal fun ModelReasoningTab(profile: ModelProfile, onUpdate: (ModelProfile) -
         return
     }
 
-    ModelGroup(stringResource(R.string.model_dialect_section)) {
-        EditableReasoningChoice(stringResource(R.string.model_dialect), profile.dialect,
-            listOf("" to stringResource(R.string.model_auto), "reasoning_effort" to "OpenAI · reasoning_effort")) {
-            onUpdate(profile.copy(dialect = it))
-        }
-    }
     val levelTitles = linkedMapOf(
         "Minimal" to stringResource(R.string.model_minimal), "Low" to stringResource(R.string.model_low), "Medium" to stringResource(R.string.model_medium), "High" to stringResource(R.string.model_high),
         "Extra High" to stringResource(R.string.model_xhigh), "Max" to stringResource(R.string.model_max)
     )
     val levels = levelTitles + profile.levels.filterNot { it in levelTitles }.associateWith { it }
-    ModelGroup(stringResource(R.string.model_levels)) {
-        ModelChips(levels.toList(), profile.levels.toSet()) { choice ->
+    ModelGroup(stringResource(R.string.model_tab_reasoning)) {
+        EditableReasoningChoice(stringResource(R.string.model_dialect), profile.dialect,
+            listOf("" to stringResource(R.string.model_auto), "reasoning_effort" to "OpenAI · reasoning_effort")) {
+            onUpdate(profile.copy(dialect = it))
+        }
+        ModelFieldLabel(stringResource(R.string.model_levels))
+        ModelChecks(levels.toList(), profile.levels) { choice ->
             val next = if (choice in profile.levels) profile.levels - choice else profile.levels + choice
             val removingDefault = choice == profile.defaultLevel && choice !in next
             onUpdate(profile.copy(levels = next, defaultLevel = if (removingDefault) "" else profile.defaultLevel))
