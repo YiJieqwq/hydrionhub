@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.AbsoluteAlignment
@@ -50,7 +51,17 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal class ContextWindowState {
-    var open by mutableStateOf(false)
+    private var showing by mutableStateOf(false)
+    var open: Boolean
+        get() = showing
+        set(value) {
+            if (value && !showing) preview = false
+            showing = value
+        }
+    var preview by mutableStateOf(false)
+        private set
+    fun showPreview() { preview = true }
+    fun back() { if (preview) preview = false else open = false }
     var anchor by mutableStateOf(Rect.Zero)
     var panel = Rect.Zero
     var hostOrigin = Offset.Zero
@@ -59,7 +70,7 @@ internal class ContextWindowState {
 internal fun Modifier.contextWindowInput(state: ContextWindowState): Modifier {
     if (!state.open) return this
     return onGloballyPositioned { state.hostOrigin = it.positionInRoot() }
-        .chatModelPickerPreImeBack(true) { state.open = false }
+        .chatModelPickerPreImeBack(true, state::back)
         .pointerInput(state) {
             // Observe the same press the composer or another header action will receive.
             awaitEachGesture {
@@ -85,7 +96,7 @@ private class ContextShell(private val source: Rect, private val progress: Float
 
 @Composable
 internal fun ContextWindowOverlay(state: ContextWindowState, usage: ContextUsage, onManage: (() -> Unit)?, modifier: Modifier = Modifier,
-    historyEstimate: @Composable () -> Long?) {
+    previewContent: @Composable () -> Unit, historyEstimate: @Composable () -> Long?) {
     val reveal = remember(state) { Animatable(0f) }
     val systemScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
     val animate = (systemScale?.scaleFactor ?: 1f) > 0f && ValueAnimator.areAnimatorsEnabled()
@@ -94,7 +105,7 @@ internal fun ContextWindowOverlay(state: ContextWindowState, usage: ContextUsage
         if (animate) reveal.animateTo(end, tween((ChatPanelMotionMillis * abs(end - reveal.value)).roundToInt(), easing = ChatPickerEasing))
         else reveal.snapTo(end)
     }
-    if (state.open) ChatModelPickerBack({ state.open = false })
+    if (state.open) ChatModelPickerBack(state::back)
     val visible by remember(state, reveal) { derivedStateOf { state.open || reveal.value > 0f } }
     if (!visible) return
 
@@ -114,7 +125,7 @@ internal fun ContextWindowOverlay(state: ContextWindowState, usage: ContextUsage
             (anchor.center.x - width.toPx() / 2).coerceIn(gutter.toPx(), (maxWidth - gutter - width).toPx().coerceAtLeast(gutter.toPx()))
         }
         val source = anchor.translate(-left, 0f)
-        val title = stringResource(R.string.context_window)
+        val title = stringResource(if (state.preview) R.string.context_preview else R.string.context_window)
         val colors = timelineScheme(LocalMessageStyle.current.tone)
         val surface = if (colors.surface.luminance() < colors.onSurface.luminance()) Color(0xFF1E1E1E) else colors.surfaceContainerHigh
         // On return the live title pill stays in front of the moving shell. Clip in viewport
@@ -141,10 +152,14 @@ internal fun ContextWindowOverlay(state: ContextWindowState, usage: ContextUsage
             .then(if (state.open) Modifier.semantics { paneTitle = title } else Modifier.clearAndSetSemantics {})
             .testTag("context-window")) {
             MaterialTheme(colorScheme = colors) {
-                ContextWindowPanel(usage, historyEstimate(), onManage, Modifier.graphicsLayer {
+                val summaryScroll = rememberScrollState()
+                Box(Modifier.graphicsLayer {
                     alpha = ((reveal.value - 0.15f) / 0.85f).coerceIn(0f, 1f)
                     translationY = -8.dp.toPx() * (1f - reveal.value)
-                })
+                }) {
+                    if (state.preview) previewContent()
+                    else ContextWindowPanel(usage, historyEstimate(), onManage, state::showPreview, summaryScroll)
+                }
             }
         }
     }

@@ -64,6 +64,8 @@ import io.hydrion.hub.ui.profile.ProfileAvatar
 import io.hydrion.hub.ui.theme.HubShapes
 import io.hydrion.hub.ui.theme.IonMark
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.ceil
@@ -94,6 +96,7 @@ fun MessageList(
     modifier: Modifier = Modifier,
     floatingBars: PaddingValues = PaddingValues(0.dp),
     composerBoundsInWindow: () -> IntRect? = { null },
+    previewJumps: Flow<String> = emptyFlow(),
 ) {
     val messages = state.current.messages
     LaunchedEffect(state.current.id, messages) { vm.translations.retain(state.current.id, messages) }
@@ -109,13 +112,16 @@ fun MessageList(
             if (moving) followBottom = !hasMore
         }
     }
-    LaunchedEffect(match, needle, searchJump) {
-        if (match != null) {
+    val latestMessages by rememberUpdatedState(messages)
+    fun locate(id: String) {
+        val index = latestMessages.indexOfFirst { it.id == id }
+        if (index >= 0) {
             followBottom = false
-            val index = messages.indexOfFirst { it.id == match }
-            if (index >= 0) list.requestScrollToItem(index)
+            list.requestScrollToItem(index)
         }
     }
+    LaunchedEffect(match, needle, searchJump) { match?.let(::locate) }
+    LaunchedEffect(previewJumps) { previewJumps.collect(::locate) }
     LaunchedEffect(messages.lastOrNull(), messages.size, needle, followBottom) {
         if (!followBottom || needle.isNotEmpty() || messages.isEmpty()) return@LaunchedEffect
         // Resizing the keyboard, attachments or error banner can move the visible bottom without adding a message.

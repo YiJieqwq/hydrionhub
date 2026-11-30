@@ -23,4 +23,27 @@
     <string name="context_free">Free space</string>
     <string name="context_management">Context Management</string>
     <string name="context_manage_limit">Assistant message limit</string>
+    <string name="context_preview">Context preview</string>
+    <string name="context_preview_scope">Existing messages selected locally for your next new message, using the visible version of each reply. Instructions, tool data, drafts and any context added by the service are outside this preview.</string>
+    <string name="context_preview_current_only">This chat route uses only the new message and its inputs. Previous messages stay in this chat.</string>
+    <string name="context_preview_busy">A reply is in progress. The next message selection will appear when it finishes.</string>
+    <string name="context_preview_no_model">Select an available chat model to preview its history.</string>
+    <string name="context_preview_hosted">This configuration uses a server-managed conversation or prompt. Its contents are unknown locally, and this chat route cannot send with that setting.</string>
+    <string name="context_preview_invalid_config">The current chat configuration cannot be used to predict the next request.</string>
+    <string name="context_preview_invalid_history">The current context start or a selected message cannot be replayed with this model. A request with this history cannot be predicted.</string>
+    <string name="context_preview_custom">Custom request fields can change or prevent delivery. Only the local history candidates are shown.</string>
+    <string name="context_preview_attachments">Selected messages contain attachments. Model support and file availability are checked at send time.</string>
+    <string name="context_preview_empty">No previous messages in this chat.</string>
+    <string name="context_preview_loading">Checking visible messages…</string>
+    <string name="context_preview_counts">Expected in request: %1$d · Chat only: %2$d</string>
+    <string name="context_preview_candidate_counts">Local candidates: %1$d · Chat only: %2$d</string>
+    <string name="context_preview_candidate">Selected locally · Delivery unconfirmed</string>
+    <string name="context_preview_included">Expected in request</string>
+    <string name="context_preview_before_start">Chat only · Before context start</string>
+    <string name="context_preview_outside_limit">Chat only · Outside the message limit</string>
+    <string name="context_preview_filtered">Chat only · Failed or empty exchange</string>
+    <string name="context_preview_chat_only">Chat only</string>
+    <string name="context_preview_locate">Find original message</string>
+    <string name="context_preview_message">%1$d · %2$s</string>
+    <string name="context_preview_version">%1$s · Version %2$d/%3$d</string>
 </resources>

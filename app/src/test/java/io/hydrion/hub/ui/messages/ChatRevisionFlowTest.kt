@@ -131,6 +131,83 @@ class ChatRevisionFlowTest {
         screen.onNodeWithContentDescription("发送消息").assertIsEnabled().performClick()
     }
 
+    @Test fun previewFromChipTracksLiveSelectionAndAgreesWithTheNextSerializedRequest() {
+        open(ChatProtocol.ResponsesHttp)
+        val instruction = "Synthetic private instruction"
+        fun limit(count: Int) = screen.runOnIdle {
+            val assistant = vm.state.value.assistants.single()
+            assertTrue(vm.updateAssistant(assistant.id, assistant.name, assistant.avatarText, instruction, assistant.chatModel, count))
+        }
+        limit(3)
+        screen.runOnIdle { vm.setContextStart("q2") }
+        val before = vm.state.value
+        val catalog = vm.providers.catalog.value
+        fun openPreview() = screen.onNodeWithText("Context preview").performScrollTo().performTouchInput { click() }
+        fun awaitLabel(label: Int, vararg args: Any) {
+            val expected = screen.activity.getString(label, *args)
+            awaitHost { screen.onAllNodesWithText(expected).fetchSemanticsNodes().isNotEmpty() }
+            screen.onNodeWithText(expected).assertIsDisplayed()
+        }
+        fun row(index: Int) = screen.onNodeWithTag("preview-message-" + index)
+        screen.onNodeWithTag("conversation-chip").performTouchInput { click() }
+        openPreview()
+        awaitLabel(R.string.context_preview_counts, 2, 2)
+        row(1).assertTextContains(screen.activity.getString(R.string.context_preview_before_start))
+        row(2).assertTextContains("2 · Assistant · Version 2/2")
+        row(3).assertTextContains(screen.activity.getString(R.string.context_preview_included))
+        row(4).assertTextContains(screen.activity.getString(R.string.context_preview_included))
+        screen.onNode(hasAnyAncestor(hasTestTag("context-preview")) and hasText(newer, substring = true),
+            useUnmergedTree = true).assertDoesNotExist()
+        screen.runOnIdle {
+            assertEquals(before, vm.state.value)
+            assertEquals(catalog, vm.providers.catalog.value)
+            assertTrue(requests.isEmpty())
+        }
+
+        limit(2)
+        awaitLabel(R.string.context_preview_counts, 1, 3)
+        row(3).assertTextContains(screen.activity.getString(R.string.context_preview_outside_limit))
+        row(4).assertTextContains(screen.activity.getString(R.string.context_preview_included))
+        val privateRef = "synthetic-opaque-handle"
+        screen.runOnIdle {
+            val provider = vm.providers.catalog.value.selectedEntry(Mode.Chat)!!.second
+            val hosted = olderModel.copy(profile = olderModel.profile.copy(requestBody = """{"previous_response_id":"$privateRef"}"""))
+            vm.providers.save(provider.copy(models = listOf(currentModel, hosted)), "offline-fixture", currentModel.id)
+            vm.providers.configure(Mode.Chat, RemoteModel(provider.id, hosted.id), emptyMap())
+        }
+        awaitLabel(R.string.context_preview_hosted)
+        row(1).assertDoesNotExist()
+        screen.onNodeWithText(privateRef, substring = true).assertDoesNotExist()
+        screen.onNodeWithText(instruction, substring = true).assertDoesNotExist()
+        screen.runOnIdle {
+            val provider = vm.providers.catalog.value.selectedEntry(Mode.Chat)!!.second
+            val custom = olderModel.copy(profile = olderModel.profile.copy(requestBody = """{"metadata":{"sample":"$privateRef"}}"""))
+            vm.providers.save(provider.copy(models = listOf(currentModel, custom)), "offline-fixture", currentModel.id)
+        }
+        awaitLabel(R.string.context_preview_candidate_counts, 1, 3)
+        row(4).assertTextContains(screen.activity.getString(R.string.context_preview_candidate))
+        screen.onNodeWithText(privateRef, substring = true).assertDoesNotExist()
+        screen.runOnIdle { vm.providers.configure(Mode.Chat, currentRoute, emptyMap()) }
+        awaitLabel(R.string.context_preview_counts, 1, 3)
+        screen.onNodeWithContentDescription("Back").performClick()
+        screen.onNodeWithTag("context-preview").assertDoesNotExist()
+        openPreview()
+        awaitLabel(R.string.context_preview_counts, 1, 3)
+        row(1).performTouchInput { click() }
+        screen.onNodeWithTag("context-preview").assertDoesNotExist()
+        screen.onNodeWithText(question).assertIsDisplayed()
+        screen.runOnIdle {
+            assertEquals(before.current.messages, vm.state.value.current.messages)
+            assertEquals(before.current.versions, vm.state.value.current.versions)
+            assertEquals(before.draft, vm.state.value.draft)
+            assertTrue(requests.isEmpty())
+        }
+        // The shipped sender builds this JSON; only the final transport is an in-memory fixture.
+        send("Next fixture question")
+        assertEquals(listOf("system" to instruction, "assistant" to laterA, "user" to "Next fixture question"),
+            wire(1, "input", "current-wire"))
+    }
+
     @Test fun chipSeparatesVisibleHistoryFromThisWireInputAndNeverReusesThePreviousReceipt() {
         val first = "Count the lamps"
         val next = "查书"

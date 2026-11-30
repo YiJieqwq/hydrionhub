@@ -79,7 +79,7 @@ internal fun chatTranscript(
     for (message in history) {
         if (message.role == Role.Assistant) {
             // Assistant.attachments mirrors the user's input for editing and retry. Only imageKeys are generated images.
-            require(message.imageKeys.isEmpty() && message.tool.isNullOrBlank()) {
+            require(message.replayableAssistantOutput) {
                 "历史消息含有工具结果或生成的图像，当前聊天协议无法回放。请新建对话。"
             }
             val replay = when (model.profile.reasoningReplay) {
@@ -124,17 +124,25 @@ internal fun chatTranscript(
     return input
 }
 
-internal fun ProviderModel.chatBaseBody(deepSeek: Boolean): JSONObject {
-    val body = if (profile.requestBody.isBlank()) JSONObject() else {
-        JSONObject(RequestTemplate.preview(profile.requestBody, null).getOrElse {
+internal val Message.replayableAssistantOutput: Boolean get() = imageKeys.isEmpty() && tool.isNullOrBlank()
+
+internal fun ModelProfile.chatTemplate(): JSONObject =
+    if (requestBody.isBlank()) JSONObject() else {
+        JSONObject(RequestTemplate.preview(requestBody, null).getOrElse {
             throw IllegalArgumentException("模型的自定义请求体须为有效的 JSON 对象。")
         })
     }
+
+internal val JSONObject.usesServerConversation: Boolean
+    get() = !isNull("previous_response_id") || !isNull("conversation")
+
+internal fun ProviderModel.chatBaseBody(deepSeek: Boolean): JSONObject {
+    val body = profile.chatTemplate()
     require(!profile.codeInterpreter && (!body.has("tools") || body.optJSONArray("tools")?.length() == 0) &&
         (!body.has("tool_choice") || body.optString("tool_choice") in setOf("auto", "none"))) {
         "当前接入仅支持对话与推理，请关闭模型的工具配置。"
     }
-    require(body.isNull("previous_response_id") && body.isNull("conversation")) {
+    require(!body.usesServerConversation) {
         "当前使用本机会话历史，请移除自定义请求体中的服务端会话参数。"
     }
     require(body.isNull("background") || body.opt("background") == false) { "请关闭后台生成。" }

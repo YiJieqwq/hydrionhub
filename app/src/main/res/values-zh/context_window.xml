@@ -23,4 +23,27 @@
     <string name="context_free">剩余空间</string>
     <string name="context_management">上下文管理</string>
     <string name="context_manage_limit">助手的上下文消息数限制</string>
+    <string name="context_preview">上下文预览</string>
+    <string name="context_preview_scope">按当前配置预览下一条新消息预计携带的既有消息，每条回复取聊天中选中的版本。预览范围不含内部指令、工具数据、草稿及服务端可能补充的上下文。</string>
+    <string name="context_preview_current_only">当前聊天路径只使用新消息及其输入。之前的消息仅保留在聊天记录里。</string>
+    <string name="context_preview_busy">回复正在生成，结束后会显示下一条新消息的预览。</string>
+    <string name="context_preview_no_model">选择可用的聊天模型后即可预览。</string>
+    <string name="context_preview_hosted">当前配置使用服务端会话或托管提示词，本地无法查看其内容。此聊天路径不支持带该配置发送。</string>
+    <string name="context_preview_invalid_config">当前聊天配置无法用于预览下一次请求。</string>
+    <string name="context_preview_invalid_history">当前上下文起点无效，或选中的消息无法由此模型回放。无法预览这次请求。</string>
+    <string name="context_preview_custom">自定义请求字段可能改变最终输入或阻止发送。这里只列出本机筛选的候选消息。</string>
+    <string name="context_preview_attachments">选中的消息含有附件。发送时才会检查模型是否支持、文件是否可用。</string>
+    <string name="context_preview_empty">聊天中还没有既有消息。</string>
+    <string name="context_preview_loading">正在检查可见消息…</string>
+    <string name="context_preview_counts">预计携带 %1$d 条 · 仅留在记录 %2$d 条</string>
+    <string name="context_preview_candidate_counts">本地候选 %1$d 条 · 仅留在记录 %2$d 条</string>
+    <string name="context_preview_candidate">本地已选中 · 待发送时确认</string>
+    <string name="context_preview_included">预计随请求发送</string>
+    <string name="context_preview_before_start">仅留在记录 · 位于上下文起点之前</string>
+    <string name="context_preview_outside_limit">仅留在记录 · 超出消息条数上限</string>
+    <string name="context_preview_filtered">仅留在记录 · 对应回复失败或为空</string>
+    <string name="context_preview_chat_only">仅留在聊天记录</string>
+    <string name="context_preview_locate">定位原消息</string>
+    <string name="context_preview_message">第 %1$d 条 · %2$s</string>
+    <string name="context_preview_version">%1$s · 版本 %2$d/%3$d</string>
 </resources>

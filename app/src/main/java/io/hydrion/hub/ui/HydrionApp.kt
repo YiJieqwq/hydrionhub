@@ -47,6 +47,7 @@ import io.hydrion.hub.provider.chatProtocol
 import io.hydrion.hub.provider.ProviderSettings
 import io.hydrion.hub.ui.chrome.Header
 import io.hydrion.hub.ui.chrome.ContextWindowOverlay
+import io.hydrion.hub.ui.chrome.ContextPreviewPanel
 import io.hydrion.hub.ui.chrome.ContextWindowState
 import io.hydrion.hub.ui.chrome.contextWindowInput
 import io.hydrion.hub.ui.chrome.conversationEnvironmentName
@@ -73,6 +74,7 @@ import io.hydrion.hub.ui.sidebar.WorkspaceDrawer
 import io.hydrion.hub.ui.theme.HydrionTheme
 import io.hydrion.hub.ui.theme.ProviderTheme
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 
 internal data class ConversationFind(
@@ -116,6 +118,7 @@ private fun Workspace(vm: HubViewModel) {
     val catalog by providers.catalog.collectAsStateWithLifecycle()
     val current = state.current
     val contextWindow = remember(current.id, current.mode) { ContextWindowState() }
+    val previewJumps = remember(current.id) { MutableSharedFlow<String>(extraBufferCapacity = 1) }
     val selection = remember(catalog, current.mode) { catalog.selection(current.mode) }
     val chatPicker = remember(current.id, current.mode) { ChatModelPickerState() }
     val toolsPage = if (current.mode == Mode.Chat) rememberToolsPageState(current.id) else null
@@ -358,6 +361,7 @@ private fun Workspace(vm: HubViewModel) {
                         if (current.messages.isNotEmpty()) {
                             timelines.SaveableStateProvider(current.id) {
                                 MessageList(vm, state, find.query, hits.getOrNull(index), find.jump, floatingBars = bars,
+                                    previewJumps = previewJumps,
                                     composerBoundsInWindow = { chatPicker.composerBounds.takeUnless { covered } })
                             }
                         } else if (current.mode == Mode.Image && !state.modeLocked &&
@@ -376,7 +380,15 @@ private fun Workspace(vm: HubViewModel) {
                                 editContextLimit = true
                                 assistantEditor = assistant.id
                             }) else null,
-                            modifier = Modifier.fillMaxSize().padding(bottom = timelineDock)) {
+                            modifier = Modifier.fillMaxSize().padding(bottom = timelineDock),
+                            previewContent = {
+                                ContextPreviewPanel(contextMessages, current.versions, current.contextStart, assistant?.contextLimit,
+                                    selectedEntry, turn?.status?.isActive == true, onBack = contextWindow::back,
+                                    onLocate = { id ->
+                                        contextWindow.open = false
+                                        previewJumps.tryEmit(id)
+                                    })
+                            }) {
                             val active = if (turnIndex != null && turn?.status?.isActive == true) current.messages[turnIndex] else null
                             visibleHistoryEstimate(contextMessages, active)
                         }

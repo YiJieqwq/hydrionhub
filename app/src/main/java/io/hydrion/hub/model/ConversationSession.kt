@@ -16,6 +16,12 @@ internal fun Message.retriesImage(mode: Mode, original: Message?): Boolean =
     mode == Mode.Image || imageInvocation != null ||
         original?.tool?.contains("图片生成") == true || !original?.imageKeys.isNullOrEmpty()
 
+/** The prefix includes the current question. The assistant limit counts individual messages. */
+internal fun List<Message>.withinChatContext(anchor: String?, limit: Int?): List<Message> {
+    val context = if (anchor == null) this else dropWhile { it.id != anchor }
+    return limit?.let(context::takeLast) ?: context
+}
+
 /** User events and generation emissions are serialized by the ViewModel's main scope. */
 internal class ConversationSession(
     private val scope: CoroutineScope,
@@ -460,8 +466,7 @@ internal class ConversationSession(
         // Ordinary retries replay the original prompt. A continuation also includes the visible edited answer.
         val prefix = if (response.continuesAssistant) chat.messages.takeWhile { it.id != response.id }
             else chat.messages.take(chat.messages.indexOfFirst { it.id == response.replyTo } + 1)
-        val context = chat.contextStart?.let { anchor -> prefix.dropWhile { it.id != anchor } } ?: prefix
-        val history = profile?.contextLimit?.let(context::takeLast) ?: context
+        val history = prefix.withinChatContext(chat.contextStart, profile?.contextLimit)
         val meter = if (mode == Mode.Chat && response.remoteModel != null && response.imageInvocation == null)
             RequestInputMeter(response) else null
         if (meter != null) inputMeters[id] = meter else inputMeters.remove(id)
