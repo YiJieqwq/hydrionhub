@@ -70,6 +70,7 @@
     <string name="context_preview_message">%1$d · %2$s</string>
     <string name="context_preview_version">%1$s · Version %2$d/%3$d</string>
     <string name="thread_overview">Thread overview</string>
+    <string name="thread_return_to_editor">Return to chat and write a message</string>
     <string name="thread_home">Home</string>
     <string name="thread_information">Thread info</string>
     <string name="conversation_timeline">Timeline</string>

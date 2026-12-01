@@ -13,8 +13,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccountTree
-import androidx.compose.material.icons.outlined.BarChart
-import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -124,7 +122,7 @@ internal fun visibleHistoryEstimate(history: List<Message>, active: Message?): L
 }
 
 @Composable
-internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onManage: (() -> Unit)?, onPreview: () -> Unit,
+internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onManage: (() -> Unit)?,
     onUsage: () -> Unit, scroll: ScrollState, footer: @Composable () -> Unit = {}) {
     val locale = LocalConfiguration.current.locales[0]
     val numbers = remember(locale) { ContextNumbers(locale) }
@@ -140,26 +138,29 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
     val parts = remember(usage) { ContextPart.entries.filter { it != ContextPart.Unattributed || usage.count(it) != null } }
     Column(Modifier.fillMaxWidth().summaryScrollbar(scroll, colors.onSurfaceVariant)
         .verticalScroll(scroll).padding(horizontal = 14.dp, vertical = 10.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.context_window), Modifier.weight(1f), fontSize = 17.sp,
-                lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
-            Text(if (share == null) ratio else stringResource(R.string.context_used_share, ratio, share),
-                Modifier.weight(1.2f).semantics { stateDescription = exact }, fontSize = 14.sp, lineHeight = 18.sp,
-                textAlign = TextAlign.End, fontWeight = FontWeight.Medium, color = colors.onSurface)
-        }
-        Text(stringResource(usage.sourceLabel), Modifier.fillMaxWidth(), style = MaterialTheme.typography.labelSmall,
-            color = if (usage.usesEstimate) colors.primary else colors.onSurfaceVariant, textAlign = TextAlign.End)
-        Spacer(Modifier.height(8.dp))
-        Canvas(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).testTag("context-segments")) {
-            // A neutral track with no colored segment means the share is unknown.
-            drawRect(colors.outlineVariant.copy(alpha = .4f))
-            var used = 0f
-            for (part in parts) {
-                val amount = usage.share(usage.count(part)) ?: continue
-                val width = (size.width * amount.coerceIn(0.0, 1.0)).toFloat().coerceAtMost((size.width - used).coerceAtLeast(0f))
-                val x = if (layoutDirection == LayoutDirection.Ltr) used else size.width - used - width
-                if (width > 0f) drawRect(part.color(dark), Offset(x, 0f), Size(width, size.height))
-                used += width
+        Column(Modifier.fillMaxWidth().testTag("context-usage-summary")
+            .clickable(role = Role.Button, onClickLabel = stringResource(R.string.context_usage_details), onClick = onUsage)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.context_window), Modifier.weight(1f), fontSize = 17.sp,
+                    lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
+                Text(if (share == null) ratio else stringResource(R.string.context_used_share, ratio, share),
+                    Modifier.weight(1.2f).semantics { stateDescription = exact }, fontSize = 14.sp, lineHeight = 18.sp,
+                    textAlign = TextAlign.End, fontWeight = FontWeight.Medium, color = colors.onSurface)
+            }
+            Text(stringResource(usage.sourceLabel), Modifier.fillMaxWidth(), style = MaterialTheme.typography.labelSmall,
+                color = if (usage.usesEstimate) colors.primary else colors.onSurfaceVariant, textAlign = TextAlign.End)
+            Spacer(Modifier.height(8.dp))
+            Canvas(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).testTag("context-segments")) {
+                // A neutral track with no colored segment means the share is unknown.
+                drawRect(colors.outlineVariant.copy(alpha = .4f))
+                var used = 0f
+                for (part in parts) {
+                    val amount = usage.share(usage.count(part)) ?: continue
+                    val width = (size.width * amount.coerceIn(0.0, 1.0)).toFloat().coerceAtMost((size.width - used).coerceAtLeast(0f))
+                    val x = if (layoutDirection == LayoutDirection.Ltr) used else size.width - used - width
+                    if (width > 0f) drawRect(part.color(dark), Offset(x, 0f), Size(width, size.height))
+                    used += width
+                }
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -183,8 +184,6 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
             }
         }
         Spacer(Modifier.height(4.dp))
-        ContextPanelLink(R.string.context_usage_details, Icons.Outlined.BarChart, onUsage)
-        ContextPanelLink(R.string.context_preview, Icons.Outlined.Forum, onPreview)
         if (onManage != null) {
             Row(Modifier.fillMaxWidth().clip(HubShapes.Small).clickable(role = Role.Button, onClick = onManage)
                 .heightIn(min = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {

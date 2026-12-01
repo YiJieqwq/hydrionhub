@@ -208,6 +208,8 @@ internal fun HubComposer(
     modifier: Modifier = Modifier,
     toolsAvailable: Boolean = true,
     allowImeReturn: Boolean = true,
+    onSidePage: Boolean = false,
+    returnToChat: (TextFieldValue) -> Unit = {},
     chatPicker: ChatModelPickerState? = null,
     modelEditorBridge: ModelEditorComposerBridge? = null,
     chatTools: ToolsPageState? = null,
@@ -276,6 +278,8 @@ internal fun HubComposer(
         focusManager.clearFocus()
         keyboard?.hide()
     }
+    val parkedInput = remember(onSidePage) { editorValue.copy(composition = null).takeIf { onSidePage } }
+    LaunchedEffect(onSidePage) { if (onSidePage) collapse() }
     var raisedDraft by remember(state.current.id, state.current.mode) { mutableStateOf<PanelEditorReturn?>(null) }
     val returningToEditor = !panelRequested && raisedDraft != null && (panelClock?.nearEditor != false || !morphingEditor)
     var requestedDraftFocus by remember(state.current.id, state.current.mode) { mutableStateOf(false) }
@@ -330,6 +334,8 @@ internal fun HubComposer(
     val hardwareOnly = hardwareKeyboardOnly && !pickerOpen && !hiddenAfterEditing && !sawHideAnimation
     SideEffect {
         if (fieldValue.text != draft.text) fieldValue = editorValue
+        else if (parkedInput != null && parkedInput.text == draft.text && fieldValue.selection != parkedInput.selection)
+            fieldValue = parkedInput
         // Composing spans belong to the outgoing IME session; keep the draft text and selection.
         if (morphingEditor && fieldValue.composition != null) fieldValue = fieldValue.copy(composition = null)
         if (focused && hasImeHeight) sawKeyboard = true
@@ -423,7 +429,7 @@ internal fun HubComposer(
         }
     }
     val hasContent = draft.text.isNotEmpty() || draft.attachments.isNotEmpty()
-    val rowGate = rememberDraftRowMotion(hasContent).fraction
+    val rowGate = rememberDraftRowMotion(hasContent && !onSidePage).fraction
     val chatToolbar = maxOf(expansion, rowGate)
     var lastToolbar by remember { mutableFloatStateOf(chatToolbar) }
     val restoringDock = !morphingEditor && raisedDraft != null
@@ -544,7 +550,7 @@ internal fun HubComposer(
                 handleId = if (modelPanel) "model" else "tools",
                 dismiss = { if (modelPanel) chatPicker?.systemBack() else tools?.close() }, panel = panelContent) {
                 Column {
-                    if (!dictating && draft.attachments.isNotEmpty()) {
+                    if (!dictating && !onSidePage && draft.attachments.isNotEmpty()) {
                         val imageAndText = draft.text.isNotEmpty() && draft.attachments.any { it.hasImagePreview }
                         // Let the editor and toolbar measure first in short windows above the IME.
                         BoxWithConstraints(Modifier.weight(1f, fill = false).fillMaxWidth()
@@ -591,8 +597,9 @@ internal fun HubComposer(
                                 val inputHint = if (chat) chatDraftHint else "描述想生成的图片"
                                 BasicTextField(
                                     value = editorValue,
+                                    enabled = !onSidePage,
                                     readOnly = !writableDraft,
-                                    onValueChange = { if (!dictation.isActive && acceptsDraftInput()) updateDraft(it) },
+                                    onValueChange = { if (!onSidePage && !dictation.isActive && acceptsDraftInput()) updateDraft(it) },
                                     modifier = Modifier.fillMaxWidth().padding(
                                         start = lerp(FoldedTextStart, OpenTextStart, toolbar), end = lerp(FoldedTextStart, OpenTextEnd, toolbar)
                                     ).chatModelPickerPreImeBack(pickerOpen && !browsing && !morphingEditor) { chatPicker?.systemBack() }
@@ -612,7 +619,7 @@ internal fun HubComposer(
                                         letterSpacing = if (chat) 0.1.sp else editorTextStyle.letterSpacing,
                                     ),
                                     cursorBrush = SolidColor(colors.primary),
-                                    maxLines = if (hasContent || focused) 5 else 1,
+                                    maxLines = if (!onSidePage && (hasContent || focused)) 5 else 1,
                                     decorationBox = { editor ->
                                         Box(Modifier.fillMaxWidth()
                                             .trackPickerEditor(chatPicker)
@@ -634,6 +641,14 @@ internal fun HubComposer(
                                         }
                                     },
                                 )
+                                if (onSidePage) {
+                                    val label = stringResource(R.string.thread_return_to_editor)
+                                    Spacer(Modifier.matchParentSize().padding(horizontal = FoldedTextStart)
+                                        .testTag("thread-return-to-editor").clickable(role = Role.Button) {
+                                            returnToChat(parkedInput?.takeIf { it.text == draft.text } ?: editorValue)
+                                        }
+                                        .semantics { contentDescription = label })
+                                }
                             }
                             Spacer(Modifier.height(controlRowHeight * toolbar))
                         }

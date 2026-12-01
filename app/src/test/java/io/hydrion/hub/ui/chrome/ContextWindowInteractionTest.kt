@@ -6,12 +6,19 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Looper
 import android.view.View
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.roundToIntRect
 import androidx.core.graphics.Insets
@@ -22,6 +29,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import io.hydrion.hub.ui.HydrionApp
 import io.hydrion.hub.ui.openConversationInfo
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.model.*
@@ -31,6 +39,8 @@ import io.hydrion.hub.provider.deepSeekProvider
 import io.hydrion.hub.ui.ChatPanelMotionMillis
 import io.hydrion.hub.ui.messages.MessageStyleStore
 import io.hydrion.hub.ui.messages.MessageTone
+import org.junit.After
+import org.junit.Before
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -69,16 +79,19 @@ class ContextWindowFixture : Application() {
             RequestTimeline(1, 100, toolMs = listOf(210), endedMs = 250), RequestTimeline(2, 900, 1100)))
         val totalOnly = chat("Total only", known.id, TokenUsage(totalTokens = 999))
         val code = "word ".repeat(72)
-        val rich = sample.messages.last().copy(id = "axis-a1", thought = "Reflect", text = "A reply",
-            toolCalls = listOf(ReplyToolCall("read_file", ToolCallState.Completed, 0, slot = 4),
-                ReplyToolCall("shell", ToolCallState.Completed, 0, slot = 6)),
+        val rich = sample.messages.last().copy(id = "axis-a1", thought = "Reflect", text = "First paragraph. Last paragraph.",
+            toolCalls = listOf(ReplyToolCall("read_file", ToolCallState.Completed, 17, result = "fixture petals", slot = 4),
+                ReplyToolCall("shell", ToolCallState.Completed, 17, slot = 6)),
             replySteps = listOf(ReplyStep.Thought(0, 0, 0, 7, 900), ReplyStep.Tool(4, 5), ReplyStep.Tool(6, 3)),
             requestTimeline = listOf(RequestTimeline(1, 100, toolMs = listOf(260), endedMs = 330), RequestTimeline(2, 900, 1100)))
         val q2 = Message(id = "axis-q2", role = Role.User, text = "Second sample")
-        val legacy = Message(id = "axis-a2", role = Role.Assistant, text = "~~~text\n$code\n~~~", thought = "Legacy",
+        val notes = (1..24).joinToString("\n\n") { "Fixture observation $it." }
+        val legacy = Message(id = "axis-a2", role = Role.Assistant, text = "$notes\n\n~~~text\n$code\n~~~", thought = "Legacy",
             replyTo = q2.id, toolCalls = listOf(ReplyToolCall("old", ToolCallState.Completed)))
         val axis = sample.copy(id = "axis-thread-long-0123456789-1234567890", title = "Axis fixture",
-            updatedAt = 1_700_000_000_000L, messages = listOf(sample.messages.first(), rich, q2, legacy))
+            updatedAt = 1_700_000_000_000L, messages = listOf(sample.messages.first().copy(createdAt = 1_700_000_000_000L), rich,
+                rich.copy(id = "axis-continue", text = "Continuation with a second observation about the flowers in the garden.", thought = "", toolCalls = emptyList(),
+                    replySteps = emptyList(), continuesAssistant = true), q2, legacy))
         val longThread = sample.copy(id = "long-thread", title = "Long fixture")
         val lost = sample.copy(id = "missing-binding", title = "Missing binding", environmentId = "00000000-0000-4000-8000-000000000001")
         val owner = LocalAssistant.Default.copy(chatModel = sample.modelRoutes?.get(Mode.Chat))
@@ -96,6 +109,23 @@ class ContextWindowInteractionTest {
     @get:Rule val screen = createAndroidComposeRule<MainActivity>(effectContext = object : MotionDurationScale {
         override val scaleFactor get() = ValueAnimator.getDurationScale()
     })
+    private val fixtureOwner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+
+    @Before fun openSeededWorkspace() {
+        screen.activityRule.scenario.onActivity { activity ->
+            // Each Robolectric Application owns its seeded history. The AndroidViewModel factory
+            // can outlive that Application when several Activity fixtures run in one test worker.
+            val factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T = HubViewModel(activity.application) as T
+            }
+            ViewModelProvider(fixtureOwner, factory)[HubViewModel::class.java]
+            activity.setContent { CompositionLocalProvider(LocalViewModelStoreOwner provides fixtureOwner) { HydrionApp() } }
+        }
+    }
+
+    @After fun closeSeededWorkspace() { screen.runOnUiThread { fixtureOwner.viewModelStore.clear() } }
+
     private fun tag(name: String) = screen.onNodeWithTag(name, useUnmergedTree = true)
     private fun part(type: ContextPart) = screen.onNodeWithTag("context-part-" + type.name)
     private fun chip() = tag("conversation-chip")
@@ -154,7 +184,7 @@ class ContextWindowInteractionTest {
 
     private fun tapChip() = chip().performTouchInput { click() }
     private fun back() = screen.runOnIdle { screen.activity.onBackPressedDispatcher.onBackPressed() }
-    private fun model() = ViewModelProvider(screen.activity)[HubViewModel::class.java]
+    private fun model() = ViewModelProvider(fixtureOwner)[HubViewModel::class.java]
     private fun systemScale(scale: Float) = ReflectionHelpers.callStaticMethod<Any?>(ValueAnimator::class.java, "setDurationScale",
         ReflectionHelpers.ClassParameter.from(Float::class.javaPrimitiveType, scale))
     private fun openFixture(id: String) {
@@ -163,7 +193,11 @@ class ContextWindowInteractionTest {
             shadowOf(Looper.getMainLooper()).idle()
             vm.workspaceLoad.value == WorkspaceLoad.Ready
         }
-        screen.runOnIdle { vm.openConversation(id) }
+        screen.runOnIdle {
+            assertTrue("Missing fixture $id in ${screen.activity.application.javaClass.simpleName}: ${vm.state.value.history.map { it.id }}",
+                vm.state.value.history.any { it.id == id })
+            vm.openConversation(id)
+        }
         val title = vm.state.value.current.title
         screen.waitUntil(10000) {
             shadowOf(Looper.getMainLooper()).idle()
@@ -183,7 +217,7 @@ class ContextWindowInteractionTest {
         screen.onNodeWithTag("thread-active").assertTextContains("Last active")
         tag("thread-copy").assertHasClickAction()
         part(ContextPart.Unattributed).assertDoesNotExist()
-        tag("context-usage-ring").assert(hasStateDescription("This request’s input · Server reported · 200 / 1000"))
+        tag("context-usage-icon").assert(hasStateDescription("This request’s input · Server reported · 200 / 1000"))
         val panel = tag("context-window").fetchSemanticsNode().boundsInRoot
         assertTrue("anchor=$anchor panel=$panel", panel.top >= anchor.bottom && panel.left <= anchor.center.x && panel.right >= anchor.center.x)
         val density = screen.density.density
@@ -292,9 +326,8 @@ class ContextWindowInteractionTest {
         back()
         field.assertIsFocused().assertTextContains("Keep! editing this draft")
         screen.openConversationInfo()
-        screen.onNodeWithText("Context preview").performScrollTo().performTouchInput { click() }
-        tag("context-preview").assertIsDisplayed()
-        back()
+        screen.onNodeWithText("Context preview").assertDoesNotExist()
+        screen.onNodeWithText("Usage details").assertDoesNotExist()
         screen.onNodeWithText("Context Management").performScrollTo().performTouchInput { click() }
         screen.onNodeWithContentDescription("Limit chat context").assertIsDisplayed()
         screen.runOnIdle { assertEquals("Keep! editing this draft", model().state.value.draft.text) }
@@ -333,7 +366,7 @@ class ContextWindowInteractionTest {
             screen.openConversationInfo()
             part(ContextPart.Free).assertTextContains("未统计")
             part(ContextPart.Unattributed).assertTextContains("27")
-            screen.onNodeWithText("用量明细").performScrollTo().performClick()
+            screen.onNodeWithTag("context-usage-summary").performScrollTo().performClick()
             screen.onNodeWithText("请求时间轴").performScrollTo().performClick()
             screen.onNodeWithText("第 1 次请求").assertExists()
             screen.onNodeWithText("工具调用 1").performScrollTo().assertTextContains("+110 ms")
@@ -354,7 +387,7 @@ class ContextWindowInteractionTest {
             screen.onNodeWithTag("context-visible-history").assertTextContains("≈10")
             part(ContextPart.Free).assertTextContains("未统计")
             part(ContextPart.Unattributed).assertDoesNotExist()
-            screen.onNodeWithText("用量明细").performScrollTo().performTouchInput { click() }
+            screen.onNodeWithTag("context-usage-summary").performScrollTo().performTouchInput { click() }
             screen.onNodeWithTag("usage-estimate").assertTextContains("无可比估算")
             screen.onNodeWithTag("usage-reported-input").assertTextContains("未回传")
             screen.onNodeWithTag("usage-reported-total").assertTextContains("999")
@@ -499,142 +532,155 @@ class ContextWindowInteractionTest {
         assertEquals(id, vm.state.value.current.id)
     }
 
-    @Test fun horizontalPagesKeepTheEditorAndPaintAnUnbrokenAxisAcrossTurns() {
-        val id = "axis-thread-long-0123456789-1234567890"
-        openFixture(id)
-        val field = screen.onNodeWithContentDescription("消息输入框")
-        val range = TextRange(3, 7)
-        field.performClick().performTextReplacement("Keep this selection")
-        field.performTextInputSelection(range)
-        val closed = field.fetchSemanticsNode().boundsInRoot.top
-        keyboard(160)
-        val editor = field.fetchSemanticsNode().boundsInRoot
-        assertTrue(editor.top < closed - 80f * screen.density.density)
-
-        // Start with a horizontally scrollable code sample. Its gesture must never page away.
+    @Test fun turnCardsPaintOneAxisAndOpenTheChatToolBetweenTheRecordedParagraphs() {
+        openFixture("axis-thread-long-0123456789-1234567890")
+        val header = tag("floating-header").fetchSemanticsNode().boundsInWindow
         val code = screen.onNode(hasText("word word", substring = true) and hasScrollAction(), useUnmergedTree = true)
         code.performScrollTo().performTouchInput { swipeLeft() }
         assertTrue(code.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange].value() > 0)
         tag("thread-info").assertDoesNotExist()
-        val position = tag("message-turn-axis-a2").fetchSemanticsNode().boundsInRoot.top
         screen.openConversationInfo()
-        tag("context-visible-history").assertExists()
+        assertEquals(header, tag("floating-header").fetchSemanticsNode().boundsInWindow)
+        screen.onNodeWithText("Context preview").assertDoesNotExist()
+        screen.onNodeWithText("Usage details").assertDoesNotExist()
         screen.onNodeWithText("Context Management").performScrollTo().assertIsDisplayed()
         tag("thread-info").performTouchInput { swipeLeft() }
-        tag("thread-timeline").assertIsDisplayed()
-        tag("timeline-turn-axis-a1").assertIsDisplayed()
-        tag("timeline-turn-axis-a2").assertIsDisplayed()
-        tag("timeline-event-axis-a1-4").assertDoesNotExist()
-        val ordered = listOf("Deep thinking", "read_file", "shell", "Reply").mapIndexed { i, label ->
-            val row = tag("timeline-event-axis-a1-" + i)
-            screen.onNode(hasText(label) and hasAnyAncestor(hasTestTag("timeline-event-axis-a1-" + i)), useUnmergedTree = true)
-                .assertIsDisplayed()
-            row.fetchSemanticsNode().boundsInWindow
+        assertEquals(header, tag("floating-header").fetchSemanticsNode().boundsInWindow)
+        val firstTag = "timeline-turn-Reading-q"
+        val lastTag = "timeline-turn-axis-q2"
+        val first = tag(firstTag)
+        val last = tag(lastTag)
+        fun toggle(id: String, title: String) = screen.onNode(hasText(title) and hasClickAction() and
+            hasAnyAncestor(hasTestTag(id))).performScrollTo().performTouchInput { click() }
+        val expectedInk = setOf(0xFFBCA2EB.toInt(), 0xFF80C6A5.toInt(), 0xFFE7B66F.toInt(), 0xFF88C4E8.toInt(), 0xFF89909C.toInt())
+        fun checkAxis() {
+            val start = first.fetchSemanticsNode().boundsInWindow
+            val end = last.fetchSemanticsNode().boundsInWindow
+            val x = (start.left - 16 * screen.density.density).roundToInt()
+            val pixels = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
+            try {
+                val top = start.top.roundToInt()
+                val bottom = end.bottom.roundToInt()
+                val colors = (top until bottom).map { pixels.getPixel(x, it) }
+                assertEquals(expectedInk, colors.toSet())
+                assertEquals(0xFFBCA2EB.toInt(), colors.first())
+                assertEquals(0xFF89909C.toInt(), colors.last())
+                assertFalse(pixels.getPixel(x, top - 1) in expectedInk)
+                assertFalse(pixels.getPixel(x, bottom) in expectedInk)
+                println("Timeline axis from card top $top through ${bottom - 1}, including the inter-card gap")
+            } finally { pixels.recycle() }
         }
-        val last = tag("timeline-event-axis-a2-0").fetchSemanticsNode().boundsInWindow
-        screen.onNodeWithText("Event order not recorded").assertIsDisplayed()
+        val expectedStamp = java.time.format.DateTimeFormatter.ofPattern("yy/MM/dd, hh:mm a", java.util.Locale.US)
+            .withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(1_700_000_000_000L))
+        screen.onNodeWithText("#1, $expectedStamp", useUnmergedTree = true).assertIsDisplayed()
+        tag("timeline-turn-axis-continue").assertDoesNotExist()
+        checkAxis()
+        val withinFirst = hasAnyAncestor(hasTestTag(firstTag))
+        val snippet = screen.onNode(withinFirst and hasTestTag("timeline-preview"), useUnmergedTree = true)
+        val avatar = screen.onNode(withinFirst and hasTestTag("timeline-avatar"), useUnmergedTree = true)
+        assertTrue(snippet.fetchSemanticsNode().boundsInWindow.left > avatar.fetchSemanticsNode().boundsInWindow.right)
+        val lines = mutableListOf<TextLayoutResult>()
+        snippet.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(lines) }
+        assertEquals(2, lines.single().lineCount)
+        assertEquals(lines.single().getLineLeft(0), lines.single().getLineLeft(1), 1f)
+        toggle(firstTag, "A fixture question")
+        fun body(text: String) = screen.onNode(withinFirst and hasText(text, substring = true), useUnmergedTree = true)
+        val tool = screen.onNode(withinFirst and hasText("read_file") and hasClickAction())
+        assertTrue(body("First paragraph.").fetchSemanticsNode().boundsInWindow.bottom <= tool.fetchSemanticsNode().boundsInWindow.top)
+        assertTrue(tool.fetchSemanticsNode().boundsInWindow.bottom <= body("Last paragraph.").fetchSemanticsNode().boundsInWindow.top)
+        tool.performScrollTo().performTouchInput { click() }
+        tag("turn-action-sheet").assertIsDisplayed()
+        screen.onNode(hasAnyAncestor(hasTestTag("turn-action-sheet")) and hasText("fixture petals"), useUnmergedTree = true).assertExists()
+        screen.onNodeWithContentDescription(screen.activity.getString(io.hydrion.hub.R.string.turn_close_details)).performClick()
+        body("Continuation").assertExists()
+        checkAxis()
+        toggle(firstTag, "A fixture question")
+        checkAxis()
+        toggle(lastTag, "Second sample")
+        screen.onNode(hasAnyAncestor(hasTestTag(lastTag)) and hasText("Event order not recorded"), useUnmergedTree = true)
+            .performScrollTo().assertIsDisplayed()
+        val list = tag("thread-timeline-list")
+        list.performTouchInput { swipeUp() }
+        assertTrue("Scrolled to the last card", list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() > 0)
+        val edge = last.fetchSemanticsNode().boundsInWindow
         val bitmap = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
         try {
-            val x = (ordered.first().left + 8 * screen.density.density).roundToInt()
-            val start = ordered.first().center.y.roundToInt()
-            val end = last.center.y.roundToInt()
-            val colors = setOf(0xFFBCA2EB.toInt(), 0xFF80C6A5.toInt(), 0xFFE7B66F.toInt(), 0xFF88C4E8.toInt(), 0xFF89909C.toInt())
-            val painted = (start..end).map { y -> bitmap.getPixel(x, y) }
-            val other = painted.withIndex().filter { it.value !in colors }
-            assertTrue("Axis x=$x y=$start..$end, distinct=${painted.distinct().map(Integer::toHexString)} " +
-                "unexpected y=${other.take(20).map { start + it.index }} of ${other.size}", other.isEmpty())
-            assertEquals(colors, painted.toSet())
+            val x = (edge.left - 16 * screen.density.density).roundToInt()
+            assertEquals(0xFF89909C.toInt(), bitmap.getPixel(x, edge.bottom.toInt() - 1))
+            assertFalse(bitmap.getPixel(x, edge.bottom.toInt()) in expectedInk)
         } finally { bitmap.recycle() }
+        tapChip()
+        tag("context-window").assertIsDisplayed()
+        back()
+        tag("thread-timeline").assertIsDisplayed()
         back()
         tag("thread-info").assertIsDisplayed()
         back()
-        field.assertIsFocused().assertTextContains("Keep this selection")
-        assertEquals(range, field.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
-        assertEquals(editor, field.fetchSemanticsNode().boundsInRoot)
-        assertEquals(position, tag("message-turn-axis-a2").fetchSemanticsNode().boundsInRoot.top, 1f)
+        tag("thread-info").assertDoesNotExist()
         tag("conversation-pages").performTouchInput { swipeRight() }
         tag("drawer-conversation-list").assertIsDisplayed()
     }
 
-    @Test @Config(qualifiers = "en-rUS-w320dp-h480dp-mdpi")
-    fun narrowEnglishPagesHaveCenteredFloatingNavigation() =
-        checkFloatingNavigation("Home", "Thread info", "Timeline")
-
-    @Test @Config(qualifiers = "zh-rCN-w320dp-h480dp-mdpi")
-    fun narrowChinesePagesHaveCenteredFloatingNavigation() =
-        checkFloatingNavigation("主页", "线程信息", "时间轴")
-
-    private fun checkFloatingNavigation(home: String, info: String, timeline: String) {
-        val id = "axis-thread-long-0123456789-1234567890"
-        openFixture(id)
-        val editor = screen.onNodeWithContentDescription("消息输入框")
-        editor.performClick().performTextReplacement("Header fixture")
-        keyboard(120)
-        screen.openConversationInfo()
-        val header = hasAnyAncestor(hasTestTag("thread-page-header"))
-        fun link(text: String) = screen.onNode(header and hasText(text) and hasClickAction())
-        fun label(text: String) = screen.onNode(header and hasText(text), useUnmergedTree = true)
-        fun checkHeader(title: String, previous: String, next: String?, firstItem: SemanticsNodeInteraction) {
-            val frame = tag("thread-page-header").fetchSemanticsNode().boundsInWindow
-            val page = tag("conversation-pages").fetchSemanticsNode().boundsInWindow
-            val heading = label(title).fetchSemanticsNode().boundsInWindow
-            val left = link(previous).fetchSemanticsNode().boundsInWindow
-            val right = next?.let { link(it).fetchSemanticsNode().boundsInWindow }
-            assertEquals(page.center.x, heading.center.x, 1f)
-            assertTrue(left.right < heading.left && (right == null || heading.right < right.left))
-            val minTarget = 48 * screen.density.density
-            listOfNotNull(left, right).forEach { assertTrue(it.width >= minTarget && it.height >= minTarget) }
-            screen.onAllNodes(header and hasClickAction()).assertCountEquals(if (next == null) 1 else 2)
-            listOfNotNull(title, previous, next).forEach { text ->
-                label(text).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { read ->
-                    val layouts = mutableListOf<TextLayoutResult>()
-                    assertTrue(read(layouts))
-                    val layout = layouts.single()
-                    val lastLine = layout.lineCount - 1
-                    assertFalse("$text was ellipsized", layout.isLineEllipsized(lastLine))
-                    assertEquals(text.length, layout.getLineEnd(lastLine, visibleEnd = true))
-                    assertTrue(layout.multiParagraph.height <= layout.size.height + 1f)
-                }
-            }
-            assertTrue(firstItem.assertIsDisplayed().fetchSemanticsNode().boundsInWindow.top >= frame.bottom)
-            val bitmap = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
+    @Test @Config(qualifiers = "en-rUS-w320dp-h640dp-mdpi")
+    fun bareThreadTitleUsesCanvasInkAndOneHeaderRoutesAllThreePages() {
+        openFixture("Reading")
+        fun child(label: String) = screen.onNode(hasText(label) and hasAnyAncestor(hasTestTag("conversation-chip")), useUnmergedTree = true)
+        fun ink(label: String): Int {
+            val layouts = mutableListOf<TextLayoutResult>()
+            child(label).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            return layouts.single().layoutInput.style.color.toArgb()
+        }
+        fun checkBare() {
+            val b = chip().fetchSemanticsNode().boundsInWindow.roundToIntRect()
+            val pixels = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
             try {
-                val base = bitmap.getPixel(frame.center.x.toInt(), frame.top.toInt() + 1)
-                fun at(x: Float) = bitmap.getPixel(x.toInt(), left.center.y.toInt())
-                assertEquals(base, at((left.right + heading.left) / 2))
-                assertEquals(base, at((heading.right + (right?.left ?: frame.right)) / 2))
-                assertEquals(0xFF303030.toInt(), bitmap.getPixel(left.center.x.toInt(), left.top.toInt() + 6))
-                val betweenPills = left.right.toInt() + 1 until (right?.left ?: frame.right).toInt()
-                val glyphs = betweenPills.filter { x ->
-                    (heading.top.toInt() until heading.bottom.toInt()).any { y ->
-                        abs(Color.red(bitmap.getPixel(x, y)) - Color.red(base)) > 90
-                    }
+                for (y in listOf(b.top, (b.top + b.bottom) / 2, b.bottom - 1)) {
+                    assertEquals("No plate or contour behind the title", pixels.getPixel(b.left - 3, y), pixels.getPixel(b.left + 2, y))
                 }
-                assertTrue("No painted heading for $title", glyphs.isNotEmpty())
-                val inkCenter = (glyphs.first() + glyphs.last() + 1) / 2f
-                assertEquals("$title painted center", page.center.x, inkCenter, 2f)
-                println("$title viewport=${page.width}, ink center=$inkCenter, left gap=${heading.left - left.right}, " +
-                    "right gap=${right?.let { it.left - heading.right }}")
-            } finally { bitmap.recycle() }
+                assertEquals(pixels.getPixel(b.left - 3, b.top), pixels.getPixel((b.left + b.right) / 2, b.top))
+            } finally { pixels.recycle() }
         }
-        fun scrollWithoutMovingHeader(scroll: SemanticsNodeInteraction) {
-            val before = tag("thread-page-header").fetchSemanticsNode().boundsInWindow
-            scroll.performTouchInput { swipeUp() }
-            assertTrue(scroll.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() > 0f)
-            assertEquals(before, tag("thread-page-header").fetchSemanticsNode().boundsInWindow)
-        }
-        val context = screen.activity.getString(io.hydrion.hub.R.string.context_window)
-        checkHeader(info, home, timeline,
-            screen.onNode(hasText(context) and hasAnyAncestor(hasTestTag("thread-info")), useUnmergedTree = true))
-        scrollWithoutMovingHeader(screen.onNode(hasScrollAction() and hasAnyAncestor(hasTestTag("thread-info")),
-            useUnmergedTree = true))
-        link(timeline).performTouchInput { click() }
-        checkHeader(timeline, info, null, tag("timeline-turn-axis-a1"))
-        scrollWithoutMovingHeader(tag("thread-timeline-list"))
-        link(info).performTouchInput { click() }
-        link(home).performTouchInput { click() }
-        editor.assertIsFocused().assertTextContains("Header fixture")
-        assertEquals(id, screen.runOnIdle { model().state.value.current.id })
+        val style = MessageStyleStore.shared(screen.activity)
+        val original = style.style.value
+        val homeTitle = child("Reading").fetchSemanticsNode().boundsInWindow
+        val header = tag("floating-header").fetchSemanticsNode().boundsInWindow
+        try {
+            tag("header-drawer-capsule").assertIsDisplayed()
+            tag("header-actions-capsule").assertIsDisplayed()
+            tag("context-usage-icon").assert(hasStateDescription("This request’s input · Server reported · 200 / 1000"))
+            child("200").assertIsDisplayed()
+            assertEquals(0xFFFFFFFF.toInt(), ink("Reading"))
+            assertEquals(0xFFD6D6D6.toInt(), ink("Not bound"))
+            assertEquals(0xFFD6D6D6.toInt(), ink("200"))
+            checkBare()
+            screen.openConversationInfo()
+            val left = tag("header-previous-page")
+            val right = tag("header-next-page")
+            val infoTitle = child("Reading").fetchSemanticsNode().boundsInWindow
+            assertEquals(header, tag("floating-header").fetchSemanticsNode().boundsInWindow)
+            assertTrue(infoTitle.left > homeTitle.left)
+            assertTrue(left.fetchSemanticsNode().boundsInWindow.right < infoTitle.left)
+            assertTrue(chip().fetchSemanticsNode().boundsInWindow.right < right.fetchSemanticsNode().boundsInWindow.left)
+            screen.onNodeWithText("Home").assertIsDisplayed()
+            tapChip()
+            tag("context-window").assertIsDisplayed()
+            back()
+            right.performTouchInput { click() }
+            tag("thread-timeline").assertIsDisplayed()
+            assertEquals(header, tag("floating-header").fetchSemanticsNode().boundsInWindow)
+            tag("header-next-page").assertDoesNotExist()
+            tag("header-actions-capsule").assertDoesNotExist()
+            screen.onNodeWithText("Thread info").assertIsDisplayed()
+            left.performTouchInput { click() }
+            tag("thread-info").assertIsDisplayed()
+            left.performTouchInput { click() }
+            tag("thread-info").assertDoesNotExist()
+            tag("header-drawer-capsule").assertIsDisplayed()
+            screen.runOnIdle { style.update { it.copy(tone = MessageTone.Light) } }
+            assertEquals(0xFF202124.toInt(), ink("Reading"))
+            assertEquals(0xFF53565B.toInt(), ink("Not bound"))
+            checkBare()
+        } finally { screen.runOnIdle { style.update { original } } }
     }
 
     @Test fun panelTravelsDownFromThePillAndReturnsThroughAnIntermediateFrame() {

@@ -1,5 +1,6 @@
 package io.hydrion.hub.ui.chrome
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -10,25 +11,38 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role as UiRole
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.hydrion.hub.R
+import io.hydrion.hub.model.AskUserInbox
+import io.hydrion.hub.model.Conversation
+import io.hydrion.hub.model.LocalAssistant
 import io.hydrion.hub.model.Message
 import io.hydrion.hub.model.ReplyStep
 import io.hydrion.hub.model.Role
 import io.hydrion.hub.ui.messages.ReplyBlock
-import io.hydrion.hub.ui.messages.messageTime
+import io.hydrion.hub.ui.messages.ReplyTimeline
+import io.hydrion.hub.ui.messages.ReplyAvatar
+import io.hydrion.hub.ui.messages.replyPlainText
 import io.hydrion.hub.ui.messages.replyBlocks
 import io.hydrion.hub.ui.messages.shellToolNames
 import io.hydrion.hub.ui.theme.HubShapes
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
 
 private val thoughtColor = Color(0xFFBCA2EB)
 private val replyColor = Color(0xFF88C4E8)
@@ -86,59 +100,111 @@ private fun Message.timelineEvents(): List<TimelineEvent> {
     }
 }
 
-// Each row paints its full share of the same gutter, including the space between turn cards.
-// Event rows have a typographic minimum height; the axis never encodes duration.
-private fun Modifier.axisBand(color: Color, previous: Color = color, first: Boolean = false, last: Boolean = false) =
-    drawBehind {
-        val width = 4.dp.toPx()
-        val x = if (layoutDirection == LayoutDirection.Ltr) 6.dp.toPx() else size.width - 6.dp.toPx() - width
-        val mid = kotlin.math.floor(size.height / 2f)
-        if (!first) drawRect(previous, Offset(x, 0f), Size(width, if (last) mid else size.height))
-        if (!last) drawRect(color, Offset(x, mid), Size(width, size.height - mid))
-        if (first || last) drawCircle(color, width / 2, Offset(x + width / 2, mid))
+private data class TimelineTurn(val prompt: Message?, val replies: List<Message>) {
+    val first: Message get() = prompt ?: replies.first()
+}
+
+// The visible message sequence already reflects version selection. Assistant continuations stay with their prompt.
+private fun List<Message>.timelineTurns(): List<TimelineTurn> = buildList {
+    var index = 0
+    while (index < this@timelineTurns.size) {
+        val prompt = this@timelineTurns[index].takeIf { it.role == Role.User }
+        if (prompt != null) index++
+        val start = index
+        while (index < this@timelineTurns.size && this@timelineTurns[index].role == Role.Assistant) index++
+        add(TimelineTurn(prompt, this@timelineTurns.subList(start, index)))
     }
+}
+
+private val turnDate = DateTimeFormatter.ofPattern("yy/MM/dd, hh:mm a", Locale.US)
+private val whitespace = Regex("""\s+""")
+
+private fun TimelineTurn.preview(): String = buildString {
+    for (reply in replies) {
+        if (length >= 384) break
+        val snippet = replyPlainText(reply.text.take(384 - length)).replace(whitespace, " ").trim()
+        if (snippet.isNotEmpty()) {
+            if (isNotEmpty()) append(' ')
+            append(snippet)
+        }
+    }
+}
+
+// Equal shares describe order only. The final band continues through this item's inter-card gap.
+private fun Modifier.turnAxis(events: List<TimelineEvent>, last: Boolean) = drawBehind {
+    val gap = if (last) 0 else 12.dp.roundToPx()
+    val height = (size.height - gap).coerceAtLeast(0f)
+    val width = 4.dp.toPx()
+    val x = if (layoutDirection == LayoutDirection.Ltr) 6.dp.toPx() else size.width - 6.dp.toPx() - width
+    var top = 0f
+    events.forEachIndexed { index, event ->
+        val end = if (index == events.lastIndex) size.height else (height * (index + 1) / events.size).roundToInt().toFloat()
+        drawRect(event.color, Offset(x, top), Size(width, end - top))
+        top = end
+    }
+}
 
 @Composable
-internal fun ConversationTimeline(messages: List<Message>) {
-    val replies = remember(messages) { messages.filter { it.role == Role.Assistant } }
-    val prompts = remember(messages) { messages.filter { it.role == Role.User }.associateBy { it.id } }
+internal fun ConversationTimeline(chat: Conversation, assistant: LocalAssistant?, inbox: AskUserInbox) {
+    val turns = remember(chat.messages) { chat.messages.timelineTurns() }
     val colors = MaterialTheme.colorScheme
     LazyColumn(Modifier.fillMaxSize().testTag("thread-timeline-list"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)) {
-        if (replies.isEmpty()) item {
+        if (turns.isEmpty()) item {
             Text(stringResource(R.string.thread_timeline_empty), color = colors.onSurfaceVariant)
         }
-        itemsIndexed(replies, key = { _, msg -> msg.id }) { index, msg ->
-            val events = remember(msg) { msg.timelineEvents() }
-            Box(Modifier.fillMaxWidth().testTag("timeline-turn-" + msg.id)) {
-                Spacer(Modifier.matchParentSize().padding(start = 24.dp, bottom = 12.dp)
-                    .background(colors.surfaceContainerHigh, HubShapes.Small))
-                Column {
-                    val first = index == 0
-                    val last = index == replies.lastIndex
-                    Column(Modifier.fillMaxWidth().then(if (first) Modifier else Modifier.axisBand(events.first().color))
-                        .padding(start = 38.dp, end = 14.dp, top = 14.dp, bottom = 4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.timeline_turn, index + 1), Modifier.weight(1f).semantics { heading() },
-                                style = MaterialTheme.typography.titleSmall)
-                            Text(messageTime(msg.createdAt), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-                        }
-                        prompts[msg.replyTo]?.text?.takeIf { it.isNotBlank() }?.let { prompt ->
-                            Text(prompt, Modifier.padding(top = 3.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        itemsIndexed(turns, key = { _, turn -> turn.first.id }) { index, turn ->
+            val events = remember(turn.replies) { turn.replies.map { it.timelineEvents() } }
+            val bands = remember(events) { events.flatten().ifEmpty { listOf(TimelineEvent(R.string.timeline_no_events, unknownColor)) } }
+            val last = index == turns.lastIndex
+            var expanded by rememberSaveable(chat.id, turn.first.id) { mutableStateOf(false) }
+            val state = stringResource(if (expanded) R.string.turn_expanded else R.string.turn_collapsed)
+            val stamp = remember(turn.first.createdAt) {
+                turnDate.withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(turn.first.createdAt))
+            }
+            Column(Modifier.fillMaxWidth().turnAxis(bands, last)
+                .padding(start = 24.dp, bottom = if (last) 0.dp else 12.dp)
+                .testTag("timeline-turn-" + turn.first.id).background(colors.surfaceContainerHigh, HubShapes.Small)) {
+                Column(Modifier.fillMaxWidth().clickable(enabled = turn.replies.isNotEmpty(), role = UiRole.Button) { expanded = !expanded }
+                    .semantics { stateDescription = state }.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val prompt = turn.prompt
+                        val label = prompt?.text?.takeUnless { it.isBlank() } ?: prompt?.attachments?.firstOrNull()?.name.orEmpty()
+                        Text(label, Modifier.weight(1f).semantics { heading() }, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                        Text("#${index + 1}, $stamp", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (!expanded) {
+                        val reply = turn.replies.lastOrNull()
+                        if (reply != null) {
+                            val preview = remember(turn.replies) { turn.preview() }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ReplyAvatar(reply, assistant, 20.dp, Modifier.testTag("timeline-avatar"))
+                                Text(preview.ifEmpty { bands.first().let { it.tool ?: stringResource(it.label) } },
+                                    Modifier.weight(1f).testTag("timeline-preview"), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                            }
+                        } else Text(stringResource(R.string.thread_timeline_empty), style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant)
+                    }
+                }
+                if (expanded) {
+                    turn.replies.forEachIndexed { i, reply ->
+                        key(reply.id) {
+                            Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ReplyAvatar(reply, assistant, 20.dp)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ReplyTimeline(reply, "", chat.id, inbox,
+                                        separateUnordered = events[i].firstOrNull()?.label == R.string.timeline_unordered)
+                                    if (events[i].singleOrNull()?.label == R.string.timeline_no_events)
+                                        Text(stringResource(R.string.timeline_no_events), style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
                         }
                     }
-                    events.forEachIndexed { i, event ->
-                        Box(Modifier.fillMaxWidth().axisBand(event.color,
-                            previous = events.getOrNull(i - 1)?.color ?: event.color,
-                            first = first && i == 0, last = last && i == events.lastIndex)
-                            .testTag("timeline-event-" + msg.id + "-" + i)
-                            .heightIn(min = 32.dp).padding(start = 38.dp, end = 14.dp),
-                            contentAlignment = Alignment.CenterStart) {
-                            Text(event.tool ?: stringResource(event.label), style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                    Spacer(Modifier.fillMaxWidth().height(23.dp).then(if (last) Modifier else Modifier.axisBand(events.last().color)))
                 }
             }
         }

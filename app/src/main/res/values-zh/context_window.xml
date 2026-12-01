@@ -70,6 +70,7 @@
     <string name="context_preview_message">第 %1$d 条 · %2$s</string>
     <string name="context_preview_version">%1$s · 版本 %2$d/%3$d</string>
     <string name="thread_overview">会话概览</string>
+    <string name="thread_return_to_editor">返回聊天并输入消息</string>
     <string name="thread_home">主页</string>
     <string name="thread_information">线程信息</string>
     <string name="conversation_timeline">时间轴</string>

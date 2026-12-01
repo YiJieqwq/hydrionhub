@@ -8,6 +8,9 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.*
@@ -37,6 +40,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.hydrion.hub.R
+import io.hydrion.hub.ui.messages.LocalMessageStyle
+import io.hydrion.hub.ui.messages.timelineScheme
 import io.hydrion.hub.ui.theme.capsuleEdge
 import io.hydrion.hub.model.Mode
 
@@ -77,7 +82,7 @@ internal fun Header(
     mode: Mode, locked: Boolean, title: String, pinned: Boolean, contextUsage: ContextUsage, environmentName: String? = null,
     onMode: (Mode) -> Unit, onDrawer: () -> Unit, onNew: () -> Unit,
     onRename: () -> Unit, onPin: () -> Unit, onFind: () -> Unit, onDelete: () -> Unit,
-    contextWindow: ContextWindowState
+    contextWindow: ContextWindowState, page: Int = 0, onPage: (Int) -> Unit = {},
 ) {
     BoxWithConstraints(
         Modifier.fillMaxWidth().testTag("floating-header")
@@ -85,22 +90,40 @@ internal fun Header(
                 end = ChatHeaderLayout.SidePadding, bottom = 6.dp),
         contentAlignment = Alignment.CenterStart
     ) {
-        if (locked) {
+        if (locked || page != 0) {
             // Keep the same minimum text space before showing both actions.
             val compactActions = maxWidth < 262.dp + 125.dp * (LocalDensity.current.fontScale - 1f)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                DrawerButton(onDrawer)
+                if (page == 0) DrawerButton(onDrawer) else PageButton(
+                    stringResource(if (page == 1) R.string.thread_home else R.string.thread_information),
+                    forward = false, modifier = Modifier.widthIn(max = this@BoxWithConstraints.maxWidth * .32f), onClick = { onPage(page - 1) })
                 Spacer(Modifier.width(8.dp))
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     ConversationChip(title, mode, environmentName, contextUsage, contextWindow, onRename)
                 }
-                Spacer(Modifier.width(6.dp))
-                ConversationActions(pinned, compactActions, onNew, onPin, onFind, onDelete,
+                if (page != 2) Spacer(Modifier.width(6.dp))
+                if (page == 0) ConversationActions(pinned, compactActions, onNew, onPin, onFind, onDelete,
                     onRename.takeIf { mode == Mode.Chat }, beforeMenu = { contextWindow.open = false })
+                else if (page == 1) PageButton(stringResource(R.string.conversation_timeline),
+                    forward = true, modifier = Modifier.widthIn(max = this@BoxWithConstraints.maxWidth * .30f), onClick = { onPage(2) })
             }
         } else {
             DrawerButton(onDrawer)
             ModePicker(mode, onMode, Modifier.align(Alignment.Center))
+        }
+    }
+}
+
+@Composable
+private fun PageButton(label: String, forward: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(modifier.testTag(if (forward) "header-next-page" else "header-previous-page").headerEdge(colors),
+        shape = CircleShape, color = colors.capsuleFill(colors.surfaceContainerHigh), contentColor = headerInk(colors.onSurface)) {
+        Row(Modifier.height(ChatHeaderLayout.ActionSize).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!forward) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, null, Modifier.size(18.dp))
+            Text(label, Modifier.weight(1f, fill = false), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (forward) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(18.dp))
         }
     }
 }
@@ -148,22 +171,28 @@ private fun ConversationChip(
     title: String, mode: Mode, environmentName: String?, usage: ContextUsage, window: ContextWindowState, onRename: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val detailColor = Color(0xFFCDCDCD)
     val chat = mode == Mode.Chat
+    // With no painted plate the title sits directly on the current chat canvas.
+    val titleColors = if (chat) timelineScheme(LocalMessageStyle.current.tone) else colors
+    val detailColor = when {
+        !chat -> Color(0xFFCDCDCD)
+        titleColors.darkHeader -> Color(0xFFD6D6D6)
+        else -> titleColors.onSurfaceVariant
+    }
     val actionLabel = stringResource(if (!chat) R.string.header_rename_chat else if (window.open) R.string.context_close else R.string.context_open)
     val locked = stringResource(R.string.header_locked_mode)
     Column(
         Modifier.widthIn(max = 290.dp).testTag("conversation-chip")
             .then(if (chat) Modifier.onGloballyPositioned { window.anchor = it.boundsInRoot() } else Modifier)
-            .headerEdge(colors).clip(CircleShape)
-            .background(colors.capsuleFill(colors.surfaceContainerHigh))
+            .then(if (chat) Modifier else Modifier.headerEdge(colors).clip(CircleShape)
+                .background(colors.capsuleFill(colors.surfaceContainerHigh)))
             .clickable(role = Role.Button, onClickLabel = actionLabel) { if (chat) window.open = !window.open else onRename() }
             .semantics { stateDescription = locked }
             .heightIn(min = 44.dp).padding(start = 20.dp, top = 4.dp, end = 16.dp, bottom = 4.dp),
         verticalArrangement = Arrangement.Center
     ) {
         Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp,
-            lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, color = headerInk(colors.onSurface))
+            lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, color = if (titleColors.darkHeader) Color.White else titleColors.onSurface)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -172,21 +201,22 @@ private fun ConversationChip(
                 Icon(painterResource(R.drawable.ic_header_environment), null, Modifier.size(14.dp), tint = detailColor)
                 Text(environmentName ?: stringResource(R.string.header_not_bound), Modifier.weight(1f, fill = false),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, lineHeight = 16.sp,
-                    color = if (environmentName == null) colors.error else detailColor)
+                    color = detailColor)
             } else {
                 Icon(Icons.Outlined.Lock, "已锁定", Modifier.size(11.dp), tint = detailColor)
                 Text(mode.name, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, color = detailColor)
             }
-            val ringColor = if (usage.high) Color(0xFFEF4444) else Color(0xFF3B82F6)
             val ratio = stringResource(R.string.context_used_of, usage.tokens?.toString() ?: stringResource(R.string.context_unmeasured),
                 usage.window?.toString() ?: stringResource(R.string.context_unknown_limit))
             val reading = stringResource(usage.sourceLabel) + " · " + ratio
-            val ring = Modifier.size(11.dp).testTag("context-usage-ring").semantics { stateDescription = reading }
-            if (usage.share(usage.tokens) == null) Spacer(ring.border(1.6.dp, detailColor, CircleShape))
+            val indicator = Modifier.size(if (chat) 14.dp else 11.dp).testTag(if (chat) "context-usage-icon" else "context-usage-ring")
+                .semantics { stateDescription = reading }
+            if (chat) Icon(Icons.Outlined.AccountTree, null, indicator, tint = detailColor)
+            else if (usage.share(usage.tokens) == null) Spacer(indicator.border(1.6.dp, detailColor, CircleShape))
             else CircularProgressIndicator(
-                progress = { usage.fraction }, modifier = ring,
+                progress = { usage.fraction }, modifier = indicator,
                 strokeWidth = 1.6.dp,
-                color = ringColor, trackColor = Color.White, strokeCap = StrokeCap.Butt,
+                color = if (usage.high) Color(0xFFEF4444) else Color(0xFF3B82F6), trackColor = Color.White, strokeCap = StrokeCap.Butt,
                 gapSize = 0.dp
             )
             usage.label?.let { Text(it, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, color = detailColor) }

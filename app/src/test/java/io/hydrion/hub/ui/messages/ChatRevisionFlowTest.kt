@@ -132,7 +132,7 @@ class ChatRevisionFlowTest {
         screen.onNodeWithContentDescription("发送消息").assertIsEnabled().performClick()
     }
 
-    @Test fun previewFromConversationInfoTracksLiveSelectionAndAgreesWithTheNextSerializedRequest() {
+    @Test fun contextPreviewTracksLiveSelectionAndAgreesWithTheNextSerializedRequest() {
         open(ChatProtocol.ResponsesHttp)
         val instruction = "Synthetic private instruction"
         fun limit(count: Int) = screen.runOnIdle {
@@ -143,32 +143,21 @@ class ChatRevisionFlowTest {
         screen.runOnIdle { vm.setContextStart("q2") }
         val before = vm.state.value
         val catalog = vm.providers.catalog.value
-        fun openPreview() = screen.onNodeWithText("Context preview").performScrollTo().performTouchInput { click() }
-        fun awaitLabel(label: Int, vararg args: Any) {
-            val expected = screen.activity.getString(label, *args)
-            awaitHost { screen.onAllNodesWithText(expected).fetchSemanticsNodes().isNotEmpty() }
-            screen.onNodeWithText(expected).assertIsDisplayed()
+        fun forecast() = screen.runOnIdle {
+            val state = vm.state.value
+            val chat = state.current
+            nextContextPreview(vm.contextMessages(chat), chat.versions, chat.contextStart,
+                state.assistants.single().contextLimit, vm.providers.catalog.value.selectedEntry(Mode.Chat), state.isGenerating)
         }
-        fun row(index: Int) = screen.onNodeWithTag("preview-message-" + index)
-        screen.openConversationInfo()
-        openPreview()
-        awaitLabel(R.string.context_preview_counts, 2, 2)
-        row(1).assertTextContains(screen.activity.getString(R.string.context_preview_before_start))
-        row(2).assertTextContains("2 · Assistant · Version 2/2")
-        row(3).assertTextContains(screen.activity.getString(R.string.context_preview_included))
-        row(4).assertTextContains(screen.activity.getString(R.string.context_preview_included))
-        screen.onNode(hasAnyAncestor(hasTestTag("context-preview")) and hasText(newer, substring = true),
-            useUnmergedTree = true).assertDoesNotExist()
-        screen.runOnIdle {
-            assertEquals(before, vm.state.value)
-            assertEquals(catalog, vm.providers.catalog.value)
-            assertTrue(requests.isEmpty())
-        }
-
+        assertEquals(listOf(PreviewDisposition.BeforeStart, PreviewDisposition.BeforeStart, PreviewDisposition.Included,
+            PreviewDisposition.Included), forecast().rows.map { it.disposition })
+        assertEquals(2, forecast().rows[1].version)
+        assertEquals(before, vm.state.value)
+        assertEquals(catalog, vm.providers.catalog.value)
+        assertTrue(requests.isEmpty())
         limit(2)
-        awaitLabel(R.string.context_preview_counts, 1, 3)
-        row(3).assertTextContains(screen.activity.getString(R.string.context_preview_outside_limit))
-        row(4).assertTextContains(screen.activity.getString(R.string.context_preview_included))
+        assertEquals(1, forecast().included)
+        assertEquals(PreviewDisposition.OutsideLimit, forecast().rows[2].disposition)
         val privateRef = "synthetic-opaque-handle"
         screen.runOnIdle {
             val provider = vm.providers.catalog.value.selectedEntry(Mode.Chat)!!.second
@@ -176,27 +165,17 @@ class ChatRevisionFlowTest {
             vm.providers.save(provider.copy(models = listOf(currentModel, hosted)), "offline-fixture", currentModel.id)
             vm.providers.configure(Mode.Chat, RemoteModel(provider.id, hosted.id), emptyMap())
         }
-        awaitLabel(R.string.context_preview_hosted)
-        row(1).assertDoesNotExist()
-        screen.onNodeWithText(privateRef, substring = true).assertDoesNotExist()
-        screen.onNodeWithText(instruction, substring = true).assertDoesNotExist()
+        assertEquals(PreviewScope.Hosted, forecast().scope)
+        assertTrue(forecast().rows.isEmpty())
         screen.runOnIdle {
             val provider = vm.providers.catalog.value.selectedEntry(Mode.Chat)!!.second
             val custom = olderModel.copy(profile = olderModel.profile.copy(requestBody = """{"metadata":{"sample":"$privateRef"}}"""))
             vm.providers.save(provider.copy(models = listOf(currentModel, custom)), "offline-fixture", currentModel.id)
         }
-        awaitLabel(R.string.context_preview_candidate_counts, 1, 3)
-        row(4).assertTextContains(screen.activity.getString(R.string.context_preview_candidate))
-        screen.onNodeWithText(privateRef, substring = true).assertDoesNotExist()
+        assertTrue(forecast().candidatesOnly)
         screen.runOnIdle { vm.providers.configure(Mode.Chat, currentRoute, emptyMap()) }
-        awaitLabel(R.string.context_preview_counts, 1, 3)
-        screen.onNodeWithContentDescription("Back").performClick()
-        screen.onNodeWithTag("context-preview").assertDoesNotExist()
-        openPreview()
-        awaitLabel(R.string.context_preview_counts, 1, 3)
-        row(1).performTouchInput { click() }
-        screen.onNodeWithTag("context-preview").assertDoesNotExist()
-        screen.onNodeWithText(question).assertIsDisplayed()
+        assertFalse(forecast().candidatesOnly)
+        assertEquals(1, forecast().included)
         screen.runOnIdle {
             assertEquals(before.current.messages, vm.state.value.current.messages)
             assertEquals(before.current.versions, vm.state.value.current.versions)
@@ -233,7 +212,7 @@ class ChatRevisionFlowTest {
             screen.onNodeWithText("$count / Limit unknown").assertIsDisplayed()
             screen.onNodeWithText(source).assertIsDisplayed()
             screen.onNodeWithTag("context-model-limit").assertTextContains(currentModel.name)
-            screen.onNodeWithTag("context-usage-ring", useUnmergedTree = true)
+            screen.onNodeWithTag("context-usage-icon", useUnmergedTree = true)
                 .assert(hasStateDescription("$source · $value / Limit unknown"))
         }
         val estimated = "This request’s input · Local estimate"
@@ -254,7 +233,7 @@ class ChatRevisionFlowTest {
             val historyRow = hasTestTag("context-visible-history") and hasText(history)
             awaitHost { screen.onAllNodes(historyRow).fetchSemanticsNodes().isNotEmpty() }
             screen.onNodeWithTag("context-part-System").assertTextContains(expected.system.toString())
-            screen.onNodeWithText("Usage details").performScrollTo().performTouchInput { click() }
+            screen.onNodeWithTag("context-usage-summary").performScrollTo().performTouchInput { click() }
             screen.onNodeWithTag("usage-estimate").assertTextContains("≈" + expected.total)
             screen.onNodeWithTag("usage-estimate-system").assertTextContains("≈" + expected.system)
             screen.onNodeWithTag("usage-reported-input").assertTextContains("Not reported")
@@ -277,11 +256,11 @@ class ChatRevisionFlowTest {
             screen.onNodeWithTag("usage-reported-total").assertTextContains(if (i == 0) "94" else "999")
             screen.onNodeWithContentDescription("Back").performClick()
             if (i == 0) checkInput("73", reported, false) else checkInput(expected.total.toString(), estimated, true)
-            screen.onNode(hasText("Home") and hasClickAction()).performClick()
+            screen.onNodeWithTag("thread-info").performTouchInput { swipeRight() }
         }
         assertEquals(999L, vm.state.value.current.messages.last().totalTokens)
         screen.openConversationInfo()
-        screen.onNodeWithText("Usage details").performScrollTo().performClick()
+        screen.onNodeWithTag("context-usage-summary").performScrollTo().performClick()
         screen.runOnIdle { vm.providers.configure(Mode.Chat, currentRoute.copy(modelId = olderModel.id), emptyMap()) }
         screen.onNodeWithTag("usage-estimate").assertTextContains("No comparable estimate")
         screen.onNodeWithTag("usage-reported-input").assertTextContains("Not reported")
@@ -307,7 +286,7 @@ class ChatRevisionFlowTest {
         val parts = input.getJSONObject(input.length() - 1).getJSONArray("content")
         assertEquals("input_image", parts.getJSONObject(1).getString("type"))
         screen.openConversationInfo()
-        screen.onNodeWithText("Usage details").performScrollTo().performTouchInput { click() }
+        screen.onNodeWithTag("context-usage-summary").performScrollTo().performTouchInput { click() }
         screen.onNodeWithTag("usage-estimate").assertTextContains("No comparable estimate")
         screen.onNodeWithTag("usage-reported-input").assertTextContains("0")
         screen.onNodeWithTag("usage-reported-total").assertDoesNotExist()
@@ -714,6 +693,19 @@ class ChatRevisionFlowTest {
         assertEquals(model, body.getString("model"))
         val turns = body.getJSONArray(array)
         return (0 until turns.length()).map { i -> turns.getJSONObject(i).let { it.getString("role") to it.getString("content") } }
+    }
+
+    @Test fun timelineUsesTheReplyVersionSelectedInTheChat() {
+        open(ChatProtocol.ChatCompletionsHttp)
+        bubble("a", R.string.turn_previous)
+        screen.openConversationInfo()
+        screen.onNodeWithTag("thread-info").performTouchInput { swipeLeft() }
+        val turn = hasAnyAncestor(hasTestTag("timeline-turn-q"))
+        screen.onNode(turn and hasText(older), useUnmergedTree = true).assertIsDisplayed()
+        screen.onNode(turn and hasText(question) and hasClickAction()).performClick()
+        screen.onNode(turn and hasText(older), useUnmergedTree = true).assertIsDisplayed()
+        screen.onNode(turn and hasText(newer), useUnmergedTree = true).assertDoesNotExist()
+        assertTrue(requests.isEmpty())
     }
 
     @Test fun forkSelectedOlderReplyThenSendFromBranchAndFromOriginalUseDifferentSerializedPrefixes() {

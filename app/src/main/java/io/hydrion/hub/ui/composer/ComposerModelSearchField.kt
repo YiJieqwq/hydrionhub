@@ -1,6 +1,7 @@
 package io.hydrion.hub.ui.composer
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -49,7 +50,7 @@ internal fun ComposerEditorSlot(
     dismissForModelEditor: () -> Unit,
     onEditorFocusChanged: (Boolean) -> Unit,
     modifier: Modifier,
-    editor: @Composable (Modifier) -> Unit,
+    editor: @Composable BoxScope.(Modifier) -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     var placed by remember(modelEditorBridge) { mutableStateOf(false) }

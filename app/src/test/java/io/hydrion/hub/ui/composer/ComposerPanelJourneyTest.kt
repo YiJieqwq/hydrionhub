@@ -33,6 +33,7 @@ import io.hydrion.hub.MainActivity
 import io.hydrion.hub.R
 import io.hydrion.hub.model.*
 import io.hydrion.hub.provider.*
+import io.hydrion.hub.ui.openConversationInfo
 import io.hydrion.hub.ui.HydrionApp
 import io.hydrion.hub.ui.messages.MessageStyleStore
 import io.hydrion.hub.ui.messages.MessageTone
@@ -891,6 +892,74 @@ class ComposerPanelJourneyTest {
         tag("chat-model-search-field").assertIsNotFocused()
         ui.onNodeWithText(ui.activity.getString(R.string.chat_panel_model_search_hint), useUnmergedTree = true).assertIsDisplayed()
         assertEquals("", ui.runOnIdle { vm.state.value.draft.text })
+    }
+
+    @Test fun threadPagesFoldTheOneEditorAndOnlyItsTapReopensTheImeAfterHomeSettles() {
+        fillTimeline()
+        val id = vm.state.value.current.id
+        val header = bounds("floating-header")
+        val clock = ui.mainClock
+        fun swipe(from: String, left: Boolean) = tag(from).performTouchInput {
+            if (left) swipeLeft() else swipeRight()
+        }
+        for (timeline in listOf(false, true)) {
+            editor.performClick()
+            keyboard(250)
+            // Record a visible history row after scrolling away from the tail.
+            tag("message-timeline").performTouchInput {
+                swipe(Offset(centerX, height * .2f), Offset(centerX, height * .46f), 500)
+            }
+            val anchor = ui.onAllNodes(SemanticsMatcher("message") {
+                SemanticsProperties.TestTag in it.config && it.config[SemanticsProperties.TestTag].startsWith("message-turn-")
+            }, useUnmergedTree = true).fetchSemanticsNodes()
+                .first { it.boundsInRoot.top > header.bottom && it.boundsInRoot.bottom < shell.top }
+            val anchorTag = anchor.config[SemanticsProperties.TestTag]
+            editor.performTextInputSelection(selection)
+            assertEquals(selection, editor.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            val oldY = drawn(anchorTag).top
+            val editorId = tag("composer-capsule").fetchSemanticsNode().id
+            val hideAtEntry = hides
+            ui.openConversationInfo()
+            assertTrue("Side page requested IME hide", hides > hideAtEntry)
+            assertEquals(editorId, tag("composer-capsule").fetchSemanticsNode().id)
+            keyboard(0)
+            if (timeline) swipe("thread-info", true)
+            val page = if (timeline) "thread-timeline" else "thread-info"
+            tag(page).assertIsDisplayed()
+            assertEquals(header, bounds("floating-header"))
+            assertEquals(48f, shell.height / ui.density.density, 1.1f)
+            ui.onAllNodes(hasContentDescription("消息输入框") and isFocused()).assertCountEquals(0)
+            val before = shows
+            clock.autoAdvance = false
+            try {
+                tag("thread-return-to-editor").performTouchInput { click() }
+                var traveling = 0
+                repeat(75) {
+                    clock.advanceTimeByFrame()
+                    ui.waitForIdle()
+                    if (kotlin.math.abs(drawn("message-timeline").left) > 1f) {
+                        traveling++
+                        assertEquals("IME request before chat was back on screen", before, shows)
+                        ui.onAllNodes(hasContentDescription("消息输入框") and isFocused()).assertCountEquals(0)
+                    }
+                }
+                assertTrue("Observed intermediate pager frames", traveling > 0)
+                assertTrue("Tap requested the keyboard after paging home", shows > before)
+            } finally { clock.autoAdvance = true }
+            assertEquals(oldY, drawn(anchorTag).top, 1.5f)
+            keyboard(250)
+            editor.assertIsFocused().assertTextContains(draft)
+            assertEquals(selection, editor.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            assertEquals(oldY, drawn(anchorTag).top, 1.5f)
+            assertEquals(id, vm.state.value.current.id)
+        }
+        ui.openConversationInfo()
+        keyboard(0)
+        val beforeSwipe = shows
+        swipe("thread-info", false)
+        tag("thread-info").assertDoesNotExist()
+        editor.assertIsNotFocused().assertTextContains(draft)
+        assertEquals(beforeSwipe, shows)
     }
 
     @Test fun raisedPanelsKeepTheVisibleMessageAtItsWindowPositionThroughImeReturn() {

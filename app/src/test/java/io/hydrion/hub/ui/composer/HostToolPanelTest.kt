@@ -618,10 +618,10 @@ class HostToolPanelTest {
             val body = rounds.last().body
             val expected = requireNotNull(estimateRequestInput(body, completions = body.has("messages"))).total
             val ratio = screen.activity.getString(R.string.context_used_of, (reported ?: expected).toString(), label(R.string.context_unknown_limit))
-            screen.onNodeWithTag("context-usage-ring", useUnmergedTree = true)
+            screen.onNodeWithTag("context-usage-icon", useUnmergedTree = true)
                 .assert(hasStateDescription(label(if (reported != null) R.string.context_reported else R.string.context_estimated) + " · " + ratio))
             screen.openConversationInfo()
-            screen.onNodeWithText("Usage details").performScrollTo().performTouchInput { click() }
+            screen.onNodeWithTag("context-usage-summary").performScrollTo().performTouchInput { click() }
             screen.onNodeWithText(screen.activity.getString(R.string.context_usage_request_number, rounds.size)).assertIsDisplayed()
             screen.onNodeWithTag("usage-estimate").assertTextContains("≈$expected")
             screen.onNodeWithTag("usage-reported-input").assertTextContains(reported?.toString() ?: "Not reported")
@@ -645,7 +645,7 @@ class HostToolPanelTest {
             screen.onNodeWithContentDescription("Back").performClick()
             screen.onNodeWithTag("context-usage-details").assertExists()
             screen.onNodeWithContentDescription("Back").performClick()
-            screen.onNode(hasText("Home") and hasClickAction()).performClick()
+            screen.onNodeWithTag("thread-info").performTouchInput { swipeRight() }
         }
         fun checkExchange(prompt: String, host: String, choice: String, completions: Boolean) {
             val requests = peer.sent.filter { it.prompt == prompt }

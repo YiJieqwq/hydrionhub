@@ -99,8 +99,9 @@ internal fun MatchResult.inlineLabel(): String = when {
     else -> value.substring(1, value.lastIndex)
 }
 
-internal fun Message.searchableBody(): String {
-    if (role == Role.User || text.isEmpty()) return text
+internal fun Message.searchableBody(): String = if (role == Role.User || text.isEmpty()) text else replyPlainText(text)
+
+internal fun replyPlainText(text: String): String {
     fun inlineText(source: String) = inlineMarkdown.replace(source) { it.inlineLabel() }
     return markdownBlocks(text).mapNotNull { block ->
         when (block) {

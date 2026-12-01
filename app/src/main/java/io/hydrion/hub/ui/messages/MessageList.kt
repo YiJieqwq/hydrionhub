@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -319,6 +320,24 @@ private fun ChatUserText(text: AnnotatedString) {
 
 internal val assistantTextInset = 4.dp
 
+private fun LocalAssistant?.personalized() = this?.takeIf {
+    it.id != LocalAssistant.Default.id || it.name != LocalAssistant.Default.name || it.avatarText.isNotBlank()
+}
+
+@Composable
+internal fun ReplyAvatar(msg: Message, assistant: LocalAssistant?, size: Dp, modifier: Modifier = Modifier) {
+    val named = assistant.personalized()
+    Box(modifier.size(size), contentAlignment = Alignment.Center) {
+        if (named != null) AssistantAvatar(named, size)
+        else if (msg.remoteModel?.providerId == DEEPSEEK_PROVIDER_ID) {
+            Box(Modifier.fillMaxSize().clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center) {
+                Image(painterResource(R.drawable.deepseek_whale), "DeepSeek", Modifier.size(size * (21f / 32f)))
+            }
+        } else AssistantAvatar(LocalAssistant.Default, size)
+    }
+}
+
 @Composable
 internal fun AssistantTurn(msg: Message, chat: Conversation, query: String, vm: HubViewModel, busy: Boolean,
     assistant: LocalAssistant? = null, open: (Message, TurnSheet) -> Unit) {
@@ -334,18 +353,8 @@ internal fun AssistantTurn(msg: Message, chat: Conversation, query: String, vm: 
             Text(messageTime(msg.createdAt), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
             ImageMessageActions(msg, vm, busy)
         } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val named = assistant?.takeIf { it.id != LocalAssistant.Default.id ||
-                it.name != LocalAssistant.Default.name || it.avatarText.isNotBlank() }
-            Box(Modifier.size(32.dp).testTag("turn-assistant-avatar")) {
-                if (named != null) AssistantAvatar(named)
-                else if (msg.remoteModel?.providerId == DEEPSEEK_PROVIDER_ID) {
-                    Box(Modifier.size(32.dp).clip(CircleShape).background(colors.surfaceContainerHigh),
-                        contentAlignment = Alignment.Center) {
-                        Image(painterResource(R.drawable.deepseek_whale), "DeepSeek", Modifier.size(21.dp))
-                    }
-                } else AssistantAvatar(LocalAssistant.Default)
-            }
-            TurnByline(named?.name ?: msg.model.ifBlank { "HydrionHub" }, msg.createdAt)
+            ReplyAvatar(msg, assistant, 32.dp, Modifier.testTag("turn-assistant-avatar"))
+            TurnByline(assistant.personalized()?.name ?: msg.model.ifBlank { "HydrionHub" }, msg.createdAt)
         }
         if (mode == Mode.Image && msg.thought.isNotBlank()) {
             val thinking = msg.remoteModel != null && msg.status.isActive && msg.text.isEmpty()

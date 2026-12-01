@@ -184,14 +184,27 @@ private fun UsageRow(@DrawableRes icon: Int, label: Int, value: String) {
 }
 
 @Composable
-internal fun ReplyTimeline(msg: Message, query: String, chatId: String? = null, inbox: AskUserInbox? = null) {
+internal fun ReplyTimeline(msg: Message, query: String, chatId: String? = null, inbox: AskUserInbox? = null,
+    separateUnordered: Boolean = false) {
     var selected by rememberSaveable(msg.id) { mutableStateOf<Int?>(null) }
     var expansions by rememberSaveable(msg.id, query) { mutableStateOf(mapOf<Int, Boolean>()) }
     val calls = remember(msg.toolCalls) {
         // Legacy records without a protocol slot keep the same negative key across updates.
         msg.toolCalls.withIndex().associate { (i, call) -> (call.slot ?: -1 - i) to call }
     }
-    val blocks = remember(msg.replySteps, msg.text, msg.thought, calls, msg.status.isActive) { msg.replyBlocks(calls) }
+    val blocks = remember(msg.replySteps, msg.text, msg.thought, calls, msg.status.isActive, separateUnordered) {
+        val resolved = msg.replyBlocks(calls)
+        if (!separateUnordered) resolved else buildList {
+            val steps = resolved.filterIsInstance<ReplyBlock.Chain>().flatMap { it.steps }
+            val recorded = steps.filterIsInstance<ReplyStep.Tool>().mapTo(mutableSetOf()) { it.slot }
+            for (step in steps) add(ReplyBlock.Chain(listOf(step)))
+            // Missing references do not erase a stored record or give it a position in the body.
+            for (slot in calls.keys - recorded) add(ReplyBlock.Chain(listOf(ReplyStep.Tool(slot))))
+            if (msg.thought.isNotBlank() && steps.none { it is ReplyStep.Thought }) {
+                add(ReplyBlock.Chain(listOf(ReplyStep.Thought(0, 0, 0, msg.thought.length))))
+            }
+        }
+    }
     val forms = if (inbox != null && msg.status.isActive && calls.values.any { it.name == ASK_USER }) {
         val pending by inbox.pending.collectAsStateWithLifecycle()
         remember(pending, chatId, msg.id) {
@@ -201,6 +214,11 @@ internal fun ReplyTimeline(msg: Message, query: String, chatId: String? = null, 
     } else emptyMap()
     val liveThought = if (msg.remoteModel != null && msg.status.isActive)
         (blocks.lastOrNull() as? ReplyBlock.Chain)?.steps?.lastOrNull() as? ReplyStep.Thought else null
+    if (separateUnordered) {
+        if (msg.text.isNotBlank()) AssistantBody(msg.text, query, Mode.Chat)
+        Text(stringResource(R.string.timeline_unordered), style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
     msg.tool?.let { name ->
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Icon(painterResource(replyToolIcon(name)), null, Modifier.size(14.dp),

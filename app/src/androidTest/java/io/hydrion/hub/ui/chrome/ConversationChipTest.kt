@@ -30,7 +30,7 @@ import org.junit.Test
 class ConversationChipTest {
     @get:Rule val screen = createAndroidComposeRule<MainActivity>()
 
-    @Test fun localizesMissingBindingAndReservesTheRingAndCountWhenSwitchingThreads() {
+    @Test fun localizesMissingBindingAndReservesTheIconAndCountWhenSwitchingThreads() {
         val longName = "A long environment name for a shared writing workspace"
         val env = ProotEnvironment(newId(), newId(), name = longName)
         val bound = Conversation(title = "Bound chat", environmentId = env.id)
@@ -63,9 +63,9 @@ class ConversationChipTest {
         val layouts = mutableListOf<TextLayoutResult>()
         name.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         assertTrue(layouts.single().isLineEllipsized(0))
-        val ring = screen.onNodeWithTag("context-usage-ring", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val icon = screen.onNodeWithTag("context-usage-icon", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val count = screen.onNodeWithText("123.4k", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        assertTrue(name.fetchSemanticsNode().boundsInRoot.right <= ring.left && ring.right <= count.left)
+        assertTrue(name.fetchSemanticsNode().boundsInRoot.right <= icon.left && icon.right <= count.left)
         screen.runOnIdle { chat.value = empty }
         screen.onNodeWithText(longName, useUnmergedTree = true).assertDoesNotExist()
         screen.onNodeWithText("未绑定", useUnmergedTree = true).assertIsDisplayed()
