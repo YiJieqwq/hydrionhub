@@ -1,0 +1,227 @@
+package io.hydrion.hub.timeline
+
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.Closeable
+import java.io.File
+
+/** All projections are over immutable events. A captured sequence can be reused across pages
+ * while another connection is streaming. Reads and writes are confined to the IO dispatcher. */
+internal class ThreadTimeline private constructor(
+    private val directory: ThreadDirectory,
+    private val db: SQLiteDatabase,
+) : Closeable {
+    val threadId get() = directory.id
+    val initialSettings get() = directory.initialSettings
+
+    companion object {
+        suspend fun create(parent: File, threadId: String, settings: TimelineSettings) = withContext(Dispatchers.IO) {
+            connect(ThreadDirectory.create(parent, threadId, settings))
+        }
+
+        suspend fun open(directory: File) = withContext(Dispatchers.IO) { connect(ThreadDirectory.read(directory)) }
+
+        private fun connect(dir: ThreadDirectory): ThreadTimeline {
+            val db = SQLiteDatabase.openDatabase(File(dir.root, "timeline.db").path, null,
+                SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING)
+            try {
+                db.setForeignKeyConstraintsEnabled(true)
+                check(db.version == 1)
+                db.query("SELECT thread,initial_settings FROM thread_meta").use {
+                    check(it.moveToFirst() && it.getString(0) == dir.id && it.getString(1) == dir.initialSettings &&
+                        !it.moveToNext()) { "Manifest and database disagree" }
+                }
+                return ThreadTimeline(dir, db)
+            } catch (error: Throwable) {
+                db.close()
+                throw error
+            }
+        }
+    }
+
+    override fun close() = db.close()
+    suspend fun registerSettings(settings: TimelineSettings) = withContext(Dispatchers.IO) { directory.register(settings) }
+
+    suspend fun registerAsset(input: java.io.InputStream): AppAsset = withContext(Dispatchers.IO) { directory.registerAsset(input) }
+
+    /** Flushes a batch atomically. Retrying identical facts returns their canonical sequences. */
+    suspend fun append(batch: Iterable<Observation>): List<Long> = withContext(Dispatchers.IO) {
+        db.beginTransactionNonExclusive()
+        try {
+            val writer = TimelineWriter(db, directory)
+            val sequences = batch.map(writer::append)
+            db.setTransactionSuccessful()
+            sequences
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    suspend fun watermark(): Long = withContext(Dispatchers.IO) {
+        db.query("SELECT ifnull(max(seq),0) FROM evt").use { it.moveToFirst(); it.getLong(0) }
+    }
+
+    suspend fun turns(at: Long, beforeSeq: Long = Long.MAX_VALUE, limit: Int = 32): List<EventHead> =
+        withContext(Dispatchers.IO) {
+            require(limit in 1..128)
+            db.query(TURN_PAGE_SQL, beforeSeq, at, limit).use { it.mapRows(Cursor::head) }
+        }
+
+    suspend fun events(turn: String, at: Long, after: Long = 0, limit: Int = 64): List<EventHead> =
+        withContext(Dispatchers.IO) {
+            require(limit in 1..128)
+            db.query("SELECT * FROM evt WHERE turn=? AND seq>? AND seq<=? ORDER BY seq LIMIT ?",
+                turn, after, at, limit).use { it.mapRows(Cursor::head) }
+        }
+
+    private fun text(hash: String?): String? = hash?.let {
+        val out = ByteArrayOutputStream()
+        db.query("SELECT bytes FROM text_chunk WHERE hash=? ORDER BY part", it).use { rows ->
+            while (rows.moveToNext()) out.write(rows.getBlob(0))
+        }
+        out.toString(Charsets.UTF_8.name())
+    }
+
+    /** The input event is the message boundary. No additional message identity is allocated.
+     * Terminal observations can arrive before their begin, or after an inferred interruption. */
+    suspend fun chat(generation: String, at: Long, after: Long = 0, limit: Int = 32): List<ChatPart> =
+        withContext(Dispatchers.IO) {
+            require(limit in 1..128)
+            db.query(CHAT_PAGE_SQL, generation, after, at, limit).use { rows ->
+                rows.mapRows { cursor ->
+                    val row = cursor.stored()
+                    if (row.head.kind == FactKind.INPUT) {
+                        ChatPart(row.head.seq, row.head.id, true, ItemType.TEXT, text(row.data.getString("text")),
+                            null, null, null)
+                    } else {
+                        val end = db.query("""SELECT * FROM evt WHERE kind='ITEM_END' AND parent=? AND subject=?
+                            AND seq<=? ORDER BY CASE origin WHEN 'PROVIDER' THEN 0 WHEN 'CLIENT' THEN 1 ELSE 2 END, seq DESC
+                            LIMIT 1""", row.head.parent!!, row.subject!!, at).use { if (it.moveToFirst()) it.stored() else null }
+                        ChatPart(row.head.seq, row.data.getString("boundary"), false,
+                            ItemType.valueOf(row.data.getString("type")), text(end?.data?.optional("text")),
+                            end?.data?.getString("outcome")?.let(Outcome::valueOf),
+                            end?.data?.optional("ended")?.toLong(), end?.head?.origin)
+                    }
+                }
+            }
+        }
+
+    private fun known(id: String, kind: FactKind, at: Long) =
+        db.findEvent(id)?.takeIf { it.head.kind == kind && it.head.seq <= at }
+
+    suspend fun steer(inputId: String, at: Long): SteerState? = withContext(Dispatchers.IO) {
+        val input = known(inputId, FactKind.INPUT, at) ?: return@withContext null
+        if (!input.data.getBoolean("steer")) return@withContext null
+        var accepted = false
+        var applied: String? = null
+        var response: String? = null
+        db.query("SELECT kind,data FROM evt WHERE parent=? AND kind IN ('STEER_ACCEPTED','STEER_APPLIED') AND seq<=?",
+            input.head.id, at).use {
+            while (it.moveToNext()) {
+                if (it.getString(0) == "STEER_ACCEPTED") accepted = true
+                else {
+                    val data = JSONObject(it.getString(1))
+                    data.optional("dispatch")?.let { target -> applied = target }
+                    data.optional("response")?.let { target -> response = target }
+                }
+            }
+        }
+        SteerState(true, accepted, applied, response)
+    }
+
+    suspend fun tool(proposal: String, at: Long): ToolState? = withContext(Dispatchers.IO) {
+        val p = known(proposal, FactKind.TOOL_PROPOSED, at) ?: return@withContext null
+        val execution = db.query("SELECT eid FROM evt WHERE kind='TOOL_EXECUTION' AND parent=? AND seq<=?",
+            p.head.id, at).use { if (it.moveToFirst()) it.getString(0) else null }
+        val result = execution?.let {
+            db.query("""SELECT * FROM evt WHERE kind='TOOL_RESULT' AND parent=? AND seq<=?
+                ORDER BY CASE subject WHEN 'confirmed' THEN 0 ELSE 1 END LIMIT 1""", it, at).use { rows ->
+                if (rows.moveToFirst()) rows.stored() else null
+            }
+        }
+        val deliveries = result?.let {
+            db.query("SELECT data FROM evt WHERE kind='TOOL_DELIVERY' AND parent=? AND seq<=? ORDER BY seq",
+                it.head.id, at).use { rows -> rows.mapRows { c -> JSONObject(c.getString(0)).getString("dispatch") } }
+        }.orEmpty()
+        ToolState(p.head.id, p.data.getString("name"), execution,
+            result?.data?.getString("outcome")?.let(ToolOutcome::valueOf), text(result?.data?.optional("text")), deliveries)
+    }
+
+    private fun readChunk(row: Cursor): OutputChunk {
+        val data = JSONObject(row.string("data")!!)
+        return OutputChunk(row.long("ordinal")!!, OutputChannel.valueOf(data.getString("channel")),
+            text(data.getString("text"))!!)
+    }
+
+    /** A running view tails commit sequence and places each chunk at its source number.
+     * A late chunk can therefore be inserted before a chunk already on screen. */
+    suspend fun outputChanges(execution: String, afterSeq: Long, at: Long, limit: Int = 16): List<CommittedOutput> =
+        withContext(Dispatchers.IO) {
+            require(limit in 1..128)
+            val run = known(execution, FactKind.TOOL_EXECUTION, at) ?: return@withContext emptyList()
+            db.query("""SELECT seq,ordinal,data FROM evt WHERE kind='TOOL_OUTPUT' AND parent=?
+                AND seq>? AND seq<=? ORDER BY seq LIMIT ?""", run.head.id, afterSeq, at, limit).use { rows ->
+                rows.mapRows { CommittedOutput(it.long("seq")!!, readChunk(it)) }
+            }
+        }
+
+    suspend fun output(execution: String, at: Long, afterNumber: Long = 0, limit: Int = 16): RecordedToolOutput? =
+        withContext(Dispatchers.IO) {
+            require(limit in 1..128)
+            val run = known(execution, FactKind.TOOL_EXECUTION, at) ?: return@withContext null
+            val chunks = db.query("""SELECT ordinal,data FROM evt WHERE kind='TOOL_OUTPUT'
+                AND ifnull(parent,'')=? AND ordinal>? AND seq<=? ORDER BY ordinal LIMIT ?""",
+                run.head.id, afterNumber, at, limit).use { rows -> rows.mapRows(::readChunk) }
+            val final = db.query("""SELECT data FROM evt WHERE kind='TOOL_RESULT' AND parent=? AND subject='confirmed'
+                AND seq<=? LIMIT 1""", run.head.id, at).use { if (it.moveToFirst()) JSONObject(it.getString(0)) else null }
+            RecordedToolOutput(chunks, final?.getString("outcome")?.let(ToolOutcome::valueOf) ?: ToolOutcome.UNKNOWN,
+                final?.optional("text") != null)
+        }
+
+    suspend fun dispatch(id: String, at: Long): FrozenDispatch? = withContext(Dispatchers.IO) {
+        val row = known(id, FactKind.DISPATCH, at) ?: return@withContext null
+        FrozenDispatch(row.head.parent!!, row.data.getString("attempt"), row.data.getString("settings"),
+            row.data.getInt("inputCount"))
+    }
+
+    suspend fun inputs(dispatch: String, at: Long, afterPosition: Int = -1, limit: Int = 32): List<FrozenInput> =
+        withContext(Dispatchers.IO) {
+            require(limit in 1..128)
+            val row = known(dispatch, FactKind.DISPATCH, at) ?: return@withContext emptyList()
+            db.query("""SELECT pos,event_id,text_hash,opaque_hash,asset_hash FROM sent_ref WHERE dispatch=? AND pos>?
+                ORDER BY pos LIMIT ?""", row.head.id, afterPosition, limit).use { cursor ->
+                cursor.mapRows { FrozenInput(it.getInt(0), it.getString(1), text(it.getString(2)), it.getString(3), it.getString(4)) }
+            }
+        }
+
+    suspend fun selectedGeneration(turn: String, at: Long): String? = withContext(Dispatchers.IO) {
+        db.query("""SELECT gen FROM evt WHERE turn=? AND kind IN ('GENERATION','GENERATION_SELECTED')
+            AND seq<=? ORDER BY seq DESC LIMIT 1""", turn, at).use { if (it.moveToFirst()) it.getString(0) else null }
+    }
+
+    suspend fun context(generation: String, at: Long): ContextSelection = withContext(Dispatchers.IO) {
+        fun latest(kind: FactKind): Stored? = db.query(
+            "SELECT * FROM evt WHERE gen=? AND kind=? AND seq<=? ORDER BY seq DESC LIMIT 1", generation, kind.name, at)
+            .use { if (it.moveToFirst()) it.stored() else null }
+        ContextSelection(latest(FactKind.CURSOR_MOVED)?.subject, latest(FactKind.COMPACTION_APPLIED)?.head?.parent)
+    }
+
+    suspend fun settingsAt(at: Long): TimelineSettings = withContext(Dispatchers.IO) {
+        val rev = db.query("SELECT data FROM evt WHERE kind='SETTINGS_CHANGED' AND seq<=? ORDER BY seq DESC LIMIT 1", at)
+            .use { if (it.moveToFirst()) JSONObject(it.getString(0)).getString("revision") else initialSettings }
+        directory.settings(rev)
+    }
+}
+
+private inline fun <T> Cursor.mapRows(read: (Cursor) -> T): List<T> = buildList {
+    while (moveToNext()) add(read(this@mapRows))
+}
+
+internal const val TURN_PAGE_SQL =
+    "SELECT * FROM evt WHERE kind='TURN' AND seq<? AND seq<=? ORDER BY seq DESC LIMIT ?"
+internal const val CHAT_PAGE_SQL =
+    "SELECT * FROM evt WHERE gen=? AND kind IN ('INPUT','ITEM_BEGIN') AND seq>? AND seq<=? ORDER BY seq LIMIT ?"
