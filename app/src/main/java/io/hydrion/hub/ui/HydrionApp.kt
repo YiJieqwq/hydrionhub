@@ -284,7 +284,7 @@ private fun Workspace(vm: HubViewModel) {
                 }
                 val covered = panelClock != null
                 val allowSwipe = !contextCovered && !contextWindow.open && !find.open && !modelBrowse.active
-                ConversationPages(pager, allowSwipe, infoPage, ::pageBack, info = {
+                ConversationPages(pager, allowSwipe, infoPage, info = {
                     val scroll = rememberScrollState()
                     when (infoPage) {
                         ConversationInfoPage.Summary -> {

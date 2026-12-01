@@ -277,7 +277,7 @@ class ChatRevisionFlowTest {
             screen.onNodeWithTag("usage-reported-total").assertTextContains(if (i == 0) "94" else "999")
             screen.onNodeWithContentDescription("Back").performClick()
             if (i == 0) checkInput("73", reported, false) else checkInput(expected.total.toString(), estimated, true)
-            screen.onNodeWithContentDescription("Back").performClick()
+            screen.onNode(hasText("Home") and hasClickAction()).performClick()
         }
         assertEquals(999L, vm.state.value.current.messages.last().totalTokens)
         screen.openConversationInfo()

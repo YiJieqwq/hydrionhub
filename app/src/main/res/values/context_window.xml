@@ -70,7 +70,8 @@
     <string name="context_preview_message">%1$d · %2$s</string>
     <string name="context_preview_version">%1$s · Version %2$d/%3$d</string>
     <string name="thread_overview">Thread overview</string>
-    <string name="thread_information">Conversation info</string>
+    <string name="thread_home">Home</string>
+    <string name="thread_information">Thread info</string>
     <string name="conversation_timeline">Timeline</string>
     <string name="thread_context">Context</string>
     <string name="thread_not_recorded">Not recorded</string>

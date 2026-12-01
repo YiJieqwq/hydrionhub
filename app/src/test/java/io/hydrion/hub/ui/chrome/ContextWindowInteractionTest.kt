@@ -11,6 +11,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.roundToIntRect
 import androidx.core.graphics.Insets
@@ -553,6 +554,87 @@ class ContextWindowInteractionTest {
         assertEquals(position, tag("message-turn-axis-a2").fetchSemanticsNode().boundsInRoot.top, 1f)
         tag("conversation-pages").performTouchInput { swipeRight() }
         tag("drawer-conversation-list").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w320dp-h480dp-mdpi")
+    fun narrowEnglishPagesHaveCenteredFloatingNavigation() =
+        checkFloatingNavigation("Home", "Thread info", "Timeline")
+
+    @Test @Config(qualifiers = "zh-rCN-w320dp-h480dp-mdpi")
+    fun narrowChinesePagesHaveCenteredFloatingNavigation() =
+        checkFloatingNavigation("主页", "线程信息", "时间轴")
+
+    private fun checkFloatingNavigation(home: String, info: String, timeline: String) {
+        val id = "axis-thread-long-0123456789-1234567890"
+        openFixture(id)
+        val editor = screen.onNodeWithContentDescription("消息输入框")
+        editor.performClick().performTextReplacement("Header fixture")
+        keyboard(120)
+        screen.openConversationInfo()
+        val header = hasAnyAncestor(hasTestTag("thread-page-header"))
+        fun link(text: String) = screen.onNode(header and hasText(text) and hasClickAction())
+        fun label(text: String) = screen.onNode(header and hasText(text), useUnmergedTree = true)
+        fun checkHeader(title: String, previous: String, next: String?, firstItem: SemanticsNodeInteraction) {
+            val frame = tag("thread-page-header").fetchSemanticsNode().boundsInWindow
+            val page = tag("conversation-pages").fetchSemanticsNode().boundsInWindow
+            val heading = label(title).fetchSemanticsNode().boundsInWindow
+            val left = link(previous).fetchSemanticsNode().boundsInWindow
+            val right = next?.let { link(it).fetchSemanticsNode().boundsInWindow }
+            assertEquals(page.center.x, heading.center.x, 1f)
+            assertTrue(left.right < heading.left && (right == null || heading.right < right.left))
+            val minTarget = 48 * screen.density.density
+            listOfNotNull(left, right).forEach { assertTrue(it.width >= minTarget && it.height >= minTarget) }
+            screen.onAllNodes(header and hasClickAction()).assertCountEquals(if (next == null) 1 else 2)
+            listOfNotNull(title, previous, next).forEach { text ->
+                label(text).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { read ->
+                    val layouts = mutableListOf<TextLayoutResult>()
+                    assertTrue(read(layouts))
+                    val layout = layouts.single()
+                    val lastLine = layout.lineCount - 1
+                    assertFalse("$text was ellipsized", layout.isLineEllipsized(lastLine))
+                    assertEquals(text.length, layout.getLineEnd(lastLine, visibleEnd = true))
+                    assertTrue(layout.multiParagraph.height <= layout.size.height + 1f)
+                }
+            }
+            assertTrue(firstItem.assertIsDisplayed().fetchSemanticsNode().boundsInWindow.top >= frame.bottom)
+            val bitmap = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
+            try {
+                val base = bitmap.getPixel(frame.center.x.toInt(), frame.top.toInt() + 1)
+                fun at(x: Float) = bitmap.getPixel(x.toInt(), left.center.y.toInt())
+                assertEquals(base, at((left.right + heading.left) / 2))
+                assertEquals(base, at((heading.right + (right?.left ?: frame.right)) / 2))
+                assertEquals(0xFF303030.toInt(), bitmap.getPixel(left.center.x.toInt(), left.top.toInt() + 6))
+                val betweenPills = left.right.toInt() + 1 until (right?.left ?: frame.right).toInt()
+                val glyphs = betweenPills.filter { x ->
+                    (heading.top.toInt() until heading.bottom.toInt()).any { y ->
+                        abs(Color.red(bitmap.getPixel(x, y)) - Color.red(base)) > 90
+                    }
+                }
+                assertTrue("No painted heading for $title", glyphs.isNotEmpty())
+                val inkCenter = (glyphs.first() + glyphs.last() + 1) / 2f
+                assertEquals("$title painted center", page.center.x, inkCenter, 2f)
+                println("$title viewport=${page.width}, ink center=$inkCenter, left gap=${heading.left - left.right}, " +
+                    "right gap=${right?.let { it.left - heading.right }}")
+            } finally { bitmap.recycle() }
+        }
+        fun scrollWithoutMovingHeader(scroll: SemanticsNodeInteraction) {
+            val before = tag("thread-page-header").fetchSemanticsNode().boundsInWindow
+            scroll.performTouchInput { swipeUp() }
+            assertTrue(scroll.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() > 0f)
+            assertEquals(before, tag("thread-page-header").fetchSemanticsNode().boundsInWindow)
+        }
+        val context = screen.activity.getString(io.hydrion.hub.R.string.context_window)
+        checkHeader(info, home, timeline,
+            screen.onNode(hasText(context) and hasAnyAncestor(hasTestTag("thread-info")), useUnmergedTree = true))
+        scrollWithoutMovingHeader(screen.onNode(hasScrollAction() and hasAnyAncestor(hasTestTag("thread-info")),
+            useUnmergedTree = true))
+        link(timeline).performTouchInput { click() }
+        checkHeader(timeline, info, null, tag("timeline-turn-axis-a1"))
+        scrollWithoutMovingHeader(tag("thread-timeline-list"))
+        link(info).performTouchInput { click() }
+        link(home).performTouchInput { click() }
+        editor.assertIsFocused().assertTextContains("Header fixture")
+        assertEquals(id, screen.runOnIdle { model().state.value.current.id })
     }
 
     @Test fun panelTravelsDownFromThePillAndReturnsThroughAnIntermediateFrame() {

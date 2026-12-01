@@ -644,7 +644,8 @@ class HostToolPanelTest {
             } else screen.onNodeWithText("Request 2").assertDoesNotExist()
             screen.onNodeWithContentDescription("Back").performClick()
             screen.onNodeWithTag("context-usage-details").assertExists()
-            repeat(2) { screen.onNodeWithContentDescription("Back").performClick() }
+            screen.onNodeWithContentDescription("Back").performClick()
+            screen.onNode(hasText("Home") and hasClickAction()).performClick()
         }
         fun checkExchange(prompt: String, host: String, choice: String, completions: Boolean) {
             val requests = peer.sent.filter { it.prompt == prompt }
