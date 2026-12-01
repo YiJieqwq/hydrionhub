@@ -132,6 +132,27 @@ private fun TokenUsage.toStoredJson() = JSONObject()
 
 private fun JSONObject.count(key: String): Long? = opt(key)?.toString()?.toLongOrNull()?.takeIf { it >= 0L }
 
+// ChatArchive projects its portable message fields explicitly, in both directions.
+// These monotonic instants belong only to the revision in this installation's history.
+private fun RequestTimeline.toStoredJson() = JSONObject().put("number", number).put("start", startedMs)
+    .put("body", firstBodyMs).put("tools", toolMs.takeIf { it.isNotEmpty() }?.let(::JSONArray)).put("end", endedMs)
+
+private fun JSONArray?.readTimeline(): List<RequestTimeline> = buildList {
+    val rounds = this@readTimeline ?: return@buildList
+    for (i in 0 until rounds.length()) {
+        val row = rounds.optJSONObject(i) ?: continue
+        val number = row.optString("number").toIntOrNull() ?: continue
+        val start = row.count("start") ?: continue
+        if (number <= (lastOrNull()?.number ?: 0)) continue
+        val end = row.count("end")?.takeIf { it >= start }
+        val range = start..(end ?: Long.MAX_VALUE)
+        val body = row.count("body")?.takeIf { it in range }
+        val tools = row.optJSONArray("tools")
+        val calls = (0 until (tools?.length() ?: 0)).mapNotNull { tools?.optString(it)?.toLongOrNull()?.takeIf(range::contains) }
+        add(RequestTimeline(number, start, body, calls, end))
+    }
+}
+
 private fun JSONObject.readUsage() = TokenUsage(
     inputTokens = count("inputTokens"), outputTokens = count("outputTokens"), totalTokens = count("totalTokens"),
     cachedInputTokens = count("cachedInputTokens"), reasoningTokens = count("reasoningTokens")
@@ -150,6 +171,7 @@ private fun writeMessage(m: Message): JSONObject = JSONObject().put("id", m.id).
     .put("totalTokens", m.reportedUsage?.contextTokens).put("usage", m.usage?.toStoredJson())
     .put("timing", m.timing?.let { JSONObject().put("firstTokenMs", it.firstTokenMs)
         .put("firstBodyMs", it.firstBodyMs).put("elapsedMs", it.elapsedMs) })
+    .put("requestTimeline", m.requestTimeline.takeIf { it.isNotEmpty() }?.let { JSONArray(it.map(RequestTimeline::toStoredJson)) })
     .put("toolCalls", m.toolCalls.takeIf { it.isNotEmpty() }?.let { calls ->
         JSONArray(calls.map { JSONObject().put("name", it.name).put("state", it.state.name).put("bodyOffset", it.bodyOffset)
             .put("slot", it.slot).put("arguments", it.arguments).put("result", it.result) })
@@ -178,6 +200,7 @@ private fun readMessage(j: JSONObject): Message {
         remoteModel = j.readRoute("remoteModel"),
         totalTokens = j.count("totalTokens"), usage = j.optJSONObject("usage")?.readUsage(),
         continuesAssistant = j.optBoolean("continuesAssistant", false),
+        requestTimeline = j.optJSONArray("requestTimeline").readTimeline(),
         timing = j.optJSONObject("timing")?.let { ReplyTiming(it.count("firstTokenMs"), it.count("firstBodyMs"), it.count("elapsedMs")) },
         toolCalls = j.optJSONArray("toolCalls").objects().mapNotNull { call ->
             ToolCallState.entries.find { it.name == call.optString("state") }?.let { state ->

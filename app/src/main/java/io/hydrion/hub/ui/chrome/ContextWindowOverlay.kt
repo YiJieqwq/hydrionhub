@@ -53,7 +53,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal enum class ContextWindowPage(val title: Int) {
-    Summary(R.string.context_window), Usage(R.string.context_usage_details), Preview(R.string.context_preview)
+    Summary(R.string.context_window), Usage(R.string.context_usage_details), Timeline(R.string.context_request_timeline),
+    Preview(R.string.context_preview)
 }
 
 internal class ContextWindowState {
@@ -65,7 +66,13 @@ internal class ContextWindowState {
             showing = value
         }
     var page by mutableStateOf(ContextWindowPage.Summary)
-    fun back() { if (page != ContextWindowPage.Summary) page = ContextWindowPage.Summary else open = false }
+    fun back() {
+        when (page) {
+            ContextWindowPage.Timeline -> page = ContextWindowPage.Usage
+            ContextWindowPage.Usage, ContextWindowPage.Preview -> page = ContextWindowPage.Summary
+            ContextWindowPage.Summary -> open = false
+        }
+    }
     var anchor by mutableStateOf(Rect.Zero)
     var panel = Rect.Zero
     var hostOrigin = Offset.Zero
@@ -181,7 +188,9 @@ internal fun ContextWindowOverlay(state: ContextWindowState, usage: ContextUsage
                         ContextWindowPage.Summary -> ContextWindowPanel(usage, historyEstimate(), onManage,
                             onPreview = { state.page = ContextWindowPage.Preview },
                             onUsage = { state.page = ContextWindowPage.Usage }, scroll = summaryScroll)
-                        ContextWindowPage.Usage -> ContextUsageDetails(usage, onBack = state::back)
+                        ContextWindowPage.Usage -> ContextUsageDetails(usage, onBack = state::back,
+                            onTimeline = { state.page = ContextWindowPage.Timeline })
+                        ContextWindowPage.Timeline -> ContextRequestTimeline(usage.timeline, state::back)
                         ContextWindowPage.Preview -> previewContent()
                     }
                 }

@@ -79,6 +79,7 @@ data class Message(
     // A separate reply following an edited assistant turn. replyTo still identifies its user prompt.
     val continuesAssistant: Boolean = false,
     val replySteps: List<ReplyStep> = emptyList(),
+    val requestTimeline: List<RequestTimeline> = emptyList(),
 ) {
     val reportedUsage: TokenUsage? get() = usage ?: totalTokens?.let { TokenUsage(totalTokens = it) }
 }

@@ -23,9 +23,10 @@ class ChatArchiveTest {
         parameters = mapOf("Authorization" to "private-header-sentinel"))), environmentId = "old-device")
 
     @Test fun archivedMediaAndContextSurvivePortableBackupWithoutOldUris() = runBlocking {
-        val old = chat.messages.single()
+        val old = chat.messages.single().copy(requestTimeline = listOf(RequestTimeline(1, 40)))
         val visible = old.copy(text = "new revision", imageKeys = emptyList(), attachments = emptyList(),
             translation = ReplyTranslation("English", "translated"), timing = ReplyTiming(0, 100, 250),
+            requestTimeline = listOf(RequestTimeline(1, 50, toolMs = listOf(60), endedMs = 70)),
             thought = "AB", toolCalls = listOf(ReplyToolCall("catalog", ToolCallState.Completed, 3, slot = 1)),
             replySteps = listOf(ReplyStep.Thought(0, 3, 0, 1), ReplyStep.Tool(1), ReplyStep.Thought(2, 3, 1, 2)))
         val thread = chat.appendVersion(old, visible).copy(contextStart = old.id)
@@ -34,6 +35,8 @@ class ChatArchiveTest {
         ZipFile(zip).use { file ->
             val manifest = file.getInputStream(file.getEntry("manifest.json")).bufferedReader().use { it.readText() }
             assertEquals(3, org.json.JSONObject(manifest).getInt("version"))
+            val metadata = file.getInputStream(file.getEntry("workspace.json")).bufferedReader().use { it.readText() }
+            assertFalse(metadata.contains("requestTimeline"))
         }
         val archive = zip.inputStream().use { ChatArchive.inspect(root.newFolder(), it) }
         val revived = archive.restored({ hash ->
@@ -48,6 +51,8 @@ class ChatArchiveTest {
         assertEquals(visible.replySteps, revived.messages.single().replySteps)
         assertEquals(visible.toolCalls, revived.messages.single().toolCalls)
         val previous = revived.withVersion(old.id, 0).messages.single()
+        assertTrue(previous.requestTimeline.isEmpty())
+        assertTrue(revived.messages.single().requestTimeline.isEmpty())
         assertEquals(listOf("local-image"), previous.imageKeys)
         assertEquals("content://fresh.test/picked", previous.attachments.single().uri)
         assertTrue(previous.parameters.isEmpty())

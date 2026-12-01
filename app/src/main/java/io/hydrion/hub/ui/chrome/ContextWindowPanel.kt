@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -212,49 +213,56 @@ private fun ContextPanelLink(label: Int, icon: ImageVector, onClick: () -> Unit)
 }
 
 @Composable
-internal fun ContextUsageDetails(usage: ContextUsage, onBack: () -> Unit) {
+internal fun ContextDetailPage(title: Int, tag: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val scroll = rememberScrollState()
+    Column(Modifier.fillMaxWidth().testTag(tag)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.settings_back)) }
+            Text(stringResource(title), style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+        }
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).summaryScrollbar(scroll, colors.onSurfaceVariant)
+            .verticalScroll(scroll).padding(start = 14.dp, end = 14.dp, bottom = 12.dp), content = content)
+    }
+}
+
+@Composable
+internal fun ContextUsageDetails(usage: ContextUsage, onBack: () -> Unit, onTimeline: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val locale = LocalConfiguration.current.locales[0]
     val numbers = remember(locale) { ContextNumbers(locale) }
-    val scroll = rememberScrollState()
     val estimate = usage.estimate
     val reported = usage.reported
-    Column(Modifier.fillMaxWidth().testTag("context-usage-details")) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.settings_back)) }
-            Text(stringResource(R.string.context_usage_details), style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+    ContextDetailPage(R.string.context_usage_details, "context-usage-details", onBack) {
+        usage.modelName?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = colors.onSurface) }
+        Text(usage.requestNumber?.let { stringResource(R.string.context_usage_request_number, it) }
+            ?: stringResource(R.string.context_usage_request_scope),
+            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        UsageSection(R.string.context_local_estimate)
+        ContextInfoRow(R.string.context_input_tokens, estimate?.let { "≈" + numbers.exact(it.total) }
+            ?: stringResource(R.string.context_no_estimate), "usage-estimate")
+        if (estimate != null) {
+            ContextInfoRow(R.string.context_messages, "≈" + numbers.exact(estimate.messages), "usage-estimate-messages")
+            ContextInfoRow(R.string.context_system, "≈" + numbers.exact(estimate.system), "usage-estimate-system")
+            ContextInfoRow(R.string.context_tools, "≈" + numbers.exact(estimate.tools), "usage-estimate-tools")
+        } else {
+            Text(stringResource(R.string.context_estimate_scope), style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant)
         }
-        Column(Modifier.fillMaxWidth().weight(1f, fill = false).summaryScrollbar(scroll, colors.onSurfaceVariant)
-            .verticalScroll(scroll).padding(start = 14.dp, end = 14.dp, bottom = 12.dp)) {
-            usage.modelName?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = colors.onSurface) }
-            Text(usage.requestNumber?.let { stringResource(R.string.context_usage_request_number, it) }
-                ?: stringResource(R.string.context_usage_request_scope),
-                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-            UsageSection(R.string.context_local_estimate)
-            ContextInfoRow(R.string.context_input_tokens, estimate?.let { "≈" + numbers.exact(it.total) }
-                ?: stringResource(R.string.context_no_estimate), "usage-estimate")
-            if (estimate != null) {
-                ContextInfoRow(R.string.context_messages, "≈" + numbers.exact(estimate.messages), "usage-estimate-messages")
-                ContextInfoRow(R.string.context_system, "≈" + numbers.exact(estimate.system), "usage-estimate-system")
-                ContextInfoRow(R.string.context_tools, "≈" + numbers.exact(estimate.tools), "usage-estimate-tools")
-            } else {
-                Text(stringResource(R.string.context_estimate_scope), style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant)
-            }
-            UsageSection(R.string.context_provider_usage)
-            ContextInfoRow(R.string.context_input_tokens, usage.reportedInput?.let(numbers::exact)
-                ?: stringResource(R.string.context_usage_not_reported), "usage-reported-input")
-            ReportedCount(R.string.context_cached_input, reported?.cachedInputTokens, numbers, "usage-reported-cache")
-            ReportedCount(R.string.context_output_tokens, reported?.outputTokens, numbers, "usage-reported-output")
-            ReportedCount(R.string.context_reasoning_tokens, reported?.reasoningTokens, numbers, "usage-reported-reasoning")
-            ReportedCount(R.string.context_total_tokens, reported?.totalTokens, numbers, "usage-reported-total")
-            if (estimate != null && usage.reportedInput != null) {
-                val difference = usage.reportedInput - estimate.total
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                ContextInfoRow(R.string.context_input_difference, (if (difference > 0) "+" else "") + numbers.exact(difference),
-                    "usage-input-difference")
-            }
+        UsageSection(R.string.context_provider_usage)
+        ContextInfoRow(R.string.context_input_tokens, usage.reportedInput?.let(numbers::exact)
+            ?: stringResource(R.string.context_usage_not_reported), "usage-reported-input")
+        ReportedCount(R.string.context_cached_input, reported?.cachedInputTokens, numbers, "usage-reported-cache")
+        ReportedCount(R.string.context_output_tokens, reported?.outputTokens, numbers, "usage-reported-output")
+        ReportedCount(R.string.context_reasoning_tokens, reported?.reasoningTokens, numbers, "usage-reported-reasoning")
+        ReportedCount(R.string.context_total_tokens, reported?.totalTokens, numbers, "usage-reported-total")
+        if (estimate != null && usage.reportedInput != null) {
+            val difference = usage.reportedInput - estimate.total
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            ContextInfoRow(R.string.context_input_difference, (if (difference > 0) "+" else "") + numbers.exact(difference),
+                "usage-input-difference")
         }
+        ContextPanelLink(R.string.context_request_timeline, Icons.Outlined.Timeline, onTimeline)
     }
 }
 
@@ -288,10 +296,15 @@ private fun Modifier.summaryScrollbar(scroll: ScrollState, ink: Color) = drawWit
 
 @Composable
 private fun ContextInfoRow(label: Int, value: String, tag: String, detail: String? = null) {
+    ContextInfoRow(stringResource(label), value, tag, detail)
+}
+
+@Composable
+internal fun ContextInfoRow(label: String, value: String, tag: String, detail: String? = null) {
     Row(Modifier.fillMaxWidth().heightIn(min = 24.dp).testTag(tag).semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(stringResource(label), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+            Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
             if (detail != null) Text(detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Text(value, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

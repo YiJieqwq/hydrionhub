@@ -631,6 +631,17 @@ class HostToolPanelTest {
             if (rounds.size > 1) assertNotEquals(expected, estimateRequestInput(rounds.first().body, body.has("messages"))!!.total)
             val totalRow = screen.onNodeWithTag("usage-reported-total")
             if (total == null) totalRow.assertDoesNotExist() else totalRow.assertTextContains(total.toString())
+            screen.onNodeWithText(label(R.string.context_request_timeline)).performScrollTo().performTouchInput { click() }
+            screen.onNodeWithText("Request 1").assertExists()
+            screen.onNodeWithText("Tool call 1").performScrollTo().assertIsDisplayed()
+            screen.onNodeWithTag("timeline-1-${R.string.timeline_body}-0").assertDoesNotExist()
+            if (rounds.size == 2) {
+                screen.onNodeWithText("Request 2").performScrollTo().assertIsDisplayed()
+                screen.onNodeWithTag("timeline-2-${R.string.timeline_body}-0").performScrollTo().assertIsDisplayed()
+                screen.onNodeWithTag("timeline-2-${R.string.timeline_tool}-1").assertDoesNotExist()
+            } else screen.onNodeWithText("Request 2").assertDoesNotExist()
+            screen.onNodeWithContentDescription("Back").performClick()
+            screen.onNodeWithTag("context-usage-details").assertExists()
             screen.onNodeWithTag("conversation-chip").performTouchInput { click() }
         }
         fun checkExchange(prompt: String, host: String, choice: String, completions: Boolean) {

@@ -1,5 +1,14 @@
 <resources>
     <string name="context_usage_details">用量明细</string>
+    <string name="context_request_timeline">请求时间轴</string>
+    <string name="timeline_empty">这条回复没有已记录的请求时间点。</string>
+    <string name="timeline_scope">时间从本机发起每次请求时算起。工具调用标在首次观察到它的时刻。请求结束也包括失败和取消。</string>
+    <string name="timeline_request">第 %1$d 次请求</string>
+    <string name="timeline_start">发起请求</string>
+    <string name="timeline_body">回复首字（可见正文）</string>
+    <string name="timeline_tool">工具调用 %1$d</string>
+    <string name="timeline_end">请求结束</string>
+    <string name="timeline_offset">+%1$d ms</string>
     <string name="context_usage_request_number">本回复的第 %1$d 次请求。以下词元数仅属于这次请求。</string>
     <string name="context_usage_request_scope">显示本回复最近一次请求可取得的词元数。</string>
     <string name="context_local_estimate">本地估算</string>

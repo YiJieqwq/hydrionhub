@@ -50,16 +50,18 @@ class ContextWindowFixture : Application() {
             saveDefaults(provider, "", mapOf(Mode.Chat to known.id))
             setPerChatModel(true)
         }
-        fun chat(id: String, model: String, usage: TokenUsage?): Conversation {
+        fun chat(id: String, model: String, usage: TokenUsage?, times: List<RequestTimeline> = emptyList()): Conversation {
             val route = RemoteModel(provider.id, model)
             val q = Message(id = id + "-q", role = Role.User, text = "A fixture question")
             val a = Message(id = id + "-a", role = Role.Assistant, replyTo = q.id, text = "A fixture reply", remoteModel = route,
-                parameters = mapOf("model" to provider.models.single { it.id == model }.externalModelId), usage = usage)
+                parameters = mapOf("model" to provider.models.single { it.id == model }.externalModelId), usage = usage,
+                requestTimeline = times)
             return Conversation(id = id, title = id, messages = listOf(q, a), modelRoutes = mapOf(Mode.Chat to route))
         }
         val sample = chat("Reading", known.id, TokenUsage(200, 50, 250, 90, 20))
         val over = chat("Over", known.id, TokenUsage(inputTokens = 1250, totalTokens = 1400))
-        val unknown = chat("Unknown", opaque.id, TokenUsage(inputTokens = 27))
+        val unknown = chat("Unknown", opaque.id, TokenUsage(inputTokens = 27), listOf(
+            RequestTimeline(1, 100, toolMs = listOf(210), endedMs = 250), RequestTimeline(2, 900, 1100)))
         val totalOnly = chat("Total only", known.id, TokenUsage(totalTokens = 999))
         val owner = LocalAssistant.Default.copy(chatModel = sample.modelRoutes?.get(Mode.Chat))
         HistoryFile(this).save(SavedWorkspace(history = listOf(sample, over, unknown, totalOnly),
@@ -303,6 +305,15 @@ class ContextWindowInteractionTest {
             screen.onNodeWithText("本轮请求输入 · 服务端实报").assertIsDisplayed()
             part(ContextPart.Free).assertTextContains("未统计")
             part(ContextPart.Unattributed).assertTextContains("27")
+            screen.onNodeWithText("用量明细").performScrollTo().performClick()
+            screen.onNodeWithText("请求时间轴").performScrollTo().performClick()
+            screen.onNodeWithText("第 1 次请求").assertExists()
+            screen.onNodeWithText("工具调用 1").performScrollTo().assertTextContains("+110 ms")
+            screen.onNodeWithText("第 2 次请求").assertExists()
+            screen.onNodeWithText("回复首字（可见正文）").performScrollTo().assertTextContains("+200 ms")
+            screen.onAllNodesWithText("请求结束").assertCountEquals(1)
+            back()
+            back()
             back()
             tag("context-window").assertDoesNotExist()
             openFixture("Total only")
@@ -318,6 +329,11 @@ class ContextWindowInteractionTest {
             screen.onNodeWithTag("usage-reported-input").assertTextContains("未回传")
             screen.onNodeWithTag("usage-reported-total").assertTextContains("999")
             screen.onNodeWithTag("usage-input-difference").assertDoesNotExist()
+            screen.onNodeWithText("请求时间轴").performScrollTo().performTouchInput { click() }
+            screen.onNodeWithText("这条回复没有已记录的请求时间点。").assertIsDisplayed()
+            screen.onNodeWithText("发起请求").assertDoesNotExist()
+            back()
+            screen.onNodeWithTag("context-usage-details").assertExists()
             back()
             screen.onNodeWithText("— / 1,000").assertIsDisplayed()
         } finally {

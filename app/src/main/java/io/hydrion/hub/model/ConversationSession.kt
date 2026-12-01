@@ -468,7 +468,7 @@ internal class ConversationSession(
             else chat.messages.take(chat.messages.indexOfFirst { it.id == response.replyTo } + 1)
         val history = prefix.withinChatContext(chat.contextStart, profile?.contextLimit)
         val meter = if (mode == Mode.Chat && response.remoteModel != null && response.imageInvocation == null)
-            RequestInputMeter(response) else null
+            RequestInputMeter(response, monotonicMs) else null
         if (meter != null) inputMeters[id] = meter else inputMeters.remove(id)
         val job = scope.launch(meter ?: EmptyCoroutineContext, start = CoroutineStart.LAZY) {
             val generation = coroutineContext[Job]
@@ -502,7 +502,10 @@ internal class ConversationSession(
         val item = conversation(conversationId) ?: return
         val index = item.messages.indexOfFirst { it.id == messageId && it.status.isActive }
         if (index < 0) return
-        val reply = observations[conversationId]?.record(snapshot, fromStream) ?: snapshot
+        val observed = observations[conversationId]?.record(snapshot, fromStream) ?: snapshot
+        val meter = inputMeters[conversationId]
+        val timeline = if (observed.status.isActive) meter?.reading?.value?.timeline else meter?.finishTimeline()
+        val reply = if (timeline.isNullOrEmpty()) observed else observed.copy(requestTimeline = timeline)
         if (!reply.status.isActive) observations.remove(conversationId)
         val updated = item.copy(messages = item.messages.toMutableList().apply { set(index, reply) })
         if (reply.status.isActive) {
@@ -594,7 +597,8 @@ internal class ConversationSession(
 
     private fun Conversation.appendEdit(source: Message, text: String): Conversation {
         val edited = if (source.role == Role.User) source.copy(text = text) else source.copy(text = text,
-            thought = "", tool = null, totalTokens = null, usage = null, timing = null, toolCalls = emptyList(), replySteps = emptyList(),
+            thought = "", tool = null, totalTokens = null, usage = null, timing = null, requestTimeline = emptyList(),
+            toolCalls = emptyList(), replySteps = emptyList(),
             translation = null, status = Generation.Completed, error = null)
         return appendVersion(source, edited)
     }

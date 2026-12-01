@@ -12,6 +12,7 @@ import io.hydrion.hub.ui.sendDraft
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
@@ -65,8 +66,11 @@ class StreamRegenerationTest {
             }
             val wire = deltas + chunk("{}", "\"stop\"") + "data: [DONE]\n\n"
             flow {
+                val timing = requireNotNull(currentCoroutineContext()[RequestInputMeter]?.wire)
+                timing.start()
                 wire.reader().buffered().use { reader ->
                     readChatCompletionsEvents(reader, reply) { update ->
+                        timing.observe(update)
                         emit(update)
                         if (attempt == 2 && update.text == "Partial answer") {
                             try {
@@ -107,12 +111,14 @@ class StreamRegenerationTest {
         chat.stop()
         withTimeout(5_000) { cancelled.await() }
         assertEquals(ReplyTiming(0L, 0L, null), partial.timing)
-        val stopped = partial.copy(status = Generation.Stopped, timing = ReplyTiming(0L, 0L, 125L))
+        val stopped = partial.copy(status = Generation.Stopped, timing = ReplyTiming(0L, 0L, 125L),
+            requestTimeline = listOf(RequestTimeline(1, 0, 0, endedMs = 125)))
         assertEquals(stopped, chat.state.value.current.messages.last())
         assertEquals(stopped, persisted().messages.last())
 
         chat.regenerate(stopped.id)
         val regenerated = latest(chat) { it.status == Generation.Completed }
+        assertEquals(listOf(RequestTimeline(1, 125, 125, endedMs = 125)), regenerated.requestTimeline)
         assertEquals("Replacement", regenerated.text)
         assertEquals("New thought", regenerated.thought)
         assertEquals(stopped.id, regenerated.id)
@@ -131,6 +137,7 @@ class StreamRegenerationTest {
         assertEquals(regenerated, fresh.state.value.current.messages.last())
         fresh.chooseMessageVersion(stopped.id, 0)
         assertEquals(stopped, fresh.state.value.current.messages.last())
+        assertNull(fresh.inputReading(saved.id, stopped))
         assertEquals(stopped, persisted().messages.last())
         val reopened = session()
         reopened.restore(decodeWorkspace(JSONObject(historyFile.readText())))
@@ -144,5 +151,9 @@ class StreamRegenerationTest {
         latest(reopened) { it.status == Generation.Completed }
         assertEquals(4, requests.size)
         assertEquals(originalHistory + listOf("assistant" to "Replacement", "user" to "Follow-up"), transcript(requests.last()))
+        assertTrue(reopened.forkMessage(regenerated.id))
+        assertTrue(reopened.state.value.current.messages.all { it.requestTimeline.isEmpty() })
+        reopened.openConversation(saved.id)
+        assertEquals(regenerated.requestTimeline, reopened.state.value.current.messages.single { it.id == regenerated.id }.requestTimeline)
     }
 }

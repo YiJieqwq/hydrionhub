@@ -8,6 +8,7 @@ import io.hydrion.hub.model.Mode
 import io.hydrion.hub.model.RemoteModel
 import io.hydrion.hub.model.RequestInput
 import io.hydrion.hub.model.RequestInputEstimate
+import io.hydrion.hub.model.RequestTimeline
 import io.hydrion.hub.model.Role
 import io.hydrion.hub.model.TokenUsage
 import io.hydrion.hub.model.isActive
@@ -25,7 +26,7 @@ import java.util.Locale
 internal enum class ContextPart { Messages, Tools, Skills, System, Memory, Workspace, Search, Unattributed, Free }
 
 internal data class ContextUsage(val reported: TokenUsage?, val window: Int?, val estimate: RequestInputEstimate? = null,
-    val modelName: String? = null, val requestNumber: Int? = null) {
+    val modelName: String? = null, val requestNumber: Int? = null, val timeline: List<RequestTimeline> = emptyList()) {
     init { require(window == null || window > 0) }
 
     val reportedInput = reported?.inputTokens?.takeIf { it >= 0 }
@@ -83,6 +84,11 @@ internal fun contextUsage(
     val ambiguous = (turn.status == Generation.Error || turn.status == Generation.Stopped) && turn.toolCalls.any { it.name == ASK_USER }
     // A live meter owns the entire pair, even while waiting for this request's receipt.
     // Stored replies can supply a receipt alone; the original estimate cannot be reconstructed.
-    if (input != null) return base.copy(reported = input.reported, estimate = input.estimate, requestNumber = input.number)
-    return base.copy(reported = turn.usage?.takeUnless { ambiguous })
+    if (input != null) return base.copy(reported = input.reported, estimate = input.estimate,
+        requestNumber = input.number, timeline = input.timeline)
+    val reported = turn.usage?.takeUnless { ambiguous }
+    val recordedNumber = turn.requestTimeline.lastOrNull()?.takeIf {
+        turn.status == Generation.Completed && reported != null && it.endedMs != null
+    }?.number
+    return base.copy(reported = reported, requestNumber = recordedNumber, timeline = turn.requestTimeline)
 }

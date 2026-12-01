@@ -54,7 +54,7 @@ internal fun Conversation.canContinueAfter(message: Message): Boolean {
 internal fun Conversation.copyThrough(end: Int, name: String, time: Long, keepVersions: Boolean): Conversation {
     val prefix = messages.take(end + 1)
     val ids = prefix.associate { it.id to newId() }
-    fun independent(m: Message) = m.copy(id = ids.getValue(m.id), replyTo = ids[m.replyTo])
+    fun independent(m: Message) = m.copy(id = ids.getValue(m.id), replyTo = ids[m.replyTo], requestTimeline = emptyList())
     val copied = if (!keepVersions) emptyMap() else versions.filterKeys { it in ids }.map { (id, group) ->
         ids.getValue(id) to group.copy(others = group.others.map(::independent))
     }.toMap()

@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicLong
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
@@ -161,21 +162,27 @@ class ResponsesWebSocketTransportTest {
     @Test fun cancellingBeforeOrAfterOpenAbortsSocketWithoutReplay() = runBlocking {
         withTimeout(5_000) {
             for (upgraded in listOf(false, true)) {
+                val clock = AtomicLong(30)
+                val meter = RequestInputMeter(reply, clock::get)
+                meter.begin("fixture-model")
                 val ready = CompletableDeferred<Socket>()
                 val sent = CompletableDeferred<Unit>()
                 val transport = ResponsesWebSocketTransport(open = { req, listener ->
                     Socket(req, listener) { sent.complete(Unit) }.also {
                         ready.complete(it)
-                        if (upgraded) it.open()
+                        if (upgraded) { clock.set(100); it.open() }
                     }
                 })
-                val job = launch { transport.stream(prepared(), reply).collect() }
+                val job = launch(meter) { transport.stream(prepared(), reply).collect() }
                 val socket = ready.await()
                 if (upgraded) sent.await()
+                clock.set(200)
                 job.cancelAndJoin()
                 if (!upgraded) socket.open()
                 assertTrue(socket.cancelled)
                 assertEquals(if (upgraded) 1 else 0, socket.sent.size)
+                assertEquals(if (upgraded) listOf(RequestTimeline(1, 100, endedMs = 200)) else emptyList<RequestTimeline>(),
+                    meter.reading.value!!.timeline)
             }
         }
     }

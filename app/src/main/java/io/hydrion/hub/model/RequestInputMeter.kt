@@ -13,11 +13,15 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
 internal data class RequestInput(val model: String, val estimate: RequestInputEstimate? = null,
-    val reported: TokenUsage? = null, val number: Int = 1)
+    val reported: TokenUsage? = null, val number: Int = 1, val timeline: List<RequestTimeline> = emptyList())
 
-/** One generation owns this observer. A tool continuation replaces the last wire reading.
- * Only counts survive transport, and only while this revision is still available in memory. */
-internal class RequestInputMeter(reply: Message) : AbstractCoroutineContextElement(Key) {
+/** Local monotonic instants for one dispatched request in this reply revision. */
+data class RequestTimeline(val number: Int, val startedMs: Long, val firstBodyMs: Long? = null,
+    val toolMs: List<Long> = emptyList(), val endedMs: Long? = null)
+
+/** Counts belong to the latest wire request. Only its ordinal and observed event times go into local history. */
+internal class RequestInputMeter(reply: Message, private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }) :
+    AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<RequestInputMeter>
 
     private val replyId = reply.id
@@ -36,12 +40,70 @@ internal class RequestInputMeter(reply: Message) : AbstractCoroutineContextEleme
 
     private val mutable = MutableStateFlow<RequestInput?>(null)
     val reading = mutable.asStateFlow()
+    @Volatile var wire: Wire? = null
+        private set
+    private var sealed = false
 
-    @Synchronized fun begin(model: String): RequestInput =
-        RequestInput(model, number = (mutable.value?.number ?: 0) + 1).also { mutable.value = it }
+    @Synchronized fun begin(model: String): RequestInput {
+        val previous = mutable.value
+        val input = RequestInput(model, number = (previous?.number ?: 0) + 1, timeline = previous?.timeline.orEmpty())
+        if (!sealed) {
+            wire = Wire(input.number)
+            mutable.value = input
+        }
+        return input
+    }
 
     @Synchronized fun record(input: RequestInput) {
-        if (mutable.value?.number == input.number) mutable.value = input
+        val current = mutable.value ?: return
+        if (!sealed && current.number == input.number) mutable.value = input.copy(timeline = current.timeline)
+    }
+
+    @Synchronized fun finishTimeline(): List<RequestTimeline> {
+        wire?.end()
+        sealed = true
+        return mutable.value?.timeline.orEmpty()
+    }
+
+    /** Captured once at the transport boundary. Late events cannot move into a continuation or retry. */
+    inner class Wire(private val number: Int) {
+        private val seenSlots = mutableSetOf<Int>()
+
+        fun start() = update { it ?: RequestTimeline(number, clockMs()) }
+
+        // OkHttp's send enqueues a frame synchronously. Publish acceptance before a concurrent stop snapshots the reply.
+        fun enqueue(send: () -> Boolean): Boolean = synchronized(this@RequestInputMeter) {
+            val at = clockMs()
+            send().also { accepted -> if (accepted) update { it ?: RequestTimeline(number, at) } }
+        }
+
+        fun end() = update { row -> row?.copy(endedMs = clockMs()) }
+
+        fun observe(part: Message) = update { row ->
+            if (row == null) return@update null
+            val firstBody = row.firstBodyMs == null && part.text.isNotBlank()
+            val calls = part.toolCalls.count { call -> call.slot?.let(seenSlots::add) == true }
+            val terminal = !part.status.isActive
+            if (!firstBody && calls == 0 && !terminal) return@update row
+            val at = clockMs()
+            row.copy(firstBodyMs = if (firstBody) at else row.firstBodyMs,
+                toolMs = if (calls == 0) row.toolMs else row.toolMs + List(calls) { at },
+                endedMs = at.takeIf { terminal })
+        }
+
+        private inline fun update(change: (RequestTimeline?) -> RequestTimeline?) {
+            synchronized(this@RequestInputMeter) {
+                if (sealed || wire !== this) return
+                val input = mutable.value ?: return
+                val last = input.timeline.lastOrNull()?.takeIf { it.number == number }
+                if (last?.endedMs != null) return
+                val next = change(last) ?: return
+                if (next !== last) {
+                    val earlier = if (last == null) input.timeline else input.timeline.dropLast(1)
+                    mutable.value = input.copy(timeline = earlier + next)
+                }
+            }
+        }
     }
 }
 

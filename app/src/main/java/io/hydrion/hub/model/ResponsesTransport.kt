@@ -38,6 +38,7 @@ internal class ResponsesTransport(
         } catch (failure: Exception) {
             throw IOException(redactTransportError(failure.message ?: "无法打开 $protocol 连接。", prepared.headers))
         }
+        val wire = coroutineContext[RequestInputMeter]?.wire
         val reader = launch {
             try {
                 connection.requestMethod = "POST"
@@ -51,6 +52,7 @@ internal class ResponsesTransport(
                 val bytes = prepared.body.toString().toByteArray(Charsets.UTF_8)
                 connection.setFixedLengthStreamingMode(bytes.size)
                 ensureActive()
+                wire?.start()
                 connection.outputStream.use {
                     ensureActive()
                     it.write(bytes)
@@ -62,17 +64,23 @@ internal class ResponsesTransport(
                     throw IOException("服务端未返回 $protocol 事件流（text/event-stream）。")
                 }
                 connection.inputStream.bufferedReader(Charsets.UTF_8).use { input ->
-                    parse(input, request, ToolRecordText(prepared.headers), prepared.questions) { send(it) }
+                    parse(input, request, ToolRecordText(prepared.headers), prepared.questions) {
+                        wire?.observe(it)
+                        send(it)
+                    }
                 }
                 close()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                wire?.end()
                 // A platform read can return EOF or an IOException when cancellation closes the socket.
                 ensureActive()
                 this@callbackFlow.ensureActive()
                 val detail = failure.message?.takeIf(String::isNotBlank) ?: "$protocol 连接中断。"
                 close(if (failure is AskUserFailure) failure else IOException(redactTransportError(detail, prepared.headers)))
+            } finally {
+                wire?.end()
             }
         }
         // Cancellation has to close the socket from outside the coroutine blocked on read.

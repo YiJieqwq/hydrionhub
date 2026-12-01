@@ -1,6 +1,15 @@
 <resources>
     <string name="context_window">Context window</string>
     <string name="context_usage_details">Usage details</string>
+    <string name="context_request_timeline">Request timeline</string>
+    <string name="timeline_empty">No request times were recorded for this reply.</string>
+    <string name="timeline_scope">Times are measured on this device from each send. A tool appears when its call is first observed. The end can include a failure or cancellation.</string>
+    <string name="timeline_request">Request %1$d</string>
+    <string name="timeline_start">Request started</string>
+    <string name="timeline_body">First visible reply text</string>
+    <string name="timeline_tool">Tool call %1$d</string>
+    <string name="timeline_end">Request ended</string>
+    <string name="timeline_offset">+%1$d ms</string>
     <string name="context_usage_request_number">Request %1$d of this reply. Counts apply only to this request.</string>
     <string name="context_usage_request_scope">Token counts for the latest request of this reply, when available.</string>
     <string name="context_local_estimate">Local estimate</string>

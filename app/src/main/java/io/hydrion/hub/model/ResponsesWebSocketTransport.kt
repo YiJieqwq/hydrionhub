@@ -116,12 +116,16 @@ internal class ResponsesWebSocketTransport(
         val turn = ResponsesEventAccumulator(request, ToolRecordText(prepared.headers))
         emit(turn.message)
         currentCoroutineContext().ensureActive()
+        val wire = currentCoroutineContext()[RequestInputMeter]?.wire
         val socket = open(handshake, listener)
         var completed = false
         try {
             withTimeoutOrNull(handshakeTimeoutMs) { opened.await() } ?: throw IOException("OpenAI WebSocket 握手超时。")
             currentCoroutineContext().ensureActive()
-            if (!withContext(Dispatchers.IO) { socket.send(payload) }) throw IOException("未能发送 WebSocket 对话请求。")
+            withContext(Dispatchers.IO) {
+                val accepted = wire?.enqueue { socket.send(payload) } ?: socket.send(payload)
+                if (!accepted) throw IOException("未能发送 WebSocket 对话请求。")
+            }
             while (true) {
                 val frame = withTimeoutOrNull(idleTimeoutMs) { incoming.receive() }
                     ?: throw IOException("等待 OpenAI WebSocket 事件超时。")
@@ -130,12 +134,16 @@ internal class ResponsesWebSocketTransport(
                 val safe = if (failure == null) update else update.copy(
                     failure = IOException(redactTransportError(failure.message.orEmpty(), prepared.headers))
                 )
-                if (safe.deliver { emit(it) }) {
+                if (safe.deliver {
+                    wire?.observe(it)
+                    emit(it)
+                }) {
                     completed = true
                     break
                 }
             }
         } finally {
+            wire?.end()
             incoming.cancel()
             opened.cancel()
             if (!completed || !socket.close(1000, null)) socket.cancel()
