@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
@@ -52,27 +53,9 @@ import io.hydrion.hub.ui.theme.HubStyle
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-internal enum class ContextWindowPage(val title: Int) {
-    Summary(R.string.context_window), Usage(R.string.context_usage_details), Timeline(R.string.context_request_timeline),
-    Preview(R.string.context_preview)
-}
-
 internal class ContextWindowState {
-    private var showing by mutableStateOf(false)
-    var open: Boolean
-        get() = showing
-        set(value) {
-            if (value && !showing) page = ContextWindowPage.Summary
-            showing = value
-        }
-    var page by mutableStateOf(ContextWindowPage.Summary)
-    fun back() {
-        when (page) {
-            ContextWindowPage.Timeline -> page = ContextWindowPage.Usage
-            ContextWindowPage.Usage, ContextWindowPage.Preview -> page = ContextWindowPage.Summary
-            ContextWindowPage.Summary -> open = false
-        }
-    }
+    var open by mutableStateOf(false)
+    fun back() { open = false }
     var anchor by mutableStateOf(Rect.Zero)
     var panel = Rect.Zero
     var hostOrigin = Offset.Zero
@@ -106,8 +89,8 @@ private class ContextShell(private val source: Rect, private val progress: Float
 }
 
 @Composable
-internal fun ContextWindowOverlay(state: ContextWindowState, usage: ContextUsage, onManage: (() -> Unit)?, modifier: Modifier = Modifier,
-    previewContent: @Composable () -> Unit, historyEstimate: @Composable () -> Long?) {
+internal fun ContextWindowOverlay(state: ContextWindowState, modifier: Modifier = Modifier,
+    content: @Composable (ScrollState) -> Unit) {
     val reveal = remember(state) { Animatable(0f) }
     val systemScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
     val animate = (systemScale?.scaleFactor ?: 1f) > 0f && ValueAnimator.areAnimatorsEnabled()
@@ -130,29 +113,27 @@ internal fun ContextWindowOverlay(state: ContextWindowState, usage: ContextUsage
         val ltr = LocalLayoutDirection.current == LayoutDirection.Ltr
         val roomFromPill = with(density) { (if (ltr) maxWidth - anchor.left.toDp() else anchor.right.toDp()) - gutter }
         // The title-anchored footprint still determines the panel's right edge.
-        val preview = state.page == ContextWindowPage.Preview
-        val preferredWidth = if (preview) 396.dp else roomFromPill.coerceIn(240.dp, 288.dp)
+        val preferredWidth = roomFromPill.coerceIn(240.dp, 288.dp)
         val anchoredWidth = minOf(preferredWidth, maxWidth - gutter * 2)
         val top = with(density) { anchor.bottom.toDp() } + 4.dp
-        val height = maxHeight - top - (if (preview) 4.dp else 12.dp)
+        val height = maxHeight - top - 12.dp
         if (anchoredWidth <= 0.dp || height <= 0.dp) return@BoxWithConstraints
         val anchoredLeft = with(density) {
             val preferred = when {
-                preview -> anchor.center.x - anchoredWidth.toPx() / 2
                 ltr -> anchor.left
                 else -> anchor.right - anchoredWidth.toPx()
             }
             preferred.coerceIn(gutter.toPx(), (maxWidth - gutter - anchoredWidth).toPx().coerceAtLeast(gutter.toPx()))
         }
-        val left = if (preview) anchoredLeft else with(density) { HubStyle.ExpandedChatComposerInset.roundToPx().toFloat() }
-        val width = if (preview) anchoredWidth else with(density) {
+        val left = with(density) { HubStyle.ExpandedChatComposerInset.roundToPx().toFloat() }
+        val width = with(density) {
             // Layout rounds the offset and width separately, including at fractional densities.
             val right = anchoredLeft.roundToInt() + anchoredWidth.roundToPx()
             (right - left.roundToInt()).toDp()
         }
         DisposableEffect(state) { onDispose { state.panel = Rect.Zero } }
         val source = anchor.translate(-left, 0f)
-        val title = stringResource(state.page.title)
+        val title = stringResource(R.string.thread_overview)
         val colors = timelineScheme(LocalMessageStyle.current.tone)
         val surface = if (colors.surface.luminance() < colors.onSurface.luminance()) Color(0xFF1E1E1E) else colors.surfaceContainerHigh
         // On return the live title pill stays in front of the moving shell. Clip in viewport
@@ -184,15 +165,7 @@ internal fun ContextWindowOverlay(state: ContextWindowState, usage: ContextUsage
                     alpha = ((reveal.value - 0.15f) / 0.85f).coerceIn(0f, 1f)
                     translationY = -8.dp.toPx() * (1f - reveal.value)
                 }) {
-                    when (state.page) {
-                        ContextWindowPage.Summary -> ContextWindowPanel(usage, historyEstimate(), onManage,
-                            onPreview = { state.page = ContextWindowPage.Preview },
-                            onUsage = { state.page = ContextWindowPage.Usage }, scroll = summaryScroll)
-                        ContextWindowPage.Usage -> ContextUsageDetails(usage, onBack = state::back,
-                            onTimeline = { state.page = ContextWindowPage.Timeline })
-                        ContextWindowPage.Timeline -> ContextRequestTimeline(usage.timeline, state::back)
-                        ContextWindowPage.Preview -> previewContent()
-                    }
+                    content(summaryScroll)
                 }
             }
         }

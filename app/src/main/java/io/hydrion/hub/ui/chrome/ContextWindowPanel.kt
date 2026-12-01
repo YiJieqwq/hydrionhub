@@ -77,7 +77,7 @@ private fun ContextPart.color(dark: Boolean): Color = when (this) {
     ContextPart.Free -> if (dark) Color(0xFF383838) else Color(0xFFCED3DC)
 }
 
-private class ContextNumbers(locale: Locale) {
+internal class ContextNumbers(locale: Locale) {
     private val counts = NumberFormat.getIntegerInstance(locale)
     private val compact = NumberFormat.getNumberInstance(locale).apply { maximumFractionDigits = 1 }
     private val percent = NumberFormat.getPercentInstance(locale).apply { maximumFractionDigits = 1 }
@@ -125,7 +125,7 @@ internal fun visibleHistoryEstimate(history: List<Message>, active: Message?): L
 
 @Composable
 internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onManage: (() -> Unit)?, onPreview: () -> Unit,
-    onUsage: () -> Unit, scroll: ScrollState) {
+    onUsage: () -> Unit, scroll: ScrollState, footer: @Composable () -> Unit = {}) {
     val locale = LocalConfiguration.current.locales[0]
     val numbers = remember(locale) { ContextNumbers(locale) }
     val colors = MaterialTheme.colorScheme
@@ -197,6 +197,7 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
                 Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(19.dp), tint = colors.onSurfaceVariant)
             }
         }
+        footer()
     }
 }
 
@@ -278,7 +279,7 @@ private fun ReportedCount(label: Int, count: Long?, numbers: ContextNumbers, tag
 }
 
 /** Draw on the viewport. Its native scroll state already owns touch and accessibility. */
-private fun Modifier.summaryScrollbar(scroll: ScrollState, ink: Color) = drawWithContent {
+internal fun Modifier.summaryScrollbar(scroll: ScrollState, ink: Color) = drawWithContent {
     drawContent()
     val overflow = scroll.maxValue
     if (overflow <= 0 || overflow == Int.MAX_VALUE || size.height <= 0f) return@drawWithContent

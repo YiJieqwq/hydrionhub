@@ -23,8 +23,8 @@
     <string name="context_reasoning_tokens">Reasoning tokens</string>
     <string name="context_total_tokens">Total tokens</string>
     <string name="context_input_difference">Input difference (reported − estimated)</string>
-    <string name="context_open">Show context window</string>
-    <string name="context_close">Close context window</string>
+    <string name="context_open">Show thread overview</string>
+    <string name="context_close">Close thread overview</string>
     <string name="context_estimated">This request’s input · Local estimate</string>
     <string name="context_reported">This request’s input · Server reported</string>
     <string name="context_unreported">This request’s input · Not measured</string>
@@ -69,4 +69,18 @@
     <string name="context_preview_locate">Find original message</string>
     <string name="context_preview_message">%1$d · %2$s</string>
     <string name="context_preview_version">%1$s · Version %2$d/%3$d</string>
+    <string name="thread_overview">Thread overview</string>
+    <string name="thread_information">Conversation info</string>
+    <string name="conversation_timeline">Timeline</string>
+    <string name="thread_context">Context</string>
+    <string name="thread_not_recorded">Not recorded</string>
+    <string name="thread_created">Created at</string>
+    <string name="thread_active">Last active</string>
+    <string name="thread_id">Thread ID</string>
+    <string name="thread_copy_id">Copy thread ID</string>
+    <string name="timeline_turn">Turn %1$d</string>
+    <string name="timeline_reply">Reply</string>
+    <string name="timeline_unordered">Event order not recorded</string>
+    <string name="timeline_no_events">No events recorded</string>
+    <string name="thread_timeline_empty">No replies yet</string>
 </resources>

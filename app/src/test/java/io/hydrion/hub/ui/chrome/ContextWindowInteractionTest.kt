@@ -18,6 +18,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.drawToBitmap
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import io.hydrion.hub.ui.openConversationInfo
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.model.*
 import io.hydrion.hub.provider.ProviderStore
@@ -63,8 +67,21 @@ class ContextWindowFixture : Application() {
         val unknown = chat("Unknown", opaque.id, TokenUsage(inputTokens = 27), listOf(
             RequestTimeline(1, 100, toolMs = listOf(210), endedMs = 250), RequestTimeline(2, 900, 1100)))
         val totalOnly = chat("Total only", known.id, TokenUsage(totalTokens = 999))
+        val code = "word ".repeat(72)
+        val rich = sample.messages.last().copy(id = "axis-a1", thought = "Reflect", text = "A reply",
+            toolCalls = listOf(ReplyToolCall("read_file", ToolCallState.Completed, 0, slot = 4),
+                ReplyToolCall("shell", ToolCallState.Completed, 0, slot = 6)),
+            replySteps = listOf(ReplyStep.Thought(0, 0, 0, 7, 900), ReplyStep.Tool(4, 5), ReplyStep.Tool(6, 3)),
+            requestTimeline = listOf(RequestTimeline(1, 100, toolMs = listOf(260), endedMs = 330), RequestTimeline(2, 900, 1100)))
+        val q2 = Message(id = "axis-q2", role = Role.User, text = "Second sample")
+        val legacy = Message(id = "axis-a2", role = Role.Assistant, text = "~~~text\n$code\n~~~", thought = "Legacy",
+            replyTo = q2.id, toolCalls = listOf(ReplyToolCall("old", ToolCallState.Completed)))
+        val axis = sample.copy(id = "axis-thread-long-0123456789-1234567890", title = "Axis fixture",
+            updatedAt = 1_700_000_000_000L, messages = listOf(sample.messages.first(), rich, q2, legacy))
+        val longThread = sample.copy(id = "long-thread", title = "Long fixture")
+        val lost = sample.copy(id = "missing-binding", title = "Missing binding", environmentId = "00000000-0000-4000-8000-000000000001")
         val owner = LocalAssistant.Default.copy(chatModel = sample.modelRoutes?.get(Mode.Chat))
-        HistoryFile(this).save(SavedWorkspace(history = listOf(sample, over, unknown, totalOnly),
+        HistoryFile(this).save(SavedWorkspace(history = listOf(sample, over, unknown, totalOnly, axis, lost, longThread),
             drafts = mapOf(sample.id to Draft(text = "Existing draft")), assistants = listOf(owner), lastThreads = mapOf(owner.id to sample.id)))
     }
 }
@@ -124,6 +141,16 @@ class ContextWindowInteractionTest {
             throw AssertionError("Missing '$text', current=" + state.current.title + ", saved=" + state.history.map { it.title }, timeout)
         }
     }
+    // Drive the Activity's real inset consumer. Robolectric supplies no physical keyboard.
+    private fun keyboard(dp: Int) = screen.runOnUiThread {
+        val density = screen.density.density
+        val content = screen.activity.findViewById<View>(android.R.id.content)
+        val frame = WindowInsetsCompat.Builder(ViewCompat.getRootWindowInsets(content) ?: WindowInsetsCompat.CONSUMED)
+            .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, (dp * density).roundToInt()))
+            .setVisible(WindowInsetsCompat.Type.ime(), dp > 0).build()
+        ViewCompat.dispatchApplyWindowInsets(content, frame)
+    }
+
     private fun tapChip() = chip().performTouchInput { click() }
     private fun back() = screen.runOnIdle { screen.activity.onBackPressedDispatcher.onBackPressed() }
     private fun model() = ViewModelProvider(screen.activity)[HubViewModel::class.java]
@@ -136,7 +163,12 @@ class ContextWindowInteractionTest {
             vm.workspaceLoad.value == WorkspaceLoad.Ready
         }
         screen.runOnIdle { vm.openConversation(id) }
-        awaitText(id)
+        val title = vm.state.value.current.title
+        screen.waitUntil(10000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            screen.onAllNodes(hasText(title) and hasAnyAncestor(hasTestTag("conversation-chip")), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
     }
 
     @Test fun opensFromTheChipAboveAFocusedDraftAndNavigatesToTheRealAssistantLimit() {
@@ -145,37 +177,36 @@ class ContextWindowInteractionTest {
         field.performClick().assertIsFocused().assertTextContains("Existing draft")
         val anchor = chip().fetchSemanticsNode().boundsInRoot
         tapChip()
-        screen.onNodeWithText("200 / 1,000 (20%)").assertIsDisplayed()
-        part(ContextPart.Unattributed).assertTextContains("200").assertTextContains("20%")
-        part(ContextPart.Messages).assertTextContains("Not measured")
-        part(ContextPart.Free).assertTextContains("800").assertTextContains("80%")
-        screen.onNodeWithTag("context-model-limit").assertTextContains("1,000")
-        awaitText("≈10")
-        screen.onNodeWithTag("context-visible-history").assertTextContains("≈10")
+        screen.onNodeWithText("200 / 1,000 · 20%").assertIsDisplayed()
+        screen.onNodeWithTag("thread-created").assertTextContains("Not recorded")
+        screen.onNodeWithTag("thread-active").assertTextContains("Last active")
+        tag("thread-copy").assertHasClickAction()
+        part(ContextPart.Unattributed).assertDoesNotExist()
         tag("context-usage-ring").assert(hasStateDescription("This request’s input · Server reported · 200 / 1000"))
         val panel = tag("context-window").fetchSemanticsNode().boundsInRoot
         assertTrue("anchor=$anchor panel=$panel", panel.top >= anchor.bottom && panel.left <= anchor.center.x && panel.right >= anchor.center.x)
         val density = screen.density.density
         assertEquals(12f * density, panel.left, 1f)
         assertEquals("v45 right edge on a 407 dp window", anchor.left + 288f * density, panel.right, 1f)
-        assertTrue("Enough room to show more than the previous cap", panel.height > 384f * density)
+        tag("thread-copy").assertIsDisplayed()
         assertEquals(0f, summaryScroll().fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].maxValue(), 0f)
-        screen.onNodeWithText("Context Management").assertIsDisplayed()
+        tag("thread-copy").assertIsDisplayed()
         assertNull("Fully visible summary must have no painted scrollbar", scrollbarInk())
         println("Full summary: x=" + panel.left / density + ".." + panel.right / density + " dp, height=" + panel.height / density + " dp")
         assertEquals(anchor, chip().fetchSemanticsNode().boundsInRoot)
-        val bar = tag("context-segments").fetchSemanticsNode().boundsInRoot
+        val bar = tag("thread-context-bar").fetchSemanticsNode().boundsInRoot
         val bitmap = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
         fun ink(x: Float) = bitmap.getPixel((bar.left + bar.width * x).roundToInt(), bar.center.y.roundToInt())
-        assertEquals(0xFFA79AD1.toInt(), ink(.15f))
-        assertEquals(0xFF383838.toInt(), ink(.30f))
+        assertNotEquals(ink(.15f), ink(.30f))
+        assertEquals(ink(.30f), ink(.90f))
+        bitmap.recycle()
         field.assertIsFocused().performTextReplacement("Existing draft with edits")
-        screen.onNodeWithText("200 / 1,000 (20%)").assertIsDisplayed()
+        screen.onNodeWithText("200 / 1,000 · 20%").assertIsDisplayed()
         back()
         tag("context-window").assertDoesNotExist()
         field.assertIsFocused().assertTextContains("Existing draft with edits")
         tapChip()
-        screen.onNodeWithText("Context Management").performScrollTo().performTouchInput { click() }
+        tag("thread-context").performScrollTo().performTouchInput { click() }
         screen.onNodeWithContentDescription("Limit chat context").assertIsDisplayed().assertIsOff().performClick()
         screen.onNode(hasSetTextAction() and hasText("64")).performTextReplacement("3")
         screen.onNodeWithText("Save").performClick()
@@ -196,14 +227,6 @@ class ContextWindowInteractionTest {
         val field = screen.onNodeWithContentDescription("消息输入框")
         val density = screen.density.density
         fun bounds(id: String) = tag(id).fetchSemanticsNode().boundsInRoot
-        // Drive the Activity's real inset consumer. Robolectric supplies no physical keyboard.
-        fun keyboard(dp: Int) = screen.runOnUiThread {
-            val content = screen.activity.findViewById<View>(android.R.id.content)
-            val frame = WindowInsetsCompat.Builder(ViewCompat.getRootWindowInsets(content) ?: WindowInsetsCompat.CONSUMED)
-                .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, (dp * density).roundToInt()))
-                .setVisible(WindowInsetsCompat.Type.ime(), dp > 0).build()
-            ViewCompat.dispatchApplyWindowInsets(content, frame)
-        }
         fun openAndMeasure(label: String): Float {
             val editor = bounds("composer-capsule")
             val message = bounds("message-turn-Reading-a")
@@ -230,7 +253,7 @@ class ContextWindowInteractionTest {
         field.assertIsFocused().performTextReplacement("Keep editing this draft")
         val caret = TextRange(4)
         field.performTextInputSelection(caret)
-        keyboard(260)
+        keyboard(345)
         assertTrue("IME inset must actually move the editor", bounds("composer-capsule").top < closedEditorTop - 180f * density)
         val openHeight = openAndMeasure("IME shown")
         assertEquals("Both opened summaries use the actual expanded composer edge", bounds("composer-capsule").left, parkedPanelLeft, 1f)
@@ -244,7 +267,7 @@ class ContextWindowInteractionTest {
         field.performTextInput("!")
         tag("context-window").assertIsDisplayed()
         field.assertTextContains("Keep! editing this draft")
-        keyboard(284)
+        keyboard(366)
         val smaller = bounds("context-window")
         assertTrue(smaller.height < openHeight)
         assertTrue(smaller.bottom <= bounds("composer-capsule").top - 12f * density + 1f)
@@ -261,17 +284,17 @@ class ContextWindowInteractionTest {
         val bottom = requireNotNull(scrollbarInk())
         assertEquals(range.maxValue(), range.value(), 1f)
         assertEquals(bottom.track.last.toFloat(), bottom.thumb.last.toFloat(), 2f)
-        screen.onNodeWithText("Context Management").assertIsDisplayed()
+        tag("thread-copy").assertIsDisplayed()
         println("Painted scrollbar: first=" + first.thumb + ", resized=" + top.thumb +
             ", middle=" + middle.thumb + ", bottom=" + bottom.thumb + ", track=" + bottom.track)
 
-        val preview = screen.onNodeWithText("Context preview")
-        preview.performScrollTo().assertIsDisplayed().performTouchInput { click() }
-        tag("context-preview").assertIsDisplayed()
-        assertEquals("The preview keeps its previous reading width", 296f * density, bounds("context-window").width, 1f)
         back()
         field.assertIsFocused().assertTextContains("Keep! editing this draft")
-        screen.onNodeWithText("Context Management").performScrollTo().assertIsDisplayed().performTouchInput { click() }
+        screen.openConversationInfo()
+        screen.onNodeWithText("Context preview").performScrollTo().performTouchInput { click() }
+        tag("context-preview").assertIsDisplayed()
+        back()
+        screen.onNodeWithText("Context Management").performScrollTo().performTouchInput { click() }
         screen.onNodeWithContentDescription("Limit chat context").assertIsDisplayed()
         screen.runOnIdle { assertEquals("Keep! editing this draft", model().state.value.draft.text) }
     }
@@ -288,13 +311,15 @@ class ContextWindowInteractionTest {
             screen.mainClock.autoAdvance = false
             tapChip()
             screen.mainClock.advanceTimeBy(32)
-            screen.onNodeWithText("1,250 / 1,000（125%）").assertIsDisplayed()
-            part(ContextPart.Free).assertTextContains("0").assertTextContains("0%")
+            screen.onNodeWithText("1,250 / 1,000 · 125%").assertIsDisplayed()
+            part(ContextPart.Free).assertDoesNotExist()
             val anchor = chip().fetchSemanticsNode().boundsInRoot
             assertTrue(tag("context-window").fetchSemanticsNode().boundsInRoot.top >= anchor.bottom)
-            val bar = tag("context-segments").fetchSemanticsNode().boundsInRoot
-            val pixel = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap().getPixel(bar.center.x.roundToInt(), bar.center.y.roundToInt()) }
-            assertEquals(0xFF736498.toInt(), pixel)
+            val bar = tag("thread-context-bar").fetchSemanticsNode().boundsInRoot
+            val bitmap = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
+            assertEquals(bitmap.getPixel((bar.left + bar.width * .1f).roundToInt(), bar.center.y.roundToInt()),
+                bitmap.getPixel((bar.left + bar.width * .9f).roundToInt(), bar.center.y.roundToInt()))
+            bitmap.recycle()
             tapChip()
             screen.mainClock.advanceTimeBy(32)
             tag("context-window").assertDoesNotExist()
@@ -303,6 +328,8 @@ class ContextWindowInteractionTest {
             tapChip()
             screen.onNodeWithText("27 / 上限未知").assertIsDisplayed()
             screen.onNodeWithText("本轮请求输入 · 服务端实报").assertIsDisplayed()
+            back()
+            screen.openConversationInfo()
             part(ContextPart.Free).assertTextContains("未统计")
             part(ContextPart.Unattributed).assertTextContains("27")
             screen.onNodeWithText("用量明细").performScrollTo().performClick()
@@ -320,6 +347,8 @@ class ContextWindowInteractionTest {
             tapChip()
             screen.onNodeWithText("— / 1,000").assertIsDisplayed()
             screen.onNodeWithText("本轮请求输入 · 未统计").assertIsDisplayed()
+            back()
+            screen.openConversationInfo()
             awaitText("≈10")
             screen.onNodeWithTag("context-visible-history").assertTextContains("≈10")
             part(ContextPart.Free).assertTextContains("未统计")
@@ -383,7 +412,7 @@ class ContextWindowInteractionTest {
                 clock.advanceTimeByFrame()
                 screen.waitForIdle()
                 clock.advanceTimeBy(ChatPanelMotionMillis.toLong())
-                screen.onNodeWithText("200 / 1,000 (20%)").assertIsDisplayed()
+                screen.onNodeWithText("200 / 1,000 · 20%").assertIsDisplayed()
                 close()
                 // Include the frames that dispatch the close and the first settled frames.
                 val finish = clock.currentTime + (ChatPanelMotionMillis * scale).toLong() + 64
@@ -404,6 +433,126 @@ class ContextWindowInteractionTest {
         }
         assertTrue("Visible title pixels per frame (reference ${glyphs.size}): $countsByRoute",
             countsByRoute.values.all { frames -> frames.all { it >= glyphs.size * .95f } })
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w320dp-h640dp-mdpi")
+    fun longThreadAndWorkspaceNamesLeaveTheShortcutsReachableAndHandleAMissingBinding() {
+        openFixture("long-thread")
+        val vm = screen.runOnIdle { model() }
+        val title = "这是用于核对两行标题的合成会话".repeat(6)
+        val name = "长工作环境名称".repeat(7)
+        val store = vm.environments
+        val env = runBlocking {
+            store.saveContainer(null, "Synthetic", null)
+            store.createEnvironment(store.catalog().containers.single().id, name)
+            store.catalog().environments.single()
+        }
+        screen.runOnIdle {
+            vm.rename("long-thread", title)
+            vm.viewModelScope.launch { vm.bindEnvironment("long-thread", env.id) }
+        }
+        awaitText(name)
+        tapChip()
+        val titleNode = screen.onNode(hasText(title) and hasAnyAncestor(hasTestTag("context-window")), useUnmergedTree = true)
+        val titleBounds = titleNode.fetchSemanticsNode().boundsInRoot
+        val editBounds = tag("thread-rename").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(titleBounds.right <= editBounds.left + 1)
+        titleNode.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { get ->
+            val result = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            assertTrue(get(result))
+            assertEquals(2, result.single().lineCount)
+        }
+        screen.onNodeWithTag("thread-environment").assertTextContains(name).assertHasClickAction()
+        tag("thread-context").performScrollTo().assertIsDisplayed()
+        back()
+        openFixture("missing-binding")
+        tapChip()
+        awaitText("环境不可用")
+        screen.onNodeWithTag("thread-environment").assertTextContains("环境不可用")
+        back()
+        screen.openConversationInfo()
+        screen.onNodeWithTag("panel-action:Files").performScrollTo().assertIsNotEnabled()
+        screen.onNodeWithTag("panel-action:Path").assertIsNotEnabled()
+    }
+
+    @Test fun floatingActionsUseTheStoredThreadAndLeaveUnboundWorkspacesUnbound() {
+        val id = "axis-thread-long-0123456789-1234567890"
+        openFixture(id)
+        val vm = screen.runOnIdle { model() }
+        val before = vm.state.value.current
+        tapChip()
+        tag("thread-copy").performScrollTo().performClick()
+        val clipboard = screen.activity.getSystemService(android.content.ClipboardManager::class.java)
+        assertEquals(id, clipboard.primaryClip!!.getItemAt(0).text.toString())
+        tag("thread-environment").performClick()
+        screen.onNodeWithText(screen.activity.getString(io.hydrion.hub.R.string.settings_environments)).assertIsDisplayed()
+        screen.onNodeWithContentDescription("Back").performClick()
+        screen.onNode(isDialog()).assertDoesNotExist()
+        assertEquals(before, vm.state.value.current)
+        tapChip()
+        tag("thread-rename").assertIsDisplayed()
+        tag("thread-rename").performTouchInput { click() }
+        screen.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextReplacement("Renamed fixture")
+        screen.onNodeWithText("Save").performClick()
+        screen.onNodeWithTag("conversation-chip").assertTextContains("Renamed fixture")
+        assertEquals(id, vm.state.value.current.id)
+    }
+
+    @Test fun horizontalPagesKeepTheEditorAndPaintAnUnbrokenAxisAcrossTurns() {
+        val id = "axis-thread-long-0123456789-1234567890"
+        openFixture(id)
+        val field = screen.onNodeWithContentDescription("消息输入框")
+        val range = TextRange(3, 7)
+        field.performClick().performTextReplacement("Keep this selection")
+        field.performTextInputSelection(range)
+        val closed = field.fetchSemanticsNode().boundsInRoot.top
+        keyboard(160)
+        val editor = field.fetchSemanticsNode().boundsInRoot
+        assertTrue(editor.top < closed - 80f * screen.density.density)
+
+        // Start with a horizontally scrollable code sample. Its gesture must never page away.
+        val code = screen.onNode(hasText("word word", substring = true) and hasScrollAction(), useUnmergedTree = true)
+        code.performScrollTo().performTouchInput { swipeLeft() }
+        assertTrue(code.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange].value() > 0)
+        tag("thread-info").assertDoesNotExist()
+        val position = tag("message-turn-axis-a2").fetchSemanticsNode().boundsInRoot.top
+        screen.openConversationInfo()
+        tag("context-visible-history").assertExists()
+        screen.onNodeWithText("Context Management").performScrollTo().assertIsDisplayed()
+        tag("thread-info").performTouchInput { swipeLeft() }
+        tag("thread-timeline").assertIsDisplayed()
+        tag("timeline-turn-axis-a1").assertIsDisplayed()
+        tag("timeline-turn-axis-a2").assertIsDisplayed()
+        tag("timeline-event-axis-a1-4").assertDoesNotExist()
+        val ordered = listOf("Deep thinking", "read_file", "shell", "Reply").mapIndexed { i, label ->
+            val row = tag("timeline-event-axis-a1-" + i)
+            screen.onNode(hasText(label) and hasAnyAncestor(hasTestTag("timeline-event-axis-a1-" + i)), useUnmergedTree = true)
+                .assertIsDisplayed()
+            row.fetchSemanticsNode().boundsInWindow
+        }
+        val last = tag("timeline-event-axis-a2-0").fetchSemanticsNode().boundsInWindow
+        screen.onNodeWithText("Event order not recorded").assertIsDisplayed()
+        val bitmap = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
+        try {
+            val x = (ordered.first().left + 8 * screen.density.density).roundToInt()
+            val start = ordered.first().center.y.roundToInt()
+            val end = last.center.y.roundToInt()
+            val colors = setOf(0xFFBCA2EB.toInt(), 0xFF80C6A5.toInt(), 0xFFE7B66F.toInt(), 0xFF88C4E8.toInt(), 0xFF89909C.toInt())
+            val painted = (start..end).map { y -> bitmap.getPixel(x, y) }
+            val other = painted.withIndex().filter { it.value !in colors }
+            assertTrue("Axis x=$x y=$start..$end, distinct=${painted.distinct().map(Integer::toHexString)} " +
+                "unexpected y=${other.take(20).map { start + it.index }} of ${other.size}", other.isEmpty())
+            assertEquals(colors, painted.toSet())
+        } finally { bitmap.recycle() }
+        back()
+        tag("thread-info").assertIsDisplayed()
+        back()
+        field.assertIsFocused().assertTextContains("Keep this selection")
+        assertEquals(range, field.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+        assertEquals(editor, field.fetchSemanticsNode().boundsInRoot)
+        assertEquals(position, tag("message-turn-axis-a2").fetchSemanticsNode().boundsInRoot.top, 1f)
+        tag("conversation-pages").performTouchInput { swipeRight() }
+        tag("drawer-conversation-list").assertIsDisplayed()
     }
 
     @Test fun panelTravelsDownFromThePillAndReturnsThroughAnIntermediateFrame() {

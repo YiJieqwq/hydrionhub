@@ -61,17 +61,8 @@ internal fun HostToolGroups(vm: HubViewModel, query: String, legacyMatches: Bool
     var revision by remember { mutableIntStateOf(0) }
     // A system handler may have been installed or disabled while the host was in the background.
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { revision++ }
-    val environmentRevision by vm.environments.revision.collectAsStateWithLifecycle()
-    val catalog = panelData(vm.environments to environmentRevision, revision) { vm.environments.catalog() }
     val file = remember(context, chat.assistantId) { mcpFile(context.assistantFeatureDirectory(), chat.assistantId) }
     val mcp = panelData(file, revision) { file.read() }
-    val env = catalog?.getOrNull()?.environments?.find { it.id == chat.environmentId }
-    val selectedName = env?.name?.ifBlank { env.id.take(8) } ?: stringResource(when {
-        catalog == null -> R.string.panel_loading
-        catalog.isFailure -> R.string.runtime_error
-        chat.environmentId != null -> R.string.header_environment_unavailable
-        else -> R.string.panel_unbound
-    })
     var destination by remember(chat.id, chat.assistantId, chat.environmentId) { mutableStateOf<HostToolPage?>(null) }
     var saving by remember(file) { mutableStateOf(false) }
     var saveError by remember(file) { mutableStateOf(false) }
@@ -82,7 +73,6 @@ internal fun HostToolGroups(vm: HubViewModel, query: String, legacyMatches: Bool
         denied -> stringResource(R.string.panel_denied)
         else -> null
     }
-    val needsEnv = if (env == null) stringResource(R.string.panel_select_first) else null
     val handlers = panelData(context.packageManager, revision) {
         withContext(Dispatchers.IO) {
             PanelAppAction.entries.associateWith { action ->
@@ -101,15 +91,6 @@ internal fun HostToolGroups(vm: HubViewModel, query: String, legacyMatches: Bool
         }
         return Entry(page, icon, gate ?: stringResource(description), gate == null && available)
     }
-    val envRows = listOf(
-        Entry(HostToolPage.Environment, R.drawable.lucide_folder_code, selectedName, canUse && catalog != null),
-        Entry(HostToolPage.Settings, R.drawable.lucide_settings2),
-        Entry(HostToolPage.Files, R.drawable.lucide_folder_open, needsEnv ?: gate, env != null && gate == null),
-        Entry(HostToolPage.Terminal, R.drawable.lucide_terminal, needsEnv ?: stringResource(R.string.panel_terminal_detail), env != null),
-        Entry(HostToolPage.Path, R.drawable.lucide_folder, needsEnv ?: gate ?: env?.guestCwd, env != null && gate == null),
-        Entry(HostToolPage.Info, R.drawable.lucide_hard_drive, needsEnv ?: catalog?.getOrNull()?.containers?.find { it.id == env?.containerId }?.name, env != null),
-        Entry(HostToolPage.Permissions, R.drawable.lucide_shield, stringResource(if (denied) R.string.panel_deny else R.string.panel_ask), canUse)
-    )
     val models by vm.providers.catalog.collectAsStateWithLifecycle()
     val questionModel = models.selectedEntry(Mode.Chat)?.let { (model, provider) -> model.canAskUser(provider) } == true
     val localRows = listOf(
@@ -120,15 +101,9 @@ internal fun HostToolGroups(vm: HubViewModel, query: String, legacyMatches: Bool
         appRow(HostToolPage.Calendar, R.drawable.lucide_calendar, PanelAppAction.ViewEvents, R.string.panel_calendar_view_detail),
         appRow(HostToolPage.Browser, R.drawable.lucide_app_window, PanelAppAction.Browser, R.string.panel_browser_detail)
     )
-    @Composable fun matches(title: String, entries: List<Entry>): List<Entry> {
-        val labels = entries.associate { it.page to stringResource(it.page.label) }
-        return matchingToolChoices(query, title, entries) { labels.getValue(it.page) + " " + it.detail.orEmpty() }
-    }
-    val workTitle = stringResource(R.string.panel_work)
-    val work = matches(workTitle, envRows)
     val browsing = query.isEmpty()
     val localTitle = stringResource(R.string.panel_local)
-    val local = matches(localTitle, localRows)
+    val local = matchingEntries(query, localTitle, localRows)
     val choices = state.assistants.find { it.id == chat.assistantId }?.manualPanelTools.orEmpty()
     val active = localRows.count { canUse && it.enabled && it.page.manualTool in choices }
     PanelSection("local", localTitle, "$active/${localRows.size}", local.isNotEmpty(), false, !browsing,
@@ -205,6 +180,68 @@ internal fun HostToolGroups(vm: HubViewModel, query: String, legacyMatches: Bool
                 value = state.assistants.find { it.id == chat.assistantId }?.name) { show(HostToolPage.Mcp) }
         }
     }
+    val workVisible = WorkspaceEnvironmentDetails(vm, query, management = false)
+    if (!legacyMatches && !workVisible && local.isEmpty() && !mcpVisible) {
+        Text(stringResource(R.string.chat_tools_empty), Modifier.fillMaxWidth().testTag("chat-tools-empty")
+            .semantics { liveRegion = LiveRegionMode.Polite }.padding(8.dp), style = MaterialTheme.typography.bodyMedium)
+    }
+    destination?.let { page ->
+        key(chat.id, chat.environmentId, page) {
+            MaterialTheme(colorScheme = toolControlScheme()) {
+                HostToolDestination(page, vm, chat, null, null, onSettings = null) {
+                    destination = null
+                    if (page == HostToolPage.Mcp) revision++
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun matchingEntries(query: String, title: String, entries: List<Entry>): List<Entry> {
+    val labels = entries.associate { it.page to stringResource(it.page.label) }
+    return matchingToolChoices(query, title, entries) { labels.getValue(it.page) + " " + it.detail.orEmpty() }
+}
+
+/** The same binding, availability and approval routes serve both the tools and conversation pages. */
+@Composable
+internal fun WorkspaceEnvironmentDetails(vm: HubViewModel, query: String = "", management: Boolean): Boolean {
+    val state by vm.state.collectAsStateWithLifecycle()
+    val load by vm.workspaceLoad.collectAsStateWithLifecycle()
+    val chat = state.current
+    val canUse = load == WorkspaceLoad.Ready
+    val denied = chat.panelActionsDenied
+    val gate = when {
+        !canUse -> stringResource(R.string.feature_unavailable)
+        denied -> stringResource(R.string.panel_denied)
+        else -> null
+    }
+    var revision by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { revision++ }
+    val environmentRevision by vm.environments.revision.collectAsStateWithLifecycle()
+    val catalog = panelData(vm.environments to environmentRevision, revision) { vm.environments.catalog() }
+    val env = catalog?.getOrNull()?.environments?.find { it.id == chat.environmentId }
+    val selectedName = env?.name?.ifBlank { env.id.take(8) } ?: stringResource(when {
+        catalog == null -> R.string.panel_loading
+        catalog.isFailure -> R.string.runtime_error
+        chat.environmentId != null -> R.string.header_environment_unavailable
+        else -> R.string.panel_unbound
+    })
+    val needsEnv = if (env == null) stringResource(R.string.panel_select_first) else null
+    val envRows = listOf(
+        Entry(HostToolPage.Environment, R.drawable.lucide_folder_code, selectedName, canUse && catalog != null),
+        Entry(HostToolPage.Settings, R.drawable.lucide_settings2, enabled = canUse),
+        Entry(HostToolPage.Files, R.drawable.lucide_folder_open, needsEnv ?: gate, env != null && gate == null),
+        Entry(HostToolPage.Terminal, R.drawable.lucide_terminal, needsEnv ?: stringResource(R.string.panel_terminal_detail), env != null),
+        Entry(HostToolPage.Path, R.drawable.lucide_folder, needsEnv ?: gate ?: env?.guestCwd, env != null && gate == null),
+        Entry(HostToolPage.Info, R.drawable.lucide_hard_drive, needsEnv ?: catalog?.getOrNull()?.containers?.find { it.id == env?.containerId }?.name, env != null),
+        Entry(HostToolPage.Permissions, R.drawable.lucide_shield, stringResource(if (denied) R.string.panel_deny else R.string.panel_ask), canUse)
+    ).filter { it.page != HostToolPage.Settings || management }
+    val workTitle = stringResource(R.string.panel_work)
+    val work = matchingEntries(query, workTitle, envRows)
+    val browsing = query.isEmpty()
+    var destination by remember(chat.id, chat.assistantId, chat.environmentId) { mutableStateOf<HostToolPage?>(null) }
+    fun show(page: HostToolPage) { destination = page }
     PanelSection("environment", workTitle, selectedName, work.isNotEmpty(), true, !browsing, summaryOnCollapseOnly = true) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (entry in work) {
@@ -214,7 +251,7 @@ internal fun HostToolGroups(vm: HubViewModel, query: String, legacyMatches: Bool
                     PanelToolRow(selectedName, entry.icon, enabled = entry.enabled, id = page.name,
                         chevron = false, compactActions = true, controls = {
                             for (action in envRows.filter { it.page == HostToolPage.Files || it.page == HostToolPage.Terminal ||
-                                (env != null && it.page == HostToolPage.Settings) }) {
+                                it.page == HostToolPage.Settings }) {
                                 InlinePanelAction(stringResource(action.page.label), action.icon, action.enabled, action.page.name) { show(action.page) }
                             }
                         }) { show(page) }
@@ -228,18 +265,16 @@ internal fun HostToolGroups(vm: HubViewModel, query: String, legacyMatches: Bool
             }
         }
     }
-    if (!legacyMatches && work.isEmpty() && local.isEmpty() && !mcpVisible) {
-        Text(stringResource(R.string.chat_tools_empty), Modifier.fillMaxWidth().testTag("chat-tools-empty")
-            .semantics { liveRegion = LiveRegionMode.Polite }.padding(8.dp), style = MaterialTheme.typography.bodyMedium)
-    }
     destination?.let { page ->
         key(chat.id, chat.environmentId, page) {
             MaterialTheme(colorScheme = toolControlScheme()) {
-                HostToolDestination(page, vm, chat, catalog?.getOrNull(), env, onSettings = { show(HostToolPage.Settings) }) {
+                HostToolDestination(page, vm, chat, catalog?.getOrNull(), env,
+                    onSettings = if (management) ({ show(HostToolPage.Settings) }) else null) {
                     destination = null
-                    if (page in listOf(HostToolPage.Mcp, HostToolPage.Settings, HostToolPage.Path, HostToolPage.Environment)) revision++
+                    revision++
                 }
             }
         }
     }
+    return work.isNotEmpty()
 }

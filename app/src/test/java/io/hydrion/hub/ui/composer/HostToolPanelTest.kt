@@ -21,6 +21,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import io.hydrion.hub.ui.openConversationInfo
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.R
 import io.hydrion.hub.localtools.McpDefinition
@@ -164,14 +165,19 @@ class HostToolPanelTest {
         }
         tap("Environment")
         screen.onNodeWithText(label(R.string.env_none)).assertIsDisplayed()
-        dialogButton(R.string.env_edit)
+        screen.onNode(hasText(label(R.string.env_edit)) and hasAnyAncestor(isDialog())).assertDoesNotExist()
+        dialogButton(android.R.string.ok)
+        screen.onNodeWithTag("composer-panel-dismiss").performTouchInput { click(androidx.compose.ui.geometry.Offset(centerX, 20f)) }
+        screen.onNodeWithTag("chat-tools-page").assertDoesNotExist()
+        screen.openConversationInfo()
+        tap("Settings")
         screen.onNodeWithText(label(R.string.settings_environments)).assertIsDisplayed()
         waitForText(label(R.string.container_add))
         screen.onNode(hasText(label(R.string.container_add)) and hasClickAction()).performClick()
         saveRuntimeName("Fixture container")
         screen.onNodeWithContentDescription(label(R.string.env_add)).performClick()
         saveRuntimeName("Fixture environment")
-        screen.onNodeWithContentDescription(label(R.string.settings_back)).performClick()
+        screen.onNode(hasContentDescription(label(R.string.settings_back)) and hasAnyAncestor(isDialog())).performClick()
         tap("Environment")
         waitForText("Fixture environment")
         dialogButton(android.R.string.ok)
@@ -357,15 +363,11 @@ class HostToolPanelTest {
 
         fun bounds(tag: String) = screen.onNodeWithTag(tag, useUnmergedTree = true).getUnclippedBoundsInRoot()
         fun near(expected: Float, actual: Dp) = assertEquals(expected, actual.value, .8f)
-        val settings = bounds("panel-action:Settings")
+        act("Settings").assertDoesNotExist()
         val files = bounds("panel-action:Files")
         val terminal = bounds("panel-action:Terminal")
-        near(30f, files.left - settings.left)
         near(30f, terminal.left - files.left)
-        near(0f, terminal.top - settings.top)
-        tap("Settings")
-        screen.onNodeWithText(label(R.string.settings_environments)).assertIsDisplayed()
-        screen.onNodeWithContentDescription(label(R.string.settings_back)).performClick()
+        near(0f, terminal.top - files.top)
 
         group.performClick().assertTextContains("Panel environment")
         val page = bounds("chat-tools-page")
@@ -418,7 +420,7 @@ class HostToolPanelTest {
         println("Tool panel: density=$density, fontScale=" + screen.density.fontScale +
             ", viewport width=" + (page.right - page.left) + ", row pitch=" + (calendar.top - create.top) +
             ", painted track=$painted px, header=" + (localHeader.bottom - localHeader.top) +
-            ", label inset=" + (timeText.left - page.left) + ", actions pitch=" + (files.left - settings.left))
+            ", label inset=" + (timeText.left - page.left) + ", actions pitch=" + (terminal.left - files.left))
     }
 
     // Measure the actual enabled track in the rendered window, including its rounded ends.
@@ -618,7 +620,7 @@ class HostToolPanelTest {
             val ratio = screen.activity.getString(R.string.context_used_of, (reported ?: expected).toString(), label(R.string.context_unknown_limit))
             screen.onNodeWithTag("context-usage-ring", useUnmergedTree = true)
                 .assert(hasStateDescription(label(if (reported != null) R.string.context_reported else R.string.context_estimated) + " · " + ratio))
-            screen.onNodeWithTag("conversation-chip").performTouchInput { click() }
+            screen.openConversationInfo()
             screen.onNodeWithText("Usage details").performScrollTo().performTouchInput { click() }
             screen.onNodeWithText(screen.activity.getString(R.string.context_usage_request_number, rounds.size)).assertIsDisplayed()
             screen.onNodeWithTag("usage-estimate").assertTextContains("≈$expected")
@@ -642,7 +644,7 @@ class HostToolPanelTest {
             } else screen.onNodeWithText("Request 2").assertDoesNotExist()
             screen.onNodeWithContentDescription("Back").performClick()
             screen.onNodeWithTag("context-usage-details").assertExists()
-            screen.onNodeWithTag("conversation-chip").performTouchInput { click() }
+            repeat(2) { screen.onNodeWithContentDescription("Back").performClick() }
         }
         fun checkExchange(prompt: String, host: String, choice: String, completions: Boolean) {
             val requests = peer.sent.filter { it.prompt == prompt }

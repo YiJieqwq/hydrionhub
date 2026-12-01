@@ -52,7 +52,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun HostToolDestination(page: HostToolPage, vm: HubViewModel, chat: Conversation, catalog: ProotCatalog?,
-    env: ProotEnvironment?, onSettings: () -> Unit, close: () -> Unit) {
+    env: ProotEnvironment?, onSettings: (() -> Unit)?, close: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val title = stringResource(page.label)
@@ -92,7 +92,7 @@ internal fun HostToolDestination(page: HostToolPage, vm: HubViewModel, chat: Con
                     if (chat.environmentId != null) TextButton({ bind(null) }, enabled = !busy) {
                         Text(stringResource(R.string.panel_clear_binding))
                     }
-                    TextButton(onSettings, enabled = !busy) { Text(stringResource(R.string.env_edit)) }
+                    if (onSettings != null) TextButton(onSettings, enabled = !busy) { Text(stringResource(R.string.env_edit)) }
                     if (failure) Text(stringResource(R.string.runtime_error), color = MaterialTheme.colorScheme.error)
                 }
             }
@@ -124,7 +124,7 @@ internal fun HostToolDestination(page: HostToolPage, vm: HubViewModel, chat: Con
                     }
                     Text(stringResource(status))
                     if (page == HostToolPage.Terminal) Text(stringResource(R.string.panel_terminal_unavailable))
-                    TextButton(onSettings) { Text(stringResource(R.string.env_edit)) }
+                    if (onSettings != null) TextButton(onSettings) { Text(stringResource(R.string.env_edit)) }
                 }
             }
         }

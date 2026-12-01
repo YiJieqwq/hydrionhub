@@ -21,6 +21,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import io.hydrion.hub.ui.openConversationInfo
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.R
 import io.hydrion.hub.model.*
@@ -131,7 +132,7 @@ class ChatRevisionFlowTest {
         screen.onNodeWithContentDescription("发送消息").assertIsEnabled().performClick()
     }
 
-    @Test fun previewFromChipTracksLiveSelectionAndAgreesWithTheNextSerializedRequest() {
+    @Test fun previewFromConversationInfoTracksLiveSelectionAndAgreesWithTheNextSerializedRequest() {
         open(ChatProtocol.ResponsesHttp)
         val instruction = "Synthetic private instruction"
         fun limit(count: Int) = screen.runOnIdle {
@@ -149,7 +150,7 @@ class ChatRevisionFlowTest {
             screen.onNodeWithText(expected).assertIsDisplayed()
         }
         fun row(index: Int) = screen.onNodeWithTag("preview-message-" + index)
-        screen.onNodeWithTag("conversation-chip").performTouchInput { click() }
+        screen.openConversationInfo()
         openPreview()
         awaitLabel(R.string.context_preview_counts, 2, 2)
         row(1).assertTextContains(screen.activity.getString(R.string.context_preview_before_start))
@@ -226,16 +227,14 @@ class ChatRevisionFlowTest {
             assertTrue(vm.updateAssistant(a.id, a.name, a.avatarText, "Compare items", a.chatModel, 1))
             vm.setContextStart("q2")
         }
-        fun chip() = screen.onNodeWithTag("conversation-chip").performTouchInput { click() }
+
         fun checkInput(value: String, source: String, estimated: Boolean) {
-            val chipNumber = (if (estimated) "≈" else "") + value
-            screen.onNodeWithText("$chipNumber / Limit unknown").assertIsDisplayed()
+            val count = (if (estimated) "≈" else "") + value
+            screen.onNodeWithText("$count / Limit unknown").assertIsDisplayed()
             screen.onNodeWithText(source).assertIsDisplayed()
+            screen.onNodeWithTag("context-model-limit").assertTextContains(currentModel.name)
             screen.onNodeWithTag("context-usage-ring", useUnmergedTree = true)
                 .assert(hasStateDescription("$source · $value / Limit unknown"))
-            screen.onNodeWithTag("context-model-limit").assertTextContains(currentModel.name)
-            screen.onNode(hasText(chipNumber) and hasAnyAncestor(hasTestTag("conversation-chip")), useUnmergedTree = true)
-                .assertIsDisplayed()
         }
         val estimated = "This request’s input · Local estimate"
         val reported = "This request’s input · Server reported"
@@ -248,7 +247,7 @@ class ChatRevisionFlowTest {
             assertEquals("Compare items", messages.getJSONObject(0).getString("content"))
             assertEquals(prompt, messages.getJSONObject(1).getString("content"))
             val expected = requireNotNull(estimateRequestInput(wire, completions = false))
-            chip()
+            screen.openConversationInfo()
             checkInput(expected.total.toString(), estimated, true)
             val visible = listOf(question, newer, laterQ, laterA, first) + if (i == 0) emptyList() else listOf("Ready", next)
             val history = "≈" + visible.sumOf(::estimateTextTokens)
@@ -278,10 +277,10 @@ class ChatRevisionFlowTest {
             screen.onNodeWithTag("usage-reported-total").assertTextContains(if (i == 0) "94" else "999")
             screen.onNodeWithContentDescription("Back").performClick()
             if (i == 0) checkInput("73", reported, false) else checkInput(expected.total.toString(), estimated, true)
-            chip()
+            screen.onNodeWithContentDescription("Back").performClick()
         }
         assertEquals(999L, vm.state.value.current.messages.last().totalTokens)
-        chip()
+        screen.openConversationInfo()
         screen.onNodeWithText("Usage details").performScrollTo().performClick()
         screen.runOnIdle { vm.providers.configure(Mode.Chat, currentRoute.copy(modelId = olderModel.id), emptyMap()) }
         screen.onNodeWithTag("usage-estimate").assertTextContains("No comparable estimate")
@@ -307,7 +306,7 @@ class ChatRevisionFlowTest {
         val input = JSONObject(requests.single()).getJSONArray("input")
         val parts = input.getJSONObject(input.length() - 1).getJSONArray("content")
         assertEquals("input_image", parts.getJSONObject(1).getString("type"))
-        screen.onNodeWithTag("conversation-chip").performTouchInput { click() }
+        screen.openConversationInfo()
         screen.onNodeWithText("Usage details").performScrollTo().performTouchInput { click() }
         screen.onNodeWithTag("usage-estimate").assertTextContains("No comparable estimate")
         screen.onNodeWithTag("usage-reported-input").assertTextContains("0")

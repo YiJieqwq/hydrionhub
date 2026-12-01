@@ -6,6 +6,8 @@ import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -28,6 +30,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.hydrion.hub.model.Conversation
@@ -36,6 +39,7 @@ import io.hydrion.hub.model.HubViewModel
 import io.hydrion.hub.model.Mode
 import io.hydrion.hub.provider.ChatModelPicker
 import io.hydrion.hub.provider.ChatModelBrowsePage
+import io.hydrion.hub.provider.chatModelPickerPreImeBack
 import io.hydrion.hub.provider.ChatModelPickerBack
 import io.hydrion.hub.provider.ChatModelPickerState
 import io.hydrion.hub.provider.ChatPickerEasing
@@ -46,6 +50,14 @@ import io.hydrion.hub.provider.chatSpeedControls
 import io.hydrion.hub.provider.chatProtocol
 import io.hydrion.hub.provider.ProviderSettings
 import io.hydrion.hub.ui.chrome.Header
+import io.hydrion.hub.ui.chrome.ConversationTimeline
+import io.hydrion.hub.ui.chrome.ContextRequestTimeline
+import io.hydrion.hub.ui.chrome.ContextUsageDetails
+import io.hydrion.hub.ui.chrome.ContextWindowPanel
+import io.hydrion.hub.ui.chrome.ThreadOverview
+import io.hydrion.hub.ui.composer.PanelWindow
+import io.hydrion.hub.ui.composer.WorkspaceEnvironmentDetails
+import io.hydrion.hub.ui.settings.ContainerSettings
 import io.hydrion.hub.ui.chrome.ContextWindowOverlay
 import io.hydrion.hub.ui.chrome.ContextPreviewPanel
 import io.hydrion.hub.ui.chrome.ContextWindowState
@@ -58,6 +70,7 @@ import io.hydrion.hub.model.isActive
 import io.hydrion.hub.ui.composer.ChatToolsPage
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import io.hydrion.hub.ui.composer.composerAssistantName
 import io.hydrion.hub.ui.composer.HubComposer
 import io.hydrion.hub.ui.composer.rememberToolsPageState
 import io.hydrion.hub.ui.composer.ModelEditorComposerBridge
@@ -118,6 +131,14 @@ private fun Workspace(vm: HubViewModel) {
     val catalog by providers.catalog.collectAsStateWithLifecycle()
     val current = state.current
     val contextWindow = remember(current.id, current.mode) { ContextWindowState() }
+    val pager = key(current.id) { rememberPagerState { if (current.mode == Mode.Chat) 3 else 1 } }
+    var infoPage by key(current.id) { rememberSaveable { mutableStateOf(ConversationInfoPage.Summary) } }
+    var environmentSettings by key(current.id) { rememberSaveable { mutableStateOf(false) } }
+    fun pageBack() {
+        if (pager.currentPage == 1 && infoPage != ConversationInfoPage.Summary) {
+            infoPage = if (infoPage == ConversationInfoPage.Timeline) ConversationInfoPage.Usage else ConversationInfoPage.Summary
+        } else drawerScope.launch { pager.animateScrollToPage((pager.currentPage - 1).coerceAtLeast(0)) }
+    }
     val previewJumps = remember(current.id) { MutableSharedFlow<String>(extraBufferCapacity = 1) }
     val selection = remember(catalog, current.mode) { catalog.selection(current.mode) }
     val chatPicker = remember(current.id, current.mode) { ChatModelPickerState() }
@@ -184,7 +205,7 @@ private fun Workspace(vm: HubViewModel) {
         vm.newConversation()
     }
     val drawerOpening = drawer.isOpen || (current.mode == Mode.Chat && drawer.targetValue == DrawerValue.Open)
-    val contextCovered = drawerOpening || settings || toolsActive || chatPicker.page != null || editVisit != null ||
+    val contextCovered = drawerOpening || environmentSettings || settings || toolsActive || chatPicker.page != null || editVisit != null ||
         assistantEditor != null || renameId != null || deleteId != null || configure
     LaunchedEffect(contextWindow, contextCovered) { if (contextCovered) contextWindow.open = false }
     BackHandler(enabled = !settings && (drawerOpening || find.open)) {
@@ -202,7 +223,7 @@ private fun Workspace(vm: HubViewModel) {
     } else {
         WorkspaceDrawer(
             mode = current.mode, drawer = drawer, onClose = ::closeDrawer, workspaceCovered = blockEditorFocus,
-            gesturesEnabled = !toolsActive && !modelBrowse.active,
+            gesturesEnabled = !toolsActive && !modelBrowse.active && pager.settledPage == 0,
             drawerContent = { width, visible ->
                 ConversationDrawer(
                     width = width,
@@ -233,6 +254,15 @@ private fun Workspace(vm: HubViewModel) {
             val reading = remember(current.mode, current.modelRoutes, selectedEntry, turn, input) {
                 contextUsage(current, selectedEntry, turn, input)
             }
+            val environmentName = if (state.modeLocked && current.mode == Mode.Chat && current.environmentId != null)
+                key(vm.environments.revision.collectAsStateWithLifecycle().value) {
+                    conversationEnvironmentName(current, vm.environments::getEnvironment)
+                } else null
+            val manageContext: (() -> Unit)? = if (assistant != null && load == WorkspaceLoad.Ready) ({
+                contextWindow.open = false
+                editContextLimit = true
+                assistantEditor = assistant.id
+            }) else null
             // Legacy IMEs can remove the entire inset between composition and layout.
             // Place the host using the same inset frame that determines the composer shape.
             val imeInsets = WindowInsets.ime
@@ -240,8 +270,9 @@ private fun Workspace(vm: HubViewModel) {
                 WindowInsets(bottom = imeInsets.getBottom(LocalDensity.current)) else imeInsets
             val workspaceInput = if (chatPicker.page == ChatModelPickerState.Page.Controls)
                 chatPicker.effortTouches.workspace(Modifier, chatPicker) else Modifier
+            val detailBackActive = pager.settledPage > 0 && !contextCovered
             Box(
-                Modifier.fillMaxSize().then(workspaceInput)
+                Modifier.fillMaxSize().then(workspaceInput).chatModelPickerPreImeBack(detailBackActive, ::pageBack)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .contextWindowInput(contextWindow),
                 contentAlignment = Alignment.TopCenter
@@ -252,148 +283,163 @@ private fun Workspace(vm: HubViewModel) {
                     else -> null
                 }
                 val covered = panelClock != null
-                ChatComposerLayers(
-                    modifier = Modifier.fillMaxSize(),
-                    panelEntryImePx = panelClock?.entryImeHeight, dockKey = chatPicker,
-                    trackPickerAnchor = { editVisit == null && (chatPicker.page != null || modelBrowse.active || chatPicker.drawingBubble) },
-                    picker = if (current.mode == Mode.Chat && !toolsActive) {
-                        { ChatModelPicker(providers, chatPicker, chatOverride = current.modelRoutes?.get(Mode.Chat), suspended = editVisit != null, hideForReturn = returning,
-                            modelBrowseProgress = { modelBrowse.progress }, modifier = Modifier.fillMaxSize().windowInsetsPadding(hostImeInsets)) }
-                    } else null,
-                    panelDismissLayer = if (covered) ({
-                        val label = stringResource(R.string.chat_tools_back)
-                        Spacer(Modifier.fillMaxSize().drawBehind {
-                            val p = if (toolsActive) toolsPage?.progress ?: 0f else modelBrowse.progress
-                            drawRect(Color.Black.copy(alpha = .45f * p))
-                        }.testTag("composer-panel-dismiss").clickable(
-                            interactionSource = remember { MutableInteractionSource() }, indication = null, onClickLabel = label
-                        ) { if (toolsActive) toolsPage?.close() else chatPicker.dismiss() })
-                    }) else null,
-                    aboveComposer = if (current.mode == Mode.Chat && state.modeLocked && !contextCovered) ({
-                        ContextWindowOverlay(contextWindow, reading,
-                            onManage = if (assistant != null && load == WorkspaceLoad.Ready) ({
-                                contextWindow.open = false
-                                editContextLimit = true
-                                assistantEditor = assistant.id
-                            }) else null,
-                            modifier = Modifier.fillMaxSize(),
-                            previewContent = {
-                                ContextPreviewPanel(contextMessages, current.versions, current.contextStart, assistant?.contextLimit,
-                                    selectedEntry, turn?.status?.isActive == true, onBack = contextWindow::back,
-                                    onLocate = { id ->
-                                        contextWindow.open = false
-                                        previewJumps.tryEmit(id)
-                                    })
-                            }) {
+                val allowSwipe = !contextCovered && !contextWindow.open && !find.open && !modelBrowse.active
+                ConversationPages(pager, allowSwipe, infoPage, ::pageBack, info = {
+                    val scroll = rememberScrollState()
+                    when (infoPage) {
+                        ConversationInfoPage.Summary -> {
                             val active = if (turnIndex != null && turn?.status?.isActive == true) current.messages[turnIndex] else null
-                            visibleHistoryEstimate(contextMessages, active)
-                        }
-                    }) else null,
-                    composer = {
-                        val bottomBars = WindowInsets.safeDrawing
-                        Column(Modifier.windowInsetsPadding(hostImeInsets).windowInsetsPadding(bottomBars.only(WindowInsetsSides.Bottom))) {
-                            key(current.id) {
-                                errors[current.id]?.let { detail -> ComposerError(detail) { vm.clearError(current.id) } }
-                                // Keep the editor at the same composition position in both modes.
-                                val chipLabel = catalog.chatTriggerLabel(
-                                    selectedEntry.takeIf { current.mode == Mode.Chat }, selection.label, chatPicker.previewFor(selectedEntry?.route),
-                                )
-                                HubComposer(vm, state, chipLabel, selection.available,
-                                    fast = remember(selectedEntry, selection.parameters) {
-                                        selectedEntry?.let { (model, provider) ->
-                                            model.chatSpeedControls(provider, selection.parameters).selected != null
-                                        } == true
-                                    },
-                                    chatPicker = chatPicker.takeIf { current.mode == Mode.Chat },
-                                    modelEditorBridge = composerBridge,
-                                    chatTools = toolsPage,
-                                    modelClock = modelBrowse.clock,
-                                    panelContent = when {
-                                        toolsPage != null && toolsActive -> ({
-                                            ChatToolsPage(state.draft.search, state.draft.imageTool, vm::setSearch, vm::setImageTool, vm,
-                                                selectedEntry?.second?.chatProtocol() == null,
-                                                modifier = Modifier.testTag("chat-tools-surface"), onBack = toolsPage::close)
-                                        })
-                                        modelBrowse.active -> ({
-                                            ChatModelBrowsePage(providers, chatPicker, chatOverride = current.modelRoutes?.get(Mode.Chat),
-                                                suspended = editVisit != null, hideForReturn = returning, settled = modelBrowse.interactive,
-                                                onEditModel = edit@{ route, browse ->
-                                                    val origin = vm.state.value
-                                                    if (editVisit != null || origin.current.id != current.id) return@edit
-                                                    val visibleBottom = view.height - ime.getBottom(density)
-                                                    val dockTravel = (visibleBottom - (chatPicker.composerBounds?.top ?: visibleBottom)).coerceAtLeast(0)
-                                                    val editor = composerBridge.captureAndDismiss() ?: return@edit
-                                                    editVisit = ModelEditVisit(route, current.id, origin.draft, browse, editor, dockTravel.toFloat())
-                                                    editTransition.targetState = true
-                                                })
-                                        })
-                                        else -> null
-                                    },
-                                    allowImeReturn = !blockEditorFocus && !drawerOpening && !configure && !find.open &&
-                                        renameId == null && deleteId == null && assistantEditor == null,
-                                    onConfigure = { focus.clearFocus(); configure = true },
-                                    onSend = { fromDictation ->
-                                        // Dictation has already written the final transcript to the live draft.
-                                        val submitted = vm.state.value
-                                        if (submitted.current.id == current.id && submitted.current.mode == current.mode) {
-                                            sendScope.launch {
-                                                sendDraft(vm, providers, submitted, composerCatalog, fromDictation)
-                                                    ?.let { vm.reportError(current.id, it) }
-                                            }
-                                        }
-                                    })
+                            ContextWindowPanel(reading, visibleHistoryEstimate(contextMessages, active), manageContext,
+                                onPreview = { infoPage = ConversationInfoPage.Preview },
+                                onUsage = { infoPage = ConversationInfoPage.Usage }, scroll = scroll) {
+                                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                                WorkspaceEnvironmentDetails(vm, management = true)
                             }
                         }
-                    },
-                ) { timelineDock ->
-                    Scaffold(
-                        modifier = Modifier.fillMaxSize().behindToolsPage(covered),
-                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                        topBar = {
-                            Column {
-                                Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))) {
-                                    Header(
-                                        mode = current.mode, locked = state.modeLocked, title = current.title, pinned = current.pinned,
-                                        contextUsage = reading, contextWindow = contextWindow,
-                                        environmentName = if (state.modeLocked && current.mode == Mode.Chat && current.environmentId != null)
-                                            key(vm.environments.revision.collectAsStateWithLifecycle().value) {
-                                                conversationEnvironmentName(current, vm.environments::getEnvironment)
-                                            } else null,
-                                        onMode = vm::setMode, onNew = ::newChat,
-                                        onDrawer = { focus.clearFocus(); drawerScope.launch { drawer.open() } },
-                                        onRename = { renameId = current.id }, onPin = { vm.togglePin(current.id) },
-                                        onFind = { find = find.copy(open = true) }, onDelete = { deleteId = current.id }
+                        ConversationInfoPage.Usage -> ContextUsageDetails(reading, ::pageBack) { infoPage = ConversationInfoPage.Timeline }
+                        ConversationInfoPage.Timeline -> ContextRequestTimeline(reading.timeline, ::pageBack)
+                        ConversationInfoPage.Preview -> ContextPreviewPanel(contextMessages, current.versions, current.contextStart,
+                            assistant?.contextLimit, selectedEntry, turn?.status?.isActive == true, ::pageBack) { id ->
+                            drawerScope.launch {
+                                infoPage = ConversationInfoPage.Summary
+                                pager.animateScrollToPage(0)
+                                previewJumps.emit(id)
+                            }
+                        }
+                    }
+                }, timeline = { ConversationTimeline(current.messages) }) {
+                    ChatComposerLayers(
+                        modifier = Modifier.fillMaxSize(),
+                        panelEntryImePx = panelClock?.entryImeHeight, dockKey = chatPicker,
+                        trackPickerAnchor = { editVisit == null && (chatPicker.page != null || modelBrowse.active || chatPicker.drawingBubble) },
+                        picker = if (current.mode == Mode.Chat && !toolsActive) {
+                            { ChatModelPicker(providers, chatPicker, chatOverride = current.modelRoutes?.get(Mode.Chat), suspended = editVisit != null, hideForReturn = returning,
+                                modelBrowseProgress = { modelBrowse.progress }, modifier = Modifier.fillMaxSize().windowInsetsPadding(hostImeInsets)) }
+                        } else null,
+                        panelDismissLayer = if (covered) ({
+                            val label = stringResource(R.string.chat_tools_back)
+                            Spacer(Modifier.fillMaxSize().drawBehind {
+                                val p = if (toolsActive) toolsPage?.progress ?: 0f else modelBrowse.progress
+                                drawRect(Color.Black.copy(alpha = .45f * p))
+                            }.testTag("composer-panel-dismiss").clickable(
+                                interactionSource = remember { MutableInteractionSource() }, indication = null, onClickLabel = label
+                            ) { if (toolsActive) toolsPage?.close() else chatPicker.dismiss() })
+                        }) else null,
+                        aboveComposer = if (current.mode == Mode.Chat && state.modeLocked && !contextCovered) ({
+                            ContextWindowOverlay(contextWindow, Modifier.fillMaxSize()) { scroll ->
+                                ThreadOverview(current, state.composerAssistantName, environmentName, reading, scroll,
+                                    rename = { contextWindow.open = false; renameId = current.id },
+                                    manageEnvironment = if (load == WorkspaceLoad.Ready) ({
+                                        contextWindow.open = false
+                                        environmentSettings = true
+                                    }) else null, manageContext = manageContext)
+                            }
+                        }) else null,
+                        composer = {
+                            val bottomBars = WindowInsets.safeDrawing
+                            Column(Modifier.windowInsetsPadding(hostImeInsets).windowInsetsPadding(bottomBars.only(WindowInsetsSides.Bottom))) {
+                                key(current.id) {
+                                    errors[current.id]?.let { detail -> ComposerError(detail) { vm.clearError(current.id) } }
+                                    // Keep the editor at the same composition position in both modes.
+                                    val chipLabel = catalog.chatTriggerLabel(
+                                        selectedEntry.takeIf { current.mode == Mode.Chat }, selection.label, chatPicker.previewFor(selectedEntry?.route),
                                     )
+                                    HubComposer(vm, state, chipLabel, selection.available,
+                                        fast = remember(selectedEntry, selection.parameters) {
+                                            selectedEntry?.let { (model, provider) ->
+                                                model.chatSpeedControls(provider, selection.parameters).selected != null
+                                            } == true
+                                        },
+                                        chatPicker = chatPicker.takeIf { current.mode == Mode.Chat },
+                                        modelEditorBridge = composerBridge,
+                                        chatTools = toolsPage,
+                                        modelClock = modelBrowse.clock,
+                                        panelContent = when {
+                                            toolsPage != null && toolsActive -> ({
+                                                ChatToolsPage(state.draft.search, state.draft.imageTool, vm::setSearch, vm::setImageTool, vm,
+                                                    selectedEntry?.second?.chatProtocol() == null,
+                                                    modifier = Modifier.testTag("chat-tools-surface"), onBack = toolsPage::close)
+                                            })
+                                            modelBrowse.active -> ({
+                                                ChatModelBrowsePage(providers, chatPicker, chatOverride = current.modelRoutes?.get(Mode.Chat),
+                                                    suspended = editVisit != null, hideForReturn = returning, settled = modelBrowse.interactive,
+                                                    onEditModel = edit@{ route, browse ->
+                                                        val origin = vm.state.value
+                                                        if (editVisit != null || origin.current.id != current.id) return@edit
+                                                        val visibleBottom = view.height - ime.getBottom(density)
+                                                        val dockTravel = (visibleBottom - (chatPicker.composerBounds?.top ?: visibleBottom)).coerceAtLeast(0)
+                                                        val editor = composerBridge.captureAndDismiss() ?: return@edit
+                                                        editVisit = ModelEditVisit(route, current.id, origin.draft, browse, editor, dockTravel.toFloat())
+                                                        editTransition.targetState = true
+                                                    })
+                                            })
+                                            else -> null
+                                        },
+                                        allowImeReturn = !blockEditorFocus && !drawerOpening && !configure && !find.open &&
+                                            renameId == null && deleteId == null && assistantEditor == null,
+                                        onConfigure = { focus.clearFocus(); configure = true },
+                                        onSend = { fromDictation ->
+                                            // Dictation has already written the final transcript to the live draft.
+                                            val submitted = vm.state.value
+                                            if (submitted.current.id == current.id && submitted.current.mode == current.mode) {
+                                                sendScope.launch {
+                                                    sendDraft(vm, providers, submitted, composerCatalog, fromDictation)
+                                                        ?.let { vm.reportError(current.id, it) }
+                                                }
+                                            }
+                                        })
                                 }
-                                if (find.open) FindBar(find.query, { find = find.copy(query = it, messageId = null) }, index, hits.size,
-                                    previous = {
-                                        if (hits.isNotEmpty()) find = find.copy(messageId = hits[if (index <= 0) hits.lastIndex else index - 1])
-                                    },
-                                    next = {
-                                        if (hits.isNotEmpty()) find = find.copy(messageId = hits[(index + 1) % hits.size])
-                                    },
-                                    onClose = { find = ConversationFind(); focus.clearFocus() })
                             }
                         },
-                        bottomBar = { Spacer(Modifier.height(timelineDock)) },
-                        snackbarHost = { SnackbarHost(snackbar) }
-                    ) { bars ->
-                        if (current.messages.isNotEmpty()) {
-                            timelines.SaveableStateProvider(current.id) {
-                                MessageList(vm, state, find.query, hits.getOrNull(index), find.jump, floatingBars = bars,
-                                    previewJumps = previewJumps,
-                                    composerBoundsInWindow = { chatPicker.composerBounds.takeUnless { covered } })
+                    ) { timelineDock ->
+                        Scaffold(
+                            modifier = Modifier.fillMaxSize().behindToolsPage(covered)
+                                .chatPageSwipe(pager, current.mode == Mode.Chat && allowSwipe),
+                            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                            topBar = {
+                                Column {
+                                    Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))) {
+                                        Header(
+                                            mode = current.mode, locked = state.modeLocked, title = current.title, pinned = current.pinned,
+                                            contextUsage = reading, contextWindow = contextWindow,
+                                            environmentName = environmentName,
+                                            onMode = vm::setMode, onNew = ::newChat,
+                                            onDrawer = { focus.clearFocus(); drawerScope.launch { drawer.open() } },
+                                            onRename = { renameId = current.id }, onPin = { vm.togglePin(current.id) },
+                                            onFind = { find = find.copy(open = true) }, onDelete = { deleteId = current.id }
+                                        )
+                                    }
+                                    if (find.open) FindBar(find.query, { find = find.copy(query = it, messageId = null) }, index, hits.size,
+                                        previous = {
+                                            if (hits.isNotEmpty()) find = find.copy(messageId = hits[if (index <= 0) hits.lastIndex else index - 1])
+                                        },
+                                        next = {
+                                            if (hits.isNotEmpty()) find = find.copy(messageId = hits[(index + 1) % hits.size])
+                                        },
+                                        onClose = { find = ConversationFind(); focus.clearFocus() })
+                                }
+                            },
+                            bottomBar = { Spacer(Modifier.height(timelineDock)) },
+                            snackbarHost = { SnackbarHost(snackbar) }
+                        ) { bars ->
+                            if (current.messages.isNotEmpty()) {
+                                timelines.SaveableStateProvider(current.id) {
+                                    MessageList(vm, state, find.query, hits.getOrNull(index), find.jump, floatingBars = bars,
+                                        previewJumps = previewJumps,
+                                        composerBoundsInWindow = { chatPicker.composerBounds.takeUnless { covered } })
+                                }
+                            } else if (current.mode == Mode.Image && !state.modeLocked &&
+                                state.draft.text.isBlank() && state.draft.attachments.isEmpty()) {
+                                RecentImageConversations(
+                                    history = state.history,
+                                    onOpen = { id -> focus.clearFocus(); vm.openConversation(id) },
+                                    modifier = Modifier.fillMaxSize().padding(bars)
+                                )
                             }
-                        } else if (current.mode == Mode.Image && !state.modeLocked &&
-                            state.draft.text.isBlank() && state.draft.attachments.isEmpty()) {
-                            RecentImageConversations(
-                                history = state.history,
-                                onOpen = { id -> focus.clearFocus(); vm.openConversation(id) },
-                                modifier = Modifier.fillMaxSize().padding(bars)
-                            )
                         }
                     }
                 }
+                if (detailBackActive) ChatModelPickerBack(::pageBack)
             }
         }
     }
@@ -431,6 +477,7 @@ private fun Workspace(vm: HubViewModel) {
         }
     }
 
+    if (environmentSettings) PanelWindow({ environmentSettings = false }) { ContainerSettings(vm) { environmentSettings = false } }
     if (configure) ConfigureSheet(providers, current.mode) { configure = false }
     fun titleFor(id: String) = if (id == current.id) current.title else state.history.firstOrNull { it.id == id }?.title.orEmpty()
     assistantEditor?.let { id ->
@@ -441,7 +488,9 @@ private fun Workspace(vm: HubViewModel) {
     }
     renameId?.let { id ->
         var value by rememberSaveable(id) { mutableStateOf(titleFor(id)) }
-        AlertDialog(onDismissRequest = { renameId = null }, title = { Text(stringResource(R.string.drawer_rename)) }, text = {
+        // Let Material size the content without a second, platform-controlled wrap-content width.
+        AlertDialog(onDismissRequest = { renameId = null }, properties = DialogProperties(usePlatformDefaultWidth = false),
+            title = { Text(stringResource(R.string.drawer_rename)) }, text = {
             OutlinedTextField(value, { value = it }, label = { Text(stringResource(R.string.drawer_title)) }, singleLine = true)
         }, confirmButton = {
             TextButton(onClick = { vm.rename(id, value.trim()); renameId = null }, enabled = value.isNotBlank()) { Text(stringResource(R.string.settings_save)) }
