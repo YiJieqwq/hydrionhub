@@ -1,4 +1,8 @@
 <resources>
+    <string name="page_search_hint">搜索工具/条目</string>
+    <string name="page_search_previous">上一个匹配项</string>
+    <string name="page_search_next">下一个匹配项</string>
+    <string name="page_search_clear">清空搜索</string>
     <string name="context_usage_details">用量明细</string>
     <string name="context_request_timeline">请求时间轴</string>
     <string name="timeline_empty">这条回复没有已记录的请求时间点。</string>

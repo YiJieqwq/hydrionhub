@@ -894,72 +894,74 @@ class ComposerPanelJourneyTest {
         assertEquals("", ui.runOnIdle { vm.state.value.draft.text })
     }
 
-    @Test fun threadPagesFoldTheOneEditorAndOnlyItsTapReopensTheImeAfterHomeSettles() {
+    @Test fun sidePagesEditTheirOwnSearchAndLeaveTheHomeDraftSelectionAndViewportIntact() {
         fillTimeline()
-        val id = vm.state.value.current.id
-        val header = bounds("floating-header")
-        val clock = ui.mainClock
-        fun swipe(from: String, left: Boolean) = tag(from).performTouchInput {
-            if (left) swipeLeft() else swipeRight()
+        editor.performClick()
+        keyboard(250)
+        tag("message-timeline").performTouchInput {
+            swipe(Offset(centerX, height * .2f), Offset(centerX, height * .46f), 500)
         }
+        editor.performTextInputSelection(selection)
+        val anchor = ui.onAllNodes(SemanticsMatcher("message row") {
+            SemanticsProperties.TestTag in it.config && it.config[SemanticsProperties.TestTag].startsWith("message-turn-")
+        }, useUnmergedTree = true).fetchSemanticsNodes()
+            .first { it.boundsInRoot.top > bounds("floating-header").bottom && it.boundsInRoot.bottom < shell.top }
+        val anchorTag = anchor.config[SemanticsProperties.TestTag]
+        val originalY = drawn(anchorTag).top
+        val originalChat = vm.state.value.current.id
+        val hideAtEntry = hides
+        ui.openConversationInfo()
+        assertTrue(hides > hideAtEntry)
+        keyboard(0)
         for (timeline in listOf(false, true)) {
-            editor.performClick()
-            keyboard(250)
-            // Record a visible history row after scrolling away from the tail.
-            tag("message-timeline").performTouchInput {
-                swipe(Offset(centerX, height * .2f), Offset(centerX, height * .46f), 500)
-            }
-            val anchor = ui.onAllNodes(SemanticsMatcher("message") {
-                SemanticsProperties.TestTag in it.config && it.config[SemanticsProperties.TestTag].startsWith("message-turn-")
-            }, useUnmergedTree = true).fetchSemanticsNodes()
-                .first { it.boundsInRoot.top > header.bottom && it.boundsInRoot.bottom < shell.top }
-            val anchorTag = anchor.config[SemanticsProperties.TestTag]
-            editor.performTextInputSelection(selection)
-            assertEquals(selection, editor.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
-            val oldY = drawn(anchorTag).top
-            val editorId = tag("composer-capsule").fetchSemanticsNode().id
-            val hideAtEntry = hides
-            ui.openConversationInfo()
-            assertTrue("Side page requested IME hide", hides > hideAtEntry)
-            assertEquals(editorId, tag("composer-capsule").fetchSemanticsNode().id)
-            keyboard(0)
-            if (timeline) swipe("thread-info", true)
+            if (timeline) tag("header-next-page").performTouchInput { click() }
             val page = if (timeline) "thread-timeline" else "thread-info"
             tag(page).assertIsDisplayed()
-            assertEquals(header, bounds("floating-header"))
-            assertEquals(48f, shell.height / ui.density.density, 1.1f)
-            ui.onAllNodes(hasContentDescription("消息输入框") and isFocused()).assertCountEquals(0)
-            val before = shows
-            clock.autoAdvance = false
-            try {
-                tag("thread-return-to-editor").performTouchInput { click() }
-                var traveling = 0
-                repeat(75) {
-                    clock.advanceTimeByFrame()
-                    ui.waitForIdle()
-                    if (kotlin.math.abs(drawn("message-timeline").left) > 1f) {
-                        traveling++
-                        assertEquals("IME request before chat was back on screen", before, shows)
-                        ui.onAllNodes(hasContentDescription("消息输入框") and isFocused()).assertCountEquals(0)
-                    }
-                }
-                assertTrue("Observed intermediate pager frames", traveling > 0)
-                assertTrue("Tap requested the keyboard after paging home", shows > before)
-            } finally { clock.autoAdvance = true }
-            assertEquals(oldY, drawn(anchorTag).top, 1.5f)
+            val field = tag("page-search-editor")
+            val docked = shell
+            tag("page-search-icon").performTouchInput { click() }
+            field.assertIsFocused()
             keyboard(250)
-            editor.assertIsFocused().assertTextContains(draft)
-            assertEquals(selection, editor.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
-            assertEquals(oldY, drawn(anchorTag).top, 1.5f)
-            assertEquals(id, vm.state.value.current.id)
+            field.performTextReplacement("xy")
+            val single = shell
+            assertTrue("Opened wider than the parked editor", single.width > docked.width)
+            assertEquals("Typing a short search stays in one row", docked.height, single.height, 1f)
+            val compactEditor = bounds("page-search-editor")
+            val icon = bounds("page-search-icon")
+            val counter = bounds("page-search-count")
+            field.performTextReplacement("a long flower name ".repeat(7))
+            val stacked = shell
+            assertTrue("Wrap grows the composer upwards", stacked.height > single.height)
+            assertEquals(single.bottom, stacked.bottom, 1f)
+            assertTrue("Text moves onto its own upper row", bounds("page-search-editor").left < compactEditor.left &&
+                bounds("page-search-editor").top < icon.top)
+            assertEquals(icon, bounds("page-search-icon"))
+            assertEquals(counter, bounds("page-search-count"))
+            val longQuery = "petal ".repeat(180)
+            field.performTextReplacement(longQuery)
+            val capped = shell
+            field.performTextReplacement(longQuery + longQuery)
+            assertEquals("Multiline text scrolls at its height cap", capped, shell)
+            assertTrue(capped.height > stacked.height)
+            tag(page).assertIsDisplayed()
+            keyboard(0)
+            field.assertTextContains(longQuery + longQuery)
+            assertTrue("Query docks above navigation after IME hide", shell.bottom > single.bottom &&
+                shell.width < single.width && shell.height < capped.height)
+            println("$page search geometry (px), single=$single, wrapped=$stacked, at limit=$capped, parked=$shell")
+            ui.runOnIdle { assertEquals(draft, vm.state.value.draft.text) }
         }
-        ui.openConversationInfo()
-        keyboard(0)
-        val beforeSwipe = shows
-        swipe("thread-info", false)
+        val beforeHome = shows
+        tag("header-previous-page").performTouchInput { click() }
+        tag("header-previous-page").performTouchInput { click() }
         tag("thread-info").assertDoesNotExist()
         editor.assertIsNotFocused().assertTextContains(draft)
-        assertEquals(beforeSwipe, shows)
+        assertEquals(beforeHome, shows)
+        assertEquals(selection, editor.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+        editor.performClick()
+        keyboard(250)
+        assertEquals(originalY, drawn(anchorTag).top, 1.5f)
+        assertEquals(originalChat, vm.state.value.current.id)
     }
 
     @Test fun raisedPanelsKeepTheVisibleMessageAtItsWindowPositionThroughImeReturn() {

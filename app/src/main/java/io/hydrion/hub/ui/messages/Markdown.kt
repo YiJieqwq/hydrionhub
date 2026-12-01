@@ -30,6 +30,8 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.hydrion.hub.R
+import io.hydrion.hub.ui.LocalThreadPageSearch
+import io.hydrion.hub.ui.pageSearchTarget
 import io.hydrion.hub.ui.theme.HubShapes
 
 private fun AnnotatedString.Builder.markMatches(query: String, highlight: Color) {
@@ -127,33 +129,48 @@ private val headingLeads = floatArrayOf(1.3f, 1.35f, 1.4f, 1.45f, 1.45f, 1.45f)
 
 @Composable
 internal fun MarkdownBody(value: String, query: String, modifier: Modifier, body: TextStyle = MaterialTheme.typography.bodyLarge, chat: Boolean = false,
-    fragments: Map<Int, RichFragment> = emptyMap(), images: Map<Int, RichImage> = emptyMap()) {
+    fragments: Map<Int, RichFragment> = emptyMap(), images: Map<Int, RichImage> = emptyMap(), pageItem: String? = null) {
     val parsed = remember(value) { markdownBlocks(value) }
+    val search = LocalThreadPageSearch.current?.takeIf { pageItem != null && it.current?.id == pageItem }
+    val needle = search?.needle ?: query
+    val match = remember(parsed, search, needle) {
+        if (search == null) -1 else {
+            val firstLine = needle.lineSequence().first()
+            parsed.indexOfFirst { it.visibleText()?.contains(firstLine, ignoreCase = true) == true }.coerceAtLeast(0)
+        }
+    }
     SelectionContainer {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             parsed.forEachIndexed { index, block ->
-                val rich = fragments[index]
-                when (block) {
-                    is MarkdownBlock.Paragraph -> if (rich == null) Paragraph(block.value, query, body, chat)
-                        else RichBlock(rich, block, images, query, body)
-                    is MarkdownBlock.Heading -> {
-                        val style = if (chat) body.copy(fontSize = body.fontSize * headingScales[block.level - 1],
-                            lineHeight = headingLeads[block.level - 1].em) else if (block.level < 3)
-                            MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium
-                        val weight = if (!chat) FontWeight.SemiBold else if (block.level <= 3) FontWeight.Medium else FontWeight.Normal
-                        if (rich == null) Text(richText(block.value, query, chat), style = style, fontWeight = weight)
-                        else RichBlock(rich, block, images, query, style.copy(fontWeight = weight))
-                    }
-                    is MarkdownBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
-                        Spacer(Modifier.width(3.dp).fillMaxHeight().background(LocalMessageStyle.current.renderPalette.assistant.border.messageColor()))
-                        if (rich == null) Text(richText(block.value, query, chat), Modifier.padding(start = 12.dp), color = LocalContentColor.current, style = body)
-                        else Box(Modifier.padding(start = 12.dp)) { RichBlock(rich, block, images, query, body) }
-                    }
-                    is MarkdownBlock.Code -> if (rich == null) CodeBlock(block, query, chat) else RichBlock(rich, block, images, query, body)
-                    MarkdownBlock.Rule -> HorizontalDivider()
-                }
+                if (index == match && pageItem != null) Box(Modifier.fillMaxWidth().pageSearchTarget(pageItem)) {
+                    MarkdownPart(block, fragments[index], images, needle, body, chat)
+                } else MarkdownPart(block, fragments[index], images, query, body, chat)
             }
         }
+    }
+}
+
+@Composable
+private fun MarkdownPart(block: MarkdownBlock, rich: RichFragment?, images: Map<Int, RichImage>, query: String,
+    body: TextStyle, chat: Boolean) {
+    when (block) {
+        is MarkdownBlock.Paragraph -> if (rich == null) Paragraph(block.value, query, body, chat)
+            else RichBlock(rich, block, images, query, body)
+        is MarkdownBlock.Heading -> {
+            val style = if (chat) body.copy(fontSize = body.fontSize * headingScales[block.level - 1],
+                lineHeight = headingLeads[block.level - 1].em) else if (block.level < 3)
+                MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium
+            val weight = if (!chat) FontWeight.SemiBold else if (block.level <= 3) FontWeight.Medium else FontWeight.Normal
+            if (rich == null) Text(richText(block.value, query, chat), style = style, fontWeight = weight)
+            else RichBlock(rich, block, images, query, style.copy(fontWeight = weight))
+        }
+        is MarkdownBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
+            Spacer(Modifier.width(3.dp).fillMaxHeight().background(LocalMessageStyle.current.renderPalette.assistant.border.messageColor()))
+            if (rich == null) Text(richText(block.value, query, chat), Modifier.padding(start = 12.dp), color = LocalContentColor.current, style = body)
+            else Box(Modifier.padding(start = 12.dp)) { RichBlock(rich, block, images, query, body) }
+        }
+        is MarkdownBlock.Code -> if (rich == null) CodeBlock(block, query, chat) else RichBlock(rich, block, images, query, body)
+        MarkdownBlock.Rule -> HorizontalDivider()
     }
 }
 

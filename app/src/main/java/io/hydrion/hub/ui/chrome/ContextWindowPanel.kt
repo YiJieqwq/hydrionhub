@@ -39,6 +39,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.hydrion.hub.R
+import io.hydrion.hub.ui.LocalThreadPageSearch
+import io.hydrion.hub.ui.PageSearchItem
+import io.hydrion.hub.ui.pageSearchTarget
 import io.hydrion.hub.model.Message
 import io.hydrion.hub.model.isActive
 import io.hydrion.hub.model.visibleTextTokens
@@ -136,18 +139,40 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
     val exact = stringResource(R.string.context_used_of, usage.tokens?.let(numbers::exact) ?: unknown, limit?.let(numbers::exact) ?: unknownLimit)
     val share = usage.share(usage.tokens)?.let(numbers::share)
     val parts = remember(usage) { ContextPart.entries.filter { it != ContextPart.Unattributed || usage.count(it) != null } }
+    val heading = stringResource(R.string.context_window)
+    val reading = if (share == null) ratio else stringResource(R.string.context_used_share, ratio, share)
+    val source = stringResource(usage.sourceLabel)
+    val limitText = limit?.let(numbers::exact) ?: unknownLimit
+    val historyText = historyTokens?.let { "≈" + numbers.exact(it) } ?: unknown
+    val historyScope = stringResource(R.string.context_history_scope)
+    val search = LocalThreadPageSearch.current
+    if (search != null) {
+        val rows = buildList {
+            add(PageSearchItem("context-usage-summary", "$heading $reading $source"))
+            add(PageSearchItem("context-model-limit", stringResource(R.string.context_model_limit) + " " + limitText + " " + usage.modelName.orEmpty()))
+            add(PageSearchItem("context-visible-history", stringResource(R.string.context_visible_history) + " " + historyText + " " + historyScope))
+            for (part in parts) {
+                val amount = usage.count(part)
+                add(PageSearchItem("context-part-" + part.name, listOfNotNull(stringResource(part.label),
+                    amount?.let(numbers::count) ?: unknown, usage.share(amount)?.let(numbers::share)).joinToString(" ")))
+            }
+            if (onManage != null) add(PageSearchItem("context-manage", stringResource(R.string.context_management) + " " +
+                stringResource(R.string.context_manage_limit)))
+        }
+        SideEffect { search.publish(0, rows) }
+    }
     Column(Modifier.fillMaxWidth().summaryScrollbar(scroll, colors.onSurfaceVariant)
         .verticalScroll(scroll).padding(horizontal = 14.dp, vertical = 10.dp)) {
-        Column(Modifier.fillMaxWidth().testTag("context-usage-summary")
+        Column(Modifier.fillMaxWidth().pageSearchTarget("context-usage-summary").testTag("context-usage-summary")
             .clickable(role = Role.Button, onClickLabel = stringResource(R.string.context_usage_details), onClick = onUsage)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.context_window), Modifier.weight(1f), fontSize = 17.sp,
+                Text(heading, Modifier.weight(1f), fontSize = 17.sp,
                     lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
-                Text(if (share == null) ratio else stringResource(R.string.context_used_share, ratio, share),
+                Text(reading,
                     Modifier.weight(1.2f).semantics { stateDescription = exact }, fontSize = 14.sp, lineHeight = 18.sp,
                     textAlign = TextAlign.End, fontWeight = FontWeight.Medium, color = colors.onSurface)
             }
-            Text(stringResource(usage.sourceLabel), Modifier.fillMaxWidth(), style = MaterialTheme.typography.labelSmall,
+            Text(source, Modifier.fillMaxWidth(), style = MaterialTheme.typography.labelSmall,
                 color = if (usage.usesEstimate) colors.primary else colors.onSurfaceVariant, textAlign = TextAlign.End)
             Spacer(Modifier.height(8.dp))
             Canvas(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).testTag("context-segments")) {
@@ -164,14 +189,15 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
             }
         }
         Spacer(Modifier.height(6.dp))
-        ContextInfoRow(R.string.context_model_limit, limit?.let(numbers::exact) ?: unknownLimit, "context-model-limit", usage.modelName)
-        ContextInfoRow(R.string.context_visible_history, historyTokens?.let { "≈" + numbers.exact(it) } ?: unknown, "context-visible-history")
-        Text(stringResource(R.string.context_history_scope), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        ContextInfoRow(R.string.context_model_limit, limitText, "context-model-limit", usage.modelName)
+        ContextInfoRow(R.string.context_visible_history, historyText, "context-visible-history")
+        Text(historyScope, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
         Spacer(Modifier.height(6.dp))
         for (part in parts) {
             val amount = usage.count(part)
             val portion = usage.share(amount)
-            Row(Modifier.fillMaxWidth().heightIn(min = 24.dp).testTag("context-part-" + part.name).semantics(mergeDescendants = true) {},
+            Row(Modifier.fillMaxWidth().heightIn(min = 24.dp).pageSearchTarget("context-part-" + part.name)
+                .testTag("context-part-" + part.name).semantics(mergeDescendants = true) {},
                 verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.size(8.dp).background(part.color(dark), RoundedCornerShape(3.dp)))
                 Spacer(Modifier.width(6.dp))
@@ -185,7 +211,7 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
         }
         Spacer(Modifier.height(4.dp))
         if (onManage != null) {
-            Row(Modifier.fillMaxWidth().clip(HubShapes.Small).clickable(role = Role.Button, onClick = onManage)
+            Row(Modifier.fillMaxWidth().pageSearchTarget("context-manage").clip(HubShapes.Small).clickable(role = Role.Button, onClick = onManage)
                 .heightIn(min = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.AccountTree, null, Modifier.size(19.dp), tint = colors.onSurface)
                 Spacer(Modifier.width(10.dp))
@@ -301,7 +327,7 @@ private fun ContextInfoRow(label: Int, value: String, tag: String, detail: Strin
 
 @Composable
 internal fun ContextInfoRow(label: String, value: String, tag: String, detail: String? = null) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 24.dp).testTag(tag).semantics(mergeDescendants = true) {},
+    Row(Modifier.fillMaxWidth().heightIn(min = 24.dp).pageSearchTarget(tag).testTag(tag).semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 8.dp)) {
             Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)

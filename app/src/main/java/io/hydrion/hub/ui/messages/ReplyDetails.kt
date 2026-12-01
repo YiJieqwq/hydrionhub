@@ -59,6 +59,9 @@ import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import io.hydrion.hub.R
+import io.hydrion.hub.ui.LocalThreadPageSearch
+import io.hydrion.hub.ui.pageSearchTarget
+import android.content.res.Resources
 import io.hydrion.hub.model.*
 import io.hydrion.hub.provider.chatProtocol
 import io.hydrion.hub.provider.route
@@ -188,22 +191,9 @@ internal fun ReplyTimeline(msg: Message, query: String, chatId: String? = null, 
     separateUnordered: Boolean = false) {
     var selected by rememberSaveable(msg.id) { mutableStateOf<Int?>(null) }
     var expansions by rememberSaveable(msg.id, query) { mutableStateOf(mapOf<Int, Boolean>()) }
-    val calls = remember(msg.toolCalls) {
-        // Legacy records without a protocol slot keep the same negative key across updates.
-        msg.toolCalls.withIndex().associate { (i, call) -> (call.slot ?: -1 - i) to call }
-    }
+    val calls = remember(msg.toolCalls) { msg.toolSlots() }
     val blocks = remember(msg.replySteps, msg.text, msg.thought, calls, msg.status.isActive, separateUnordered) {
-        val resolved = msg.replyBlocks(calls)
-        if (!separateUnordered) resolved else buildList {
-            val steps = resolved.filterIsInstance<ReplyBlock.Chain>().flatMap { it.steps }
-            val recorded = steps.filterIsInstance<ReplyStep.Tool>().mapTo(mutableSetOf()) { it.slot }
-            for (step in steps) add(ReplyBlock.Chain(listOf(step)))
-            // Missing references do not erase a stored record or give it a position in the body.
-            for (slot in calls.keys - recorded) add(ReplyBlock.Chain(listOf(ReplyStep.Tool(slot))))
-            if (msg.thought.isNotBlank() && steps.none { it is ReplyStep.Thought }) {
-                add(ReplyBlock.Chain(listOf(ReplyStep.Thought(0, 0, 0, msg.thought.length))))
-            }
-        }
+        msg.displayBlocks(calls, separateUnordered)
     }
     val forms = if (inbox != null && msg.status.isActive && calls.values.any { it.name == ASK_USER }) {
         val pending by inbox.pending.collectAsStateWithLifecycle()
@@ -215,12 +205,12 @@ internal fun ReplyTimeline(msg: Message, query: String, chatId: String? = null, 
     val liveThought = if (msg.remoteModel != null && msg.status.isActive)
         (blocks.lastOrNull() as? ReplyBlock.Chain)?.steps?.lastOrNull() as? ReplyStep.Thought else null
     if (separateUnordered) {
-        if (msg.text.isNotBlank()) AssistantBody(msg.text, query, Mode.Chat)
+        if (msg.text.isNotBlank()) AssistantBody(msg.text, query, Mode.Chat, pageItem = "${msg.id}:body:0")
         Text(stringResource(R.string.timeline_unordered), style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     msg.tool?.let { name ->
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.pageSearchTarget("${msg.id}:local"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Icon(painterResource(replyToolIcon(name)), null, Modifier.size(14.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(stringResource(R.string.turn_local_tool), style = MaterialTheme.typography.labelSmall)
@@ -232,19 +222,21 @@ internal fun ReplyTimeline(msg: Message, query: String, chatId: String? = null, 
     for ((index, block) in blocks.withIndex()) when (block) {
         is ReplyBlock.Body -> {
             val fragments = plan?.bodies?.get(index)
-            if (plan == null || graphics == null || fragments == null) AssistantBody(block.text, query, Mode.Chat)
+            val target = "${msg.id}:body:${block.start}"
+            if (plan == null || graphics == null || fragments == null) AssistantBody(block.text, query, Mode.Chat, pageItem = target)
             else if (plan.items.isNotEmpty() && index == plan.bodies.keys.first()) BoxWithConstraints {
-                AssistantBody(block.text, query, Mode.Chat, fragments, graphics.entries)
+                AssistantBody(block.text, query, Mode.Chat, fragments, graphics.entries, target)
                 RichRenderHost(plan, (maxWidth.value / LocalDensity.current.fontScale).toInt(), graphics)
-            } else AssistantBody(block.text, query, Mode.Chat, fragments, graphics.entries)
+            } else AssistantBody(block.text, query, Mode.Chat, fragments, graphics.entries, target)
         }
         is ReplyBlock.Chain -> key(msg.id, block.steps.first().slot, block.steps.first() is ReplyStep.Thought) {
-            ReplyToolChain(block, calls, query, msg.thought, forms.keys, answerCard = { call ->
+            ReplyToolChain(msg.id, block, calls, query, msg.thought, forms.keys, answerCard = { call ->
                 if (inbox != null) AskUserCard(call, forms[call.slot], inbox)
             }, openRecord = { selected = it }) { step, index, count ->
                 val detail = remember(msg.thought, step.start, step.end) { msg.thought.substring(step.start, step.end) }
                 val open = expansions[step.slot] ?: (step == liveThought || (query.isNotEmpty() && detail.contains(query, ignoreCase = true)))
                 TimelineStep(R.drawable.thinking_idea, stringResource(R.string.turn_thinking), query, index, count,
+                    modifier = Modifier.pageSearchTarget(step.pageItemId(msg.id)),
                     observedMs = step.observedMs, detail = detail, open = open, toggle = { expansions = expansions + (step.slot to !open) })
             }
         }
@@ -284,7 +276,7 @@ private val replyCardWidth = Modifier.fillMaxWidth().layout { measurable, constr
 }
 
 @Composable
-private fun ReplyToolChain(block: ReplyBlock.Chain, calls: Map<Int, ReplyToolCall>, query: String, thought: String, pendingSlots: Set<Int>,
+private fun ReplyToolChain(replyId: String, block: ReplyBlock.Chain, calls: Map<Int, ReplyToolCall>, query: String, thought: String, pendingSlots: Set<Int>,
     answerCard: @Composable (ReplyToolCall) -> Unit, openRecord: (Int) -> Unit,
     thoughtRow: @Composable (ReplyStep.Thought, Int, Int) -> Unit) {
     val hasThought = block.steps.any { it is ReplyStep.Thought }
@@ -301,6 +293,11 @@ private fun ReplyToolChain(block: ReplyBlock.Chain, calls: Map<Int, ReplyToolCal
             }
         } ?: tail
     }
+    val search = LocalThreadPageSearch.current
+    val target = search?.current?.id
+    if (target != null) LaunchedEffect(target, search.visit) {
+        if (block.steps.take(hidden).any { it.pageItemId(replyId) == target }) expanded = true
+    }
     val start = if (expanded) 0 else hidden
     val count = block.steps.size - start
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -316,6 +313,7 @@ private fun ReplyToolChain(block: ReplyBlock.Chain, calls: Map<Int, ReplyToolCal
                         when (step) {
                             is ReplyStep.Thought -> thoughtRow(step, index, count)
                             is ReplyStep.Tool -> RecordedToolStep(calls.getValue(step.slot), step.observedMs, query, index, count,
+                                modifier = Modifier.pageSearchTarget(step.pageItemId(replyId)),
                                 answerCard = answerCard, openRecord = { openRecord(step.slot) })
                         }
                     }
@@ -325,19 +323,24 @@ private fun ReplyToolChain(block: ReplyBlock.Chain, calls: Map<Int, ReplyToolCal
     }
 }
 
+internal fun ReplyToolCall.stepTitle(resources: Resources): String {
+    val argument = titleArgument()
+    return when {
+        name == ASK_USER -> resources.getString(R.string.panel_ask_user)
+        argument != null -> resources.getString(if (name in shellToolNames) R.string.turn_shell_title else R.string.turn_search_title, argument)
+        else -> name.ifBlank { resources.getString(R.string.turn_unnamed_tool) }
+    }
+}
+
 @Composable
 private fun RecordedToolStep(call: ReplyToolCall, observedMs: Long?, query: String, index: Int, count: Int,
-    answerCard: @Composable (ReplyToolCall) -> Unit, openRecord: () -> Unit) {
+    modifier: Modifier, answerCard: @Composable (ReplyToolCall) -> Unit, openRecord: () -> Unit) {
     val asking = call.name == ASK_USER
-    val argument = remember(call.name, call.arguments) { call.titleArgument() }
-    val label = when {
-        asking -> stringResource(R.string.panel_ask_user)
-        argument != null -> stringResource(if (call.name in shellToolNames) R.string.turn_shell_title else R.string.turn_search_title, argument)
-        else -> call.name.ifBlank { stringResource(R.string.turn_unnamed_tool) }
-    }
+    val resources = androidx.compose.ui.platform.LocalContext.current.resources
+    val label = remember(call.name, call.arguments, LocalConfiguration.current) { call.stepTitle(resources) }
     val icon = remember(call.name, call.arguments) { replyToolIcon(call.name, call.arguments) }
     val shell = remember(call.name, call.result) { call.shellPreview() }
-    TimelineStep(icon, label, query, index, count, status = stringResource(toolStatus(call.state)), observedMs = observedMs,
+    TimelineStep(icon, label, query, index, count, modifier = modifier, status = stringResource(toolStatus(call.state)), observedMs = observedMs,
         showStatusWithTime = call.state != ToolCallState.Completed, detail = call.result.takeUnless { asking }, shell = shell,
         open = !asking && call.result != null, toggle = openRecord)
     if (asking) Box(Modifier.stepContinuation(index + 1 < count)) { answerCard(call) }
@@ -401,7 +404,7 @@ private fun ExpandingCardBody(visible: Boolean, content: @Composable () -> Unit)
 @Composable
 private fun TimelineStep(@DrawableRes icon: Int, label: String, query: String, index: Int, count: Int,
     status: String? = null, observedMs: Long? = null, showStatusWithTime: Boolean = false, detail: String? = null, shell: ShellPreview? = null,
-    open: Boolean = false, toggle: (() -> Unit)? = null) {
+    modifier: Modifier = Modifier, open: Boolean = false, toggle: (() -> Unit)? = null) {
     val ink = LocalContentColor.current
     val dark = LocalMessageStyle.current.tone == MessageTone.Dark
     val line = ink.copy(alpha = .16f)
@@ -416,7 +419,7 @@ private fun TimelineStep(@DrawableRes icon: Int, label: String, query: String, i
         interactionSource = null, indication = StepIndication, role = UiRole.Button,
         onClickLabel = if (status != null) stringResource(R.string.turn_tool_details) else null, onClick = toggle
     ).then(if (rowState != null) Modifier.semantics { stateDescription = rowState } else Modifier)
-    Row(Modifier.fillMaxWidth().drawBehind {
+    Row(modifier.fillMaxWidth().drawBehind {
         val x = stepAxisX()
         val middle = size.height / 2
         val cut = stepNodeSize.toPx() / 2

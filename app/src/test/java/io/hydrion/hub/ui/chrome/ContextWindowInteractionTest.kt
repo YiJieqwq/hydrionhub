@@ -93,9 +93,20 @@ class ContextWindowFixture : Application() {
                 rich.copy(id = "axis-continue", text = "Continuation with a second observation about the flowers in the garden.", thought = "", toolCalls = emptyList(),
                     replySteps = emptyList(), continuesAssistant = true), q2, legacy))
         val longThread = sample.copy(id = "long-thread", title = "Long fixture")
+        val searchable = sample.copy(id = "search-thread", title = "Wildflower journal", messages = (1..22).flatMap { n ->
+            val prompt = Message(id = "find-q$n", role = Role.User, text = "Journal day $n")
+            val tools = if (n == 18 || n == 22) listOf("petal_lookup_petal_lookup", "stem", "leaf", "soil") else emptyList()
+            val before = if (tools.isEmpty()) "Field note $n." else (1..27).joinToString("\n\n") { "Field note $n, paragraph $it." }
+            val calls = tools.mapIndexed { slot, name -> ReplyToolCall(name, ToolCallState.Completed, before.length,
+                arguments = """{"private":"hidden-fixture-sentinel"}""", slot = slot) }
+            val reply = Message(id = "find-a$n", role = Role.Assistant, replyTo = prompt.id,
+                text = before + if (tools.isEmpty()) "" else " Later that day.", toolCalls = calls,
+                replySteps = calls.indices.map { ReplyStep.Tool(it) })
+            listOf(prompt, reply)
+        })
         val lost = sample.copy(id = "missing-binding", title = "Missing binding", environmentId = "00000000-0000-4000-8000-000000000001")
         val owner = LocalAssistant.Default.copy(chatModel = sample.modelRoutes?.get(Mode.Chat))
-        HistoryFile(this).save(SavedWorkspace(history = listOf(sample, over, unknown, totalOnly, axis, lost, longThread),
+        HistoryFile(this).save(SavedWorkspace(history = listOf(sample, over, unknown, totalOnly, axis, lost, longThread, searchable),
             drafts = mapOf(sample.id to Draft(text = "Existing draft")), assistants = listOf(owner), lastThreads = mapOf(owner.id to sample.id)))
     }
 }
@@ -198,6 +209,72 @@ class ContextWindowInteractionTest {
     private fun tapChip() = chip().performTouchInput { click() }
     private fun back() = screen.runOnIdle { screen.activity.onBackPressedDispatcher.onBackPressed() }
     private fun model() = ViewModelProvider(fixtureOwner)[HubViewModel::class.java]
+
+    @Test fun sideSearchFindsOriginalRowsAndRevealsOffscreenToolsInTheirOwnTurns() {
+        openFixture("search-thread")
+        val original = screen.runOnIdle { model().state.value.current.messages }
+        screen.openConversationInfo()
+        val field = tag("page-search-editor")
+        val count = tag("page-search-count")
+        val parts = screen.onAllNodes(SemanticsMatcher("context categories") {
+            it.config.getOrElseNullable(SemanticsProperties.TestTag) { null }?.startsWith("context-part-") == true
+        }, useUnmergedTree = true).fetchSemanticsNodes().size
+        count.assertTextEquals((12 + parts).toString())
+        tag("chat-tools-group:environment").performScrollTo().performTouchInput { click() }
+        field.performClick().assertIsFocused()
+        keyboard(240)
+        val files = screen.activity.getString(io.hydrion.hub.R.string.panel_files)
+        field.performTextReplacement(files)
+        count.assertTextEquals("1/1")
+        tag("page-match:env:Files").assertIsDisplayed()
+        tag("thread-info").assertIsDisplayed()
+        back()
+        keyboard(0)
+        field.assertIsNotFocused().assertTextContains(files)
+
+        tag("header-next-page").performTouchInput { click() }
+        tag("thread-timeline").assertIsDisplayed()
+        // 22 prompts, 24 body blocks and eight calls, including calls in uncomposed cards.
+        count.assertTextEquals("54")
+        tag("timeline-turn-find-q18").assertDoesNotExist()
+        field.performClick()
+        keyboard(240)
+        field.performTextReplacement("PETAL_LOOKUP")
+        fun verify(n: Int, position: Int) {
+            count.assertTextEquals("$position/2")
+            val hit = tag("page-match:find-a$n:tool:0").assertIsDisplayed()
+            hit.assert(hasAnyDescendant(hasText("petal_lookup_petal_lookup")))
+            val bounds = hit.fetchSemanticsNode().boundsInWindow
+            assertTrue("Tool target is on the original list and above the search field",
+                bounds.height > 12 && bounds.bottom <= tag("composer-capsule").fetchSemanticsNode().boundsInWindow.top + 1)
+            screen.onNode(hasAnyAncestor(hasTestTag("timeline-turn-find-q$n")) and hasText("#$n,", substring = true),
+                useUnmergedTree = true).assertExists()
+            field.assertIsFocused()
+        }
+        verify(18, 1)
+        screen.onNodeWithContentDescription("Next match").performTouchInput { click() }
+        verify(22, 2)
+        screen.onNodeWithContentDescription("Previous match").performTouchInput { click() }
+        verify(18, 1)
+        field.performTextReplacement("paragraph 26")
+        count.assertTextEquals("1/2")
+        screen.onNode(hasText("Field note 18, paragraph 26.") and hasAnyAncestor(hasTestTag("page-match:find-a18:body:0")),
+            useUnmergedTree = true).assertIsDisplayed()
+        field.performTextReplacement("hidden-fixture-sentinel")
+        count.assertTextEquals("0/0")
+        screen.onNodeWithContentDescription("Next match").assertIsNotEnabled()
+        screen.onNodeWithContentDescription("Clear search").performTouchInput { click() }
+        count.assertTextEquals("54")
+        assertEquals("", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        screen.onNode(hasText("Search tools/items") and hasAnyAncestor(hasTestTag("page-search-editor")),
+            useUnmergedTree = true).assertIsDisplayed()
+        tag("thread-timeline-list").performScrollToIndex(3)
+        screen.onNodeWithText("Journal day 4", useUnmergedTree = true).assertIsDisplayed()
+        tag("header-previous-page").performTouchInput { click() }
+        field.assertTextContains(files)
+        count.assertTextEquals("1/1")
+        screen.runOnIdle { assertEquals(original, model().state.value.current.messages) }
+    }
     private fun systemScale(scale: Float) = ReflectionHelpers.callStaticMethod<Any?>(ValueAnimator::class.java, "setDurationScale",
         ReflectionHelpers.ClassParameter.from(Float::class.javaPrimitiveType, scale))
     private fun openFixture(id: String) {

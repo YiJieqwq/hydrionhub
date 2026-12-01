@@ -26,6 +26,9 @@ import io.hydrion.hub.model.ManualPanelTool
 import io.hydrion.hub.model.WorkspaceLoad
 import io.hydrion.hub.model.Mode
 import io.hydrion.hub.model.canAskUser
+import io.hydrion.hub.ui.LocalThreadPageSearch
+import io.hydrion.hub.ui.PageSearchItem
+import io.hydrion.hub.ui.pageSearchTarget
 import io.hydrion.hub.ui.settings.assistantFeatureDirectory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -238,29 +241,45 @@ internal fun WorkspaceEnvironmentDetails(vm: HubViewModel, query: String = "", m
         Entry(HostToolPage.Permissions, R.drawable.lucide_shield, stringResource(if (denied) R.string.panel_deny else R.string.panel_ask), canUse)
     ).filter { it.page != HostToolPage.Settings || management }
     val workTitle = stringResource(R.string.panel_work)
+    val permissionHelp = stringResource(if (denied) R.string.panel_permission_deny_detail else R.string.panel_permission_ask_detail)
+    val search = LocalThreadPageSearch.current
+    val inlinePages = setOf(HostToolPage.Settings, HostToolPage.Files, HostToolPage.Terminal)
+    if (search != null) {
+        val rows = buildList {
+            add(PageSearchItem("env:heading", workTitle))
+            envRows.forEach { entry ->
+                val label = stringResource(entry.page.label)
+                val detail = entry.detail.takeUnless { entry.page in inlinePages }
+                add(PageSearchItem("env:" + entry.page.name, listOfNotNull(label, detail,
+                    permissionHelp.takeIf { entry.page == HostToolPage.Permissions }).joinToString(" ")))
+            }
+        }
+        SideEffect { search.publish(1, rows) }
+    }
     val work = matchingEntries(query, workTitle, envRows)
     val browsing = query.isEmpty()
     var destination by remember(chat.id, chat.assistantId, chat.environmentId) { mutableStateOf<HostToolPage?>(null) }
     fun show(page: HostToolPage) { destination = page }
-    PanelSection("environment", workTitle, selectedName, work.isNotEmpty(), true, !browsing, summaryOnCollapseOnly = true) {
+    PanelSection("environment", workTitle, selectedName, work.isNotEmpty(), true, !browsing, summaryOnCollapseOnly = true,
+        headerModifier = Modifier.pageSearchTarget("env:heading"),
+        revealItem = search?.current?.id?.takeIf { it.startsWith("env:") && it != "env:heading" }?.let { "$it:${search.visit}" }) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (entry in work) {
                 val page = entry.page
                 val title = stringResource(page.label)
                 if (browsing && page == HostToolPage.Environment) {
                     PanelToolRow(selectedName, entry.icon, enabled = entry.enabled, id = page.name,
-                        chevron = false, compactActions = true, controls = {
+                        chevron = false, compactActions = true, modifier = Modifier.pageSearchTarget("env:" + page.name), controls = {
                             for (action in envRows.filter { it.page == HostToolPage.Files || it.page == HostToolPage.Terminal ||
                                 it.page == HostToolPage.Settings }) {
-                                InlinePanelAction(stringResource(action.page.label), action.icon, action.enabled, action.page.name) { show(action.page) }
+                                InlinePanelAction(stringResource(action.page.label), action.icon, action.enabled, action.page.name,
+                                    Modifier.pageSearchTarget("env:" + action.page.name)) { show(action.page) }
                             }
                         }) { show(page) }
-                } else if (!browsing || page !in setOf(HostToolPage.Settings, HostToolPage.Files, HostToolPage.Terminal)) {
-                    val explanation = if (page == HostToolPage.Permissions)
-                        stringResource(if (denied) R.string.panel_permission_deny_detail else R.string.panel_permission_ask_detail)
-                    else null
+                } else if (!browsing || page !in inlinePages) {
+                    val explanation = permissionHelp.takeIf { page == HostToolPage.Permissions }
                     PanelToolRow(title, entry.icon, explanation, entry.enabled, page.name,
-                        value = entry.detail) { show(page) }
+                        value = entry.detail, modifier = Modifier.pageSearchTarget("env:" + page.name)) { show(page) }
                 }
             }
         }

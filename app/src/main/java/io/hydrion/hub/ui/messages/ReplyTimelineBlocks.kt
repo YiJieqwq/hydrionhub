@@ -6,8 +6,26 @@ import io.hydrion.hub.model.ReplyToolCall
 import io.hydrion.hub.model.isActive
 
 internal sealed interface ReplyBlock {
-    data class Body(val text: String) : ReplyBlock
+    data class Body(val text: String, val start: Int = 0) : ReplyBlock
     data class Chain(val steps: List<ReplyStep>, val unplaced: Boolean = false) : ReplyBlock
+}
+
+internal fun Message.toolSlots() = toolCalls.withIndex().associate { (index, call) -> (call.slot ?: -1 - index) to call }
+
+internal fun ReplyStep.pageItemId(reply: String) = if (this is ReplyStep.Tool) "$reply:tool:$slot" else "$reply:thought:$slot"
+
+internal fun Message.displayBlocks(calls: Map<Int, ReplyToolCall>, separateUnordered: Boolean): List<ReplyBlock> {
+    val resolved = replyBlocks(calls)
+    if (!separateUnordered) return resolved
+    return buildList {
+        val steps = resolved.filterIsInstance<ReplyBlock.Chain>().flatMap { it.steps }
+        val recorded = steps.filterIsInstance<ReplyStep.Tool>().mapTo(mutableSetOf()) { it.slot }
+        for (step in steps) add(ReplyBlock.Chain(listOf(step)))
+        // Display each surviving legacy record without asserting a position in the body.
+        for (slot in calls.keys - recorded) add(ReplyBlock.Chain(listOf(ReplyStep.Tool(slot))))
+        if (thought.isNotBlank() && steps.none { it is ReplyStep.Thought })
+            add(ReplyBlock.Chain(listOf(ReplyStep.Thought(0, 0, 0, thought.length))))
+    }
 }
 
 internal fun Message.replyBlocks(calls: Map<Int, ReplyToolCall>): List<ReplyBlock> {
@@ -35,14 +53,15 @@ internal fun Message.replyBlocks(calls: Map<Int, ReplyToolCall>): List<ReplyBloc
         var chain = mutableListOf<ReplyStep>()
         var cursor = 0
         fun emitBody(end: Int) {
-            val body = text.substring(cursor, end)
+            val start = cursor
+            val body = text.substring(start, end)
             cursor = end
             if (body.isBlank()) return
             if (chain.isNotEmpty()) {
                 add(ReplyBlock.Chain(chain))
                 chain = mutableListOf()
             }
-            add(ReplyBlock.Body(body))
+            add(ReplyBlock.Body(body, start))
         }
         for ((offset, steps) in placed) {
             emitBody(offset)

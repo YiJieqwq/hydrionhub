@@ -133,6 +133,7 @@ import io.hydrion.hub.ui.messages.rememberGeneratedPreview
 import io.hydrion.hub.ui.theme.HubShapes
 import io.hydrion.hub.ui.theme.HubStyle
 import io.hydrion.hub.ui.theme.capsuleEdge
+import io.hydrion.hub.ui.ThreadPageSearch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
@@ -209,6 +210,7 @@ internal fun HubComposer(
     toolsAvailable: Boolean = true,
     allowImeReturn: Boolean = true,
     onSidePage: Boolean = false,
+    pageSearch: ThreadPageSearch? = null,
     returnToChat: (TextFieldValue) -> Unit = {},
     chatPicker: ChatModelPickerState? = null,
     modelEditorBridge: ModelEditorComposerBridge? = null,
@@ -280,6 +282,12 @@ internal fun HubComposer(
     }
     val parkedInput = remember(onSidePage) { editorValue.copy(composition = null).takeIf { onSidePage } }
     LaunchedEffect(onSidePage) { if (onSidePage) collapse() }
+    if (pageSearch != null) {
+        // Park the draft and its selection before detaching the chat editor's IME session.
+        SideEffect { if (parkedInput != null && parkedInput.text == draft.text) fieldValue = parkedInput }
+        key(pageSearch) { PageSearchComposer(pageSearch) }
+        return
+    }
     var raisedDraft by remember(state.current.id, state.current.mode) { mutableStateOf<PanelEditorReturn?>(null) }
     val returningToEditor = !panelRequested && raisedDraft != null && (panelClock?.nearEditor != false || !morphingEditor)
     var requestedDraftFocus by remember(state.current.id, state.current.mode) { mutableStateOf(false) }
@@ -470,11 +478,11 @@ internal fun HubComposer(
         }
     }
     // An empty folded chat uses the same physical bottom and side margin. Keep the parked draft's dock.
-    val restingInset = if (chat) lerp(34.dp, 35.dp, rowGate) else 35.dp
+    val restingInset = if (chat) ChatFieldMetrics.restingInset(rowGate) else 35.dp
     val expandedSide = if (chat) HubStyle.ExpandedChatComposerInset else 12.25.dp
     val normalSide = lerp(restingInset, expandedSide, expansion)
     // Bottom insets have already been consumed by the host. A parked draft keeps its dock.
-    val compactGap = (restingInset - with(density) { nav.toDp() }).coerceAtLeast(8.dp)
+    val compactGap = ChatFieldMetrics.dockGap(restingInset, with(density) { nav.toDp() })
     val normalGap = lerp(compactGap, 12.25.dp, expansion)
     var lastEditorSide by remember { mutableStateOf(normalSide) }
     var lastEditorGap by remember { mutableStateOf(normalGap) }
@@ -509,7 +517,7 @@ internal fun HubComposer(
             parkedDraft = hasContent && !imeActive && !hardwareOnly
         }
     }
-    val foldedHeight = if (chat) 48.dp else FoldedEditorMinHeight
+    val foldedHeight = if (chat) ChatFieldMetrics.SingleRowHeight else FoldedEditorMinHeight
     val editorMinHeight = lerp(foldedHeight, 46.5.dp, toolbar)
     val controlRowHeight = 47.75.dp
     val editorTextStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp)
@@ -619,7 +627,7 @@ internal fun HubComposer(
                                         letterSpacing = if (chat) 0.1.sp else editorTextStyle.letterSpacing,
                                     ),
                                     cursorBrush = SolidColor(colors.primary),
-                                    maxLines = if (!onSidePage && (hasContent || focused)) 5 else 1,
+                                    maxLines = if (!onSidePage && (hasContent || focused)) ChatFieldMetrics.MaxLines else 1,
                                     decorationBox = { editor ->
                                         Box(Modifier.fillMaxWidth()
                                             .trackPickerEditor(chatPicker)

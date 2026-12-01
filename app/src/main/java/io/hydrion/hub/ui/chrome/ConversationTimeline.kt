@@ -1,10 +1,12 @@
 package io.hydrion.hub.ui.chrome
 
+import android.content.res.Resources
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -16,6 +18,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role as UiRole
 import androidx.compose.ui.semantics.stateDescription
@@ -36,6 +40,14 @@ import io.hydrion.hub.ui.messages.ReplyTimeline
 import io.hydrion.hub.ui.messages.ReplyAvatar
 import io.hydrion.hub.ui.messages.replyPlainText
 import io.hydrion.hub.ui.messages.replyBlocks
+import io.hydrion.hub.ui.messages.displayBlocks
+import io.hydrion.hub.ui.messages.pageItemId
+import io.hydrion.hub.ui.messages.stepTitle
+import io.hydrion.hub.ui.messages.toolSlots
+import io.hydrion.hub.ui.LocalThreadPageSearch
+import io.hydrion.hub.ui.PageSearchItem
+import io.hydrion.hub.ui.ThreadPageSearch
+import io.hydrion.hub.ui.pageSearchTarget
 import io.hydrion.hub.ui.messages.shellToolNames
 import io.hydrion.hub.ui.theme.HubShapes
 import java.time.Instant
@@ -65,7 +77,7 @@ private fun Message.timelineEvents(): List<TimelineEvent> {
     val unknown = TimelineEvent(R.string.timeline_unordered, unknownColor)
     val thoughtEvent = TimelineEvent(R.string.turn_thinking, thoughtColor)
     val body = TimelineEvent(R.string.timeline_reply, replyColor)
-    val calls = toolCalls.withIndex().associate { (i, call) -> (call.slot ?: -1 - i) to call }
+    val calls = toolSlots()
     if (replySteps.isEmpty()) {
         if (thought.isNotBlank()) {
             return if (text.isBlank() && calls.isEmpty() && tool == null) listOf(thoughtEvent) else listOf(unknown)
@@ -102,6 +114,8 @@ private fun Message.timelineEvents(): List<TimelineEvent> {
 
 private data class TimelineTurn(val prompt: Message?, val replies: List<Message>) {
     val first: Message get() = prompt ?: replies.first()
+    val label: String get() = prompt?.text?.takeUnless { it.isBlank() } ?: prompt?.attachments?.firstOrNull()?.name.orEmpty()
+    val headingId: String get() = "${first.id}:heading"
 }
 
 // The visible message sequence already reflects version selection. Assistant continuations stay with their prompt.
@@ -118,6 +132,27 @@ private fun List<Message>.timelineTurns(): List<TimelineTurn> = buildList {
 
 private val turnDate = DateTimeFormatter.ofPattern("yy/MM/dd, hh:mm a", Locale.US)
 private val whitespace = Regex("""\s+""")
+
+private fun TimelineTurn.searchItems(number: Int, stamp: String, resources: Resources): List<PageSearchItem> = buildList {
+    fun addItem(id: String, text: String) { if (text.isNotBlank()) add(PageSearchItem(id, text, first.id)) }
+    addItem(headingId, "$label #$number, $stamp")
+    for (reply in replies) {
+        val calls = reply.toolSlots()
+        val unordered = reply.timelineEvents().firstOrNull()?.label == R.string.timeline_unordered
+        if (unordered) addItem("${reply.id}:body:0", replyPlainText(reply.text))
+        reply.tool?.let { addItem("${reply.id}:local", it) }
+        for (block in reply.displayBlocks(calls, unordered)) when (block) {
+            is ReplyBlock.Body -> addItem("${reply.id}:body:${block.start}", replyPlainText(block.text))
+            is ReplyBlock.Chain -> for (step in block.steps) {
+                val label = when (step) {
+                    is ReplyStep.Thought -> resources.getString(R.string.turn_thinking)
+                    is ReplyStep.Tool -> calls[step.slot]?.let { it.name + " " + it.stepTitle(resources) }.orEmpty()
+                }
+                addItem(step.pageItemId(reply.id), label)
+            }
+        }
+    }
+}
 
 private fun TimelineTurn.preview(): String = buildString {
     for (reply in replies) {
@@ -145,10 +180,35 @@ private fun Modifier.turnAxis(events: List<TimelineEvent>, last: Boolean) = draw
 }
 
 @Composable
+private fun PublishTimelineItems(turns: List<TimelineTurn>, zone: ZoneId, search: ThreadPageSearch) {
+    val config = LocalConfiguration.current
+    val resources = LocalContext.current.resources
+    val byTurn = turns.mapIndexed { i, turn ->
+        key(turn.first.id) {
+            remember(turn, i, config, zone) {
+                val stamp = turnDate.withZone(zone).format(Instant.ofEpochMilli(turn.first.createdAt))
+                turn.searchItems(i + 1, stamp, resources)
+            }
+        }
+    }
+    val items = remember(byTurn) { byTurn.flatten() }
+    SideEffect { search.publish(0, items) }
+}
+
+@Composable
 internal fun ConversationTimeline(chat: Conversation, assistant: LocalAssistant?, inbox: AskUserInbox) {
     val turns = remember(chat.messages) { chat.messages.timelineTurns() }
     val colors = MaterialTheme.colorScheme
-    LazyColumn(Modifier.fillMaxSize().testTag("thread-timeline-list"),
+    val list = rememberLazyListState()
+    val search = LocalThreadPageSearch.current
+    val zone = ZoneId.systemDefault()
+    if (search != null) PublishTimelineItems(turns, zone, search)
+    val hit = search?.current
+    val index = remember(turns, hit?.turn) { turns.indexOfFirst { it.first.id == hit?.turn } }
+    LaunchedEffect(hit?.id, index, search?.visit) {
+        if (index >= 0 && list.layoutInfo.visibleItemsInfo.none { it.key == hit?.turn }) list.scrollToItem(index)
+    }
+    LazyColumn(Modifier.fillMaxSize().testTag("thread-timeline-list"), state = list,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)) {
         if (turns.isEmpty()) item {
             Text(stringResource(R.string.thread_timeline_empty), color = colors.onSurfaceVariant)
@@ -158,9 +218,11 @@ internal fun ConversationTimeline(chat: Conversation, assistant: LocalAssistant?
             val bands = remember(events) { events.flatten().ifEmpty { listOf(TimelineEvent(R.string.timeline_no_events, unknownColor)) } }
             val last = index == turns.lastIndex
             var expanded by rememberSaveable(chat.id, turn.first.id) { mutableStateOf(false) }
+            val target = hit?.takeIf { it.turn == turn.first.id }
+            if (target != null && target.id != turn.headingId) LaunchedEffect(target.id, search.visit) { expanded = true }
             val state = stringResource(if (expanded) R.string.turn_expanded else R.string.turn_collapsed)
-            val stamp = remember(turn.first.createdAt) {
-                turnDate.withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(turn.first.createdAt))
+            val stamp = remember(turn.first.createdAt, zone) {
+                turnDate.withZone(zone).format(Instant.ofEpochMilli(turn.first.createdAt))
             }
             Column(Modifier.fillMaxWidth().turnAxis(bands, last)
                 .padding(start = 24.dp, bottom = if (last) 0.dp else 12.dp)
@@ -168,11 +230,9 @@ internal fun ConversationTimeline(chat: Conversation, assistant: LocalAssistant?
                 Column(Modifier.fillMaxWidth().clickable(enabled = turn.replies.isNotEmpty(), role = UiRole.Button) { expanded = !expanded }
                     .semantics { stateDescription = state }.padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    Row(Modifier.fillMaxWidth().pageSearchTarget(turn.headingId), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val prompt = turn.prompt
-                        val label = prompt?.text?.takeUnless { it.isBlank() } ?: prompt?.attachments?.firstOrNull()?.name.orEmpty()
-                        Text(label, Modifier.weight(1f).semantics { heading() }, maxLines = 1,
+                        Text(turn.label, Modifier.weight(1f).semantics { heading() }, maxLines = 1,
                             overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                         Text("#${index + 1}, $stamp", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                     }

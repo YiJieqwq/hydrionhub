@@ -101,18 +101,18 @@ internal fun MatchResult.inlineLabel(): String = when {
 
 internal fun Message.searchableBody(): String = if (role == Role.User || text.isEmpty()) text else replyPlainText(text)
 
-internal fun replyPlainText(text: String): String {
+internal fun MarkdownBlock.visibleText(): String? {
     fun inlineText(source: String) = inlineMarkdown.replace(source) { it.inlineLabel() }
-    return markdownBlocks(text).mapNotNull { block ->
-        when (block) {
-            is MarkdownBlock.Paragraph -> inlineText(block.value)
-            is MarkdownBlock.Heading -> inlineText(block.value)
-            is MarkdownBlock.Quote -> inlineText(block.value)
-            is MarkdownBlock.Code -> if (block.language.isEmpty()) block.value else "${block.language}\n${block.value}"
-            MarkdownBlock.Rule -> null
-        }
-    }.joinToString("\n")
+    return when (this) {
+        is MarkdownBlock.Paragraph -> inlineText(value)
+        is MarkdownBlock.Heading -> inlineText(value)
+        is MarkdownBlock.Quote -> inlineText(value)
+        is MarkdownBlock.Code -> if (language.isEmpty()) value else "$language\n$value"
+        MarkdownBlock.Rule -> null
+    }
 }
+
+internal fun replyPlainText(text: String): String = markdownBlocks(text).mapNotNull { it.visibleText() }.joinToString("\n")
 
 internal fun Message.containsVisibleBody(needle: String) = searchableBody().contains(needle, ignoreCase = true) ||
     (imageKeys.isNotEmpty() && prompt.contains(needle, ignoreCase = true))

@@ -139,6 +139,8 @@ private fun Workspace(vm: HubViewModel) {
     val pager = key(current.id) { rememberPagerState { if (current.mode == Mode.Chat) 3 else 1 } }
     val threadViewport = remember(pager) { ThreadChatViewport(pager) }
     var infoPage by key(current.id) { rememberSaveable { mutableStateOf(ConversationInfoPage.Summary) } }
+    val infoSearch = key(current.id, "info") { rememberThreadPageSearch() }
+    val timelineSearch = key(current.id, "timeline") { rememberThreadPageSearch() }
     var environmentSettings by key(current.id) { rememberSaveable { mutableStateOf(false) } }
     fun pageBack() {
         if (pager.currentPage == 1 && infoPage != ConversationInfoPage.Summary) {
@@ -281,8 +283,19 @@ private fun Workspace(vm: HubViewModel) {
             val workspaceInput = if (chatPicker.page == ChatModelPickerState.Page.Controls)
                 chatPicker.effortTouches.workspace(Modifier, chatPicker) else Modifier
             val detailBackActive = pager.settledPage > 0 && !contextCovered && !contextWindow.open && !find.open
+            val search = when (if (pager.currentPage != 0) pager.currentPage else pager.settledPage) {
+                1 -> infoSearch.takeIf { infoPage == ConversationInfoPage.Summary }
+                2 -> timelineSearch
+                else -> null
+            }
+            fun detailBack() {
+                if (search?.focused == true) {
+                    focus.clearFocus()
+                    keyboard?.hide()
+                } else pageBack()
+            }
             Box(
-                Modifier.fillMaxSize().then(workspaceInput).chatModelPickerPreImeBack(detailBackActive, ::pageBack)
+                Modifier.fillMaxSize().then(workspaceInput).chatModelPickerPreImeBack(detailBackActive, ::detailBack)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .contextWindowInput(contextWindow),
                 contentAlignment = Alignment.TopCenter
@@ -364,7 +377,7 @@ private fun Workspace(vm: HubViewModel) {
                                         })
                                         else -> null
                                     },
-                                    onSidePage = awayFromChat, returnToChat = { draft ->
+                                    pageSearch = search, onSidePage = awayFromChat, returnToChat = { draft ->
                                         drawerScope.launch {
                                             if (threadViewport.returningToInput) return@launch
                                             threadViewport.returningToInput = true
@@ -436,10 +449,14 @@ private fun Workspace(vm: HubViewModel) {
                             when (infoPage) {
                                 ConversationInfoPage.Summary -> {
                                     val active = if (turnIndex != null && turn?.status?.isActive == true) current.messages[turnIndex] else null
-                                    ContextWindowPanel(reading, visibleHistoryEstimate(contextMessages, active), manageContext,
-                                        onUsage = { infoPage = ConversationInfoPage.Usage }, scroll = scroll) {
-                                        HorizontalDivider(Modifier.padding(vertical = 12.dp))
-                                        WorkspaceEnvironmentDetails(vm, management = true)
+                                    CompositionLocalProvider(LocalThreadPageSearch provides infoSearch.takeIf {
+                                        pager.settledPage == 1 && !pager.isScrollInProgress
+                                    }) {
+                                        ContextWindowPanel(reading, visibleHistoryEstimate(contextMessages, active), manageContext,
+                                            onUsage = { infoPage = ConversationInfoPage.Usage }, scroll = scroll) {
+                                            HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                                            WorkspaceEnvironmentDetails(vm, management = true)
+                                        }
                                     }
                                 }
                                 ConversationInfoPage.Usage -> ContextUsageDetails(reading, ::pageBack) { infoPage = ConversationInfoPage.Timeline }
@@ -453,7 +470,11 @@ private fun Workspace(vm: HubViewModel) {
                                     }
                                 }
                             }
-                        }, timeline = { ConversationTimeline(current, assistant, vm.questions) }) {
+                        }, timeline = { CompositionLocalProvider(LocalThreadPageSearch provides timelineSearch.takeIf {
+                            pager.settledPage == 2 && !pager.isScrollInProgress
+                        }) {
+                            ConversationTimeline(current, assistant, vm.questions)
+                        } }) {
                             if (current.messages.isNotEmpty()) {
                                 timelines.SaveableStateProvider(current.id) {
                                     val chatBars = if (current.mode == Mode.Chat) remember(threadViewport, bars) { threadViewport.padding(bars) } else bars
@@ -472,7 +493,7 @@ private fun Workspace(vm: HubViewModel) {
                         }
                     }
                 }
-                if (detailBackActive) ChatModelPickerBack(::pageBack)
+                if (detailBackActive) ChatModelPickerBack(::detailBack)
             }
         }
     }
