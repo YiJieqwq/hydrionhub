@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.hydrion.hub.R
 import io.hydrion.hub.ui.messages.LocalMessageStyle
+import io.hydrion.hub.ui.messages.MessageTone
 import io.hydrion.hub.ui.messages.timelineScheme
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -131,8 +132,11 @@ internal fun ConversationPages(pager: PagerState, allowSwipe: Boolean, detail: C
             val visible by remember(pager, index) { derivedStateOf { abs(pager.getOffsetDistanceInPages(index)) < 1f } }
             val holder = rememberSaveableStateHolder()
             if (visible) holder.SaveableStateProvider(index) {
-                MaterialTheme(colorScheme = timelineScheme(LocalMessageStyle.current.tone)) {
-                    Surface(Modifier.fillMaxSize().testTag(if (index == 1) "thread-info" else "thread-timeline")) {
+                val tone = LocalMessageStyle.current.tone
+                val colors = timelineScheme(tone)
+                MaterialTheme(colorScheme = colors) {
+                    Surface(Modifier.fillMaxSize().testTag(if (index == 1) "thread-info" else "thread-timeline"),
+                        color = if (tone == MessageTone.Dark) colors.background else colors.surface) {
                         Box(Modifier.fillMaxSize().padding(bars)) {
                             if (index == 1) info() else timeline()
                         }

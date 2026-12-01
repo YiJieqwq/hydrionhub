@@ -131,6 +131,19 @@ class ContextWindowInteractionTest {
     private fun chip() = tag("conversation-chip")
     private fun summaryScroll() = screen.onNode(hasScrollAction() and hasAnyAncestor(hasTestTag("context-window")), useUnmergedTree = true)
 
+    private fun paintedFrame(check: (Bitmap) -> Unit) = screen.runOnIdle {
+        val bitmap = screen.activity.window.decorView.drawToBitmap()
+        try { check(bitmap) } finally { bitmap.recycle() }
+    }
+
+    private fun checkPageBackground(expected: Int) {
+        val y = tag("floating-header").fetchSemanticsNode().boundsInWindow.bottom.roundToInt() + 1
+        paintedFrame { pixels ->
+            // First vacant line below the floating header goes through both page edges and the moving pager seam.
+            for (x in 0 until pixels.width) assertEquals("Page background at ($x,$y)", expected, pixels.getPixel(x, y))
+        }
+    }
+
     private data class ScrollInk(val track: IntRange, val thumb: IntRange) {
         val visibleShare get() = (thumb.last - thumb.first + 1f) / (track.last - track.first + 1f)
     }
@@ -621,8 +634,51 @@ class ContextWindowInteractionTest {
         tag("drawer-conversation-list").assertIsDisplayed()
     }
 
+    @Test @Config(qualifiers = "zh-rCN-w407dp-h915dp-mdpi")
+    fun longReplyScrollsBehindAnOpaqueSubtitleWithAndWithoutTheKeyboard() {
+        openFixture("axis-thread-long-0123456789-1234567890")
+        val styles = MessageStyleStore.shared(screen.activity)
+        val original = styles.style.value
+        val list = tag("message-timeline")
+        val field = screen.onNodeWithContentDescription("消息输入框")
+        val subtitle = screen.onNode(hasText("未绑定") and hasAnyAncestor(hasTestTag("conversation-chip")), useUnmergedTree = true)
+        try {
+            // A colored bubble makes the underlying reply independently visible in the gap beside the capsule.
+            screen.runOnIdle { styles.update { it.copy(assistantBubble = true,
+                dark = it.dark.copy(assistant = it.dark.assistant.copy(background = "#C42C82"))) } }
+            val differences = listOf(0, 240).map { ime ->
+                if (ime > 0) field.performClick().assertIsFocused().performTextReplacement("临时草稿")
+                keyboard(ime)
+                list.performScrollToIndex(0)
+                val bounds = subtitle.fetchSemanticsNode().boundsInWindow.roundToIntRect()
+                val reference = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
+                val gapX = ((tag("header-drawer-capsule").fetchSemanticsNode().boundsInWindow.right +
+                    chip().fetchSemanticsNode().boundsInWindow.left) / 2).roundToInt()
+                val y = bounds.center.y
+                try {
+                    list.performScrollToIndex(4)
+                    list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 280f * screen.density.density) }
+                    val scrolled = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
+                    try {
+                        val gap = scrolled.getPixel(gapX, y)
+                        assertTrue("Long reply visible beside subtitle, IME=$ime: ${Color.red(gap)},${Color.green(gap)}",
+                            Color.red(gap) > Color.green(gap))
+                        assertNotEquals(reference.getPixel(gapX, y), gap)
+                        assertEquals(bounds, subtitle.fetchSemanticsNode().boundsInWindow.roundToIntRect())
+                        (bounds.left until bounds.right).sumOf { x -> (bounds.top until bounds.bottom).count { row ->
+                            reference.getPixel(x, row) != scrolled.getPixel(x, row)
+                        } }
+                    } finally { scrolled.recycle() }
+                } finally { reference.recycle() }
+            }
+            println("Changed subtitle pixels at 0/240 dp IME: $differences")
+            assertEquals("Underlying reply must leave the painted subtitle intact", listOf(0, 0), differences)
+            field.assertIsFocused().assertTextContains("临时草稿")
+        } finally { screen.runOnIdle { styles.update { original } } }
+    }
+
     @Test @Config(qualifiers = "en-rUS-w320dp-h640dp-mdpi")
-    fun bareThreadTitleUsesCanvasInkAndOneHeaderRoutesAllThreePages() {
+    fun opaqueThreadTitleKeepsItsThemeAndOneHeaderRoutesAllThreePages() {
         openFixture("Reading")
         fun child(label: String) = screen.onNode(hasText(label) and hasAnyAncestor(hasTestTag("conversation-chip")), useUnmergedTree = true)
         fun ink(label: String): Int {
@@ -630,15 +686,15 @@ class ContextWindowInteractionTest {
             child(label).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             return layouts.single().layoutInput.style.color.toArgb()
         }
-        fun checkBare() {
+        fun checkPlate(fill: Int, dark: Boolean) {
             val b = chip().fetchSemanticsNode().boundsInWindow.roundToIntRect()
-            val pixels = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
-            try {
-                for (y in listOf(b.top, (b.top + b.bottom) / 2, b.bottom - 1)) {
-                    assertEquals("No plate or contour behind the title", pixels.getPixel(b.left - 3, y), pixels.getPixel(b.left + 2, y))
+            paintedFrame { pixels ->
+                assertEquals(fill, pixels.getPixel(b.left + 6, b.center.y))
+                if (dark) {
+                    for (dy in 0..1) assertEquals(0xFF4F4F4F.toInt(), pixels.getPixel(b.center.x, b.top + dy))
+                    assertEquals(fill, pixels.getPixel(b.center.x, b.top + 2))
                 }
-                assertEquals(pixels.getPixel(b.left - 3, b.top), pixels.getPixel((b.left + b.right) / 2, b.top))
-            } finally { pixels.recycle() }
+            }
         }
         val style = MessageStyleStore.shared(screen.activity)
         val original = style.style.value
@@ -652,7 +708,7 @@ class ContextWindowInteractionTest {
             assertEquals(0xFFFFFFFF.toInt(), ink("Reading"))
             assertEquals(0xFFD6D6D6.toInt(), ink("Not bound"))
             assertEquals(0xFFD6D6D6.toInt(), ink("200"))
-            checkBare()
+            checkPlate(0xFF303030.toInt(), dark = true)
             screen.openConversationInfo()
             val left = tag("header-previous-page")
             val right = tag("header-next-page")
@@ -679,8 +735,61 @@ class ContextWindowInteractionTest {
             screen.runOnIdle { style.update { it.copy(tone = MessageTone.Light) } }
             assertEquals(0xFF202124.toInt(), ink("Reading"))
             assertEquals(0xFF53565B.toInt(), ink("Not bound"))
-            checkBare()
+            checkPlate(androidx.compose.material3.lightColorScheme().surfaceContainerHigh.toArgb(), dark = false)
+            checkPageBackground(0xFFFAFAFB.toInt())
+            screen.openConversationInfo()
+            checkPageBackground(Color.WHITE)
+            right.performTouchInput { click() }
+            tag("thread-timeline").assertIsDisplayed()
+            checkPageBackground(Color.WHITE)
         } finally { screen.runOnIdle { style.update { original } } }
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w407dp-h915dp-mdpi")
+    fun darkPagesMeetAtBlackEdgesAndNavigationInkHasBalancedInsets() {
+        openFixture("Reading")
+        checkPageBackground(Color.BLACK)
+        tag("header-drawer-capsule").performTouchInput { click() }
+        val drawer = tag("drawer-sheet").assertIsDisplayed().fetchSemanticsNode().boundsInWindow.roundToIntRect()
+        paintedFrame { pixels ->
+            for (y in listOf(drawer.height / 3, drawer.height / 2)) {
+                assertEquals(0xFF212121.toInt(), pixels.getPixel(drawer.left + 2, drawer.top + y))
+                assertEquals(0xFF212121.toInt(), pixels.getPixel(drawer.right - 2, drawer.top + y))
+            }
+        }
+        back()
+        screen.openConversationInfo()
+        checkPageBackground(Color.BLACK)
+        fun navInk(name: String, label: String) {
+            val pill = tag(name).fetchSemanticsNode().boundsInWindow.roundToIntRect()
+            screen.onNode(hasText(label) and hasAnyAncestor(hasTestTag(name)), useUnmergedTree = true).assertIsDisplayed()
+            paintedFrame { image ->
+                val xs = (pill.left until pill.right).filter { x ->
+                    (pill.top + 6 until pill.bottom - 6).any { y -> Color.red(image.getPixel(x, y)) > 175 }
+                }
+                assertTrue("Visible arrow and label for $label", xs.isNotEmpty())
+                val left = xs.first() - pill.left
+                val right = pill.right - 1 - xs.last()
+                println("$label visible left/right inset: $left/$right px at mdpi")
+                assertTrue("Unbalanced $label insets: $left/$right", left >= 8 && right >= 8 && abs(left - right) <= 1)
+            }
+        }
+        navInk("header-previous-page", "主页")
+        navInk("header-next-page", "时间轴")
+        screen.mainClock.autoAdvance = false
+        try {
+            tag("header-next-page").performTouchInput { click() }
+            screen.mainClock.advanceTimeByFrame()
+            screen.mainClock.advanceTimeBy(80)
+            val pager = tag("conversation-pages").fetchSemanticsNode().boundsInWindow
+            val seam = tag("thread-timeline").fetchSemanticsNode().boundsInWindow.left
+            assertTrue("Both pages visible during navigation: seam=$seam", seam > pager.left + 3 && seam < pager.right - 3)
+            checkPageBackground(Color.BLACK)
+        } finally { screen.mainClock.autoAdvance = true }
+        screen.waitForIdle()
+        navInk("header-previous-page", "线程信息")
+        tag("header-next-page").assertDoesNotExist()
+        checkPageBackground(Color.BLACK)
     }
 
     @Test fun panelTravelsDownFromThePillAndReturnsThroughAnIntermediateFrame() {

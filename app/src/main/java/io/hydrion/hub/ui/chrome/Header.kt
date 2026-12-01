@@ -8,8 +8,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
@@ -120,12 +120,19 @@ private fun PageButton(label: String, forward: Boolean, modifier: Modifier, onCl
     Surface(modifier.testTag(if (forward) "header-next-page" else "header-previous-page").headerEdge(colors),
         shape = CircleShape, color = colors.capsuleFill(colors.surfaceContainerHigh), contentColor = headerInk(colors.onSurface)) {
         Row(Modifier.height(ChatHeaderLayout.ActionSize).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (!forward) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, null, Modifier.size(18.dp))
+            horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+            if (!forward) PageArrow(forward = false)
             Text(label, Modifier.weight(1f, fill = false), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (forward) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(18.dp))
+            if (forward) PageArrow(forward = true)
         }
     }
+}
+
+@Composable
+private fun PageArrow(forward: Boolean) {
+    // Leave the same optical inset beside the arrowhead as beside the label.
+    Icon(if (forward) Icons.AutoMirrored.Outlined.ArrowForward else Icons.AutoMirrored.Outlined.ArrowBack, null,
+        Modifier.width(14.dp).wrapContentWidth(unbounded = true).size(18.dp))
 }
 
 @Composable
@@ -172,7 +179,6 @@ private fun ConversationChip(
 ) {
     val colors = MaterialTheme.colorScheme
     val chat = mode == Mode.Chat
-    // With no painted plate the title sits directly on the current chat canvas.
     val titleColors = if (chat) timelineScheme(LocalMessageStyle.current.tone) else colors
     val detailColor = when {
         !chat -> Color(0xFFCDCDCD)
@@ -184,8 +190,7 @@ private fun ConversationChip(
     Column(
         Modifier.widthIn(max = 290.dp).testTag("conversation-chip")
             .then(if (chat) Modifier.onGloballyPositioned { window.anchor = it.boundsInRoot() } else Modifier)
-            .then(if (chat) Modifier else Modifier.headerEdge(colors).clip(CircleShape)
-                .background(colors.capsuleFill(colors.surfaceContainerHigh)))
+            .headerEdge(titleColors).clip(CircleShape).background(titleColors.capsuleFill(titleColors.surfaceContainerHigh))
             .clickable(role = Role.Button, onClickLabel = actionLabel) { if (chat) window.open = !window.open else onRename() }
             .semantics { stateDescription = locked }
             .heightIn(min = 44.dp).padding(start = 20.dp, top = 4.dp, end = 16.dp, bottom = 4.dp),

@@ -25,6 +25,7 @@ internal object HubShapes {
 
 object HubStyle {
     val Background = Color.Black
+    val ChatDrawerBackground = Color(0xFF212121)
     val Surface = Color(0xFF222222)
     val Raised = Color(0xFF303030)
     val Border = Color(0xFF414141)

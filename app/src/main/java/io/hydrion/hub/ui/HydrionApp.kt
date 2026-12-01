@@ -77,6 +77,8 @@ import io.hydrion.hub.ui.composer.ModelEditorComposerBridge
 import io.hydrion.hub.ui.composer.ModelEditorComposerSnapshot
 import io.hydrion.hub.ui.composer.ModelEditorInput
 import io.hydrion.hub.ui.messages.ProvideMessageStyle
+import io.hydrion.hub.ui.messages.LocalMessageStyle
+import io.hydrion.hub.ui.messages.MessageTone
 import io.hydrion.hub.ui.messages.containsVisibleBody
 import io.hydrion.hub.ui.messages.MessageList
 import io.hydrion.hub.ui.messages.matchingMessages
@@ -87,6 +89,7 @@ import io.hydrion.hub.ui.sidebar.DrawerHit
 import io.hydrion.hub.ui.sidebar.ConversationDrawer
 import io.hydrion.hub.ui.sidebar.WorkspaceDrawer
 import io.hydrion.hub.ui.theme.HydrionTheme
+import io.hydrion.hub.ui.theme.HubStyle
 import io.hydrion.hub.ui.theme.ProviderTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -231,8 +234,11 @@ private fun Workspace(vm: HubViewModel) {
             drawerContent = { width, visible ->
                 ConversationDrawer(
                     width = width,
-                    containerColor = if (current.mode == Mode.Chat) MaterialTheme.colorScheme.background
-                        else MaterialTheme.colorScheme.surfaceContainerLow,
+                    containerColor = when {
+                        current.mode != Mode.Chat -> MaterialTheme.colorScheme.surfaceContainerLow
+                        LocalMessageStyle.current.tone == MessageTone.Dark -> HubStyle.ChatDrawerBackground
+                        else -> MaterialTheme.colorScheme.background
+                    },
                     allHistory = { state.history }, drawerVisible = visible,
                     assistants = state.assistants, assistantId = current.assistantId, assistantsReady = load == WorkspaceLoad.Ready,
                     onSelectAssistant = { id -> leaveDrawer { vm.selectAssistant(id) } },
