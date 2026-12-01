@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Looper
 import android.view.View
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.activity.compose.setContent
@@ -831,7 +832,8 @@ class ContextWindowInteractionTest {
         paintedFrame { pixels ->
             for (y in listOf(drawer.height / 3, drawer.height / 2)) {
                 assertEquals(0xFF212121.toInt(), pixels.getPixel(drawer.left + 2, drawer.top + y))
-                assertEquals(0xFF212121.toInt(), pixels.getPixel(drawer.right - 2, drawer.top + y))
+                assertEquals(0xFF212121.toInt(), pixels.getPixel(drawer.right - 3, drawer.top + y))
+                assertEquals(0xFF424242.toInt(), pixels.getPixel(drawer.right - 2, drawer.top + y))
             }
         }
         back()
@@ -867,6 +869,86 @@ class ContextWindowInteractionTest {
         navInk("header-previous-page", "线程信息")
         tag("header-next-page").assertDoesNotExist()
         checkPageBackground(Color.BLACK)
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w393dp-h852dp-mdpi")
+    fun darkDrawerDividerAtMdpi() = checkDrawerDrag(density = 1f)
+
+    @Test @Config(qualifiers = "en-rUS-w393dp-h852dp-xxhdpi")
+    fun darkDrawerDividerAtXxhdpi() = checkDrawerDrag(density = 3f)
+
+    @Test @Config(qualifiers = "ar-rEG-ldrtl-w393dp-h852dp-xhdpi")
+    fun darkDrawerDividerFacesChatInRtl() = checkDrawerDrag(density = 2f, rtl = true)
+
+    private fun checkDrawerDrag(density: Float, rtl: Boolean = false) {
+        openFixture("Reading")
+        assertEquals(density, screen.density.density, 0f)
+        val root = screen.onRoot()
+        val width = root.fetchSemanticsNode().size.width
+        val sign = if (rtl) -1 else 1
+        val sheetColor = 0xFF212121.toInt()
+        val divider = 0xFF424242.toInt()
+        fun sample(partial: Boolean) {
+            val node = tag("drawer-sheet").assertIsDisplayed().fetchSemanticsNode()
+            val visible = node.boundsInWindow.roundToIntRect()
+            val seam = if (rtl) visible.left else visible.right
+            val chat = tag("drawer-workspace").fetchSemanticsNode().boundsInWindow.roundToIntRect()
+            assertEquals(seam, if (rtl) chat.right else chat.left)
+            assertEquals(minOf(.8f * width, 348 * density), node.size.width.toFloat(), 1f)
+            if (partial) assertTrue("Drawer held between anchors: $visible", visible.width in 3 until node.size.width)
+            else assertEquals(node.size.width, visible.width)
+            val firstChatPixel = if (rtl) seam - 1 else seam
+            val scrim = (245 * .12f * visible.width / node.size.width).roundToInt()
+            paintedFrame { image ->
+                for (y in listOf(visible.top + visible.height / 3, visible.center.y)) {
+                    for (distance in -8..5) {
+                        val x = firstChatPixel + sign * distance
+                        val pixel = image.getPixel(x, y)
+                        when {
+                            distance < -2 -> assertEquals("Sidebar fill at ($x,$y)", sheetColor, pixel)
+                            distance < 0 -> assertEquals("Divider at ($x,$y)", divider, pixel)
+                            else -> {
+                                assertEquals(Color.rgb(Color.red(pixel), Color.red(pixel), Color.red(pixel)), pixel)
+                                assertEquals("Chat scrim at ($x,$y)", scrim.toFloat(), Color.red(pixel).toFloat(), 1f)
+                            }
+                        }
+                    }
+                }
+                for (y in visible.top until visible.bottom) {
+                    assertEquals(divider, image.getPixel(firstChatPixel - sign, y))
+                    assertEquals(divider, image.getPixel(firstChatPixel - sign * 2, y))
+                }
+            }
+        }
+        checkPageBackground(Color.BLACK)
+        root.performTouchInput {
+            down(Offset(width * (if (rtl) .96f else .04f), center.y))
+            repeat(2) { moveBy(Offset(width * .12f * sign, 0f)) }
+        }
+        try { sample(partial = true) } finally {
+            root.performTouchInput { moveTo(Offset(width * (if (rtl) .08f else .92f), center.y)); up() }
+        }
+        sample(partial = false)
+        tag("drawer-conversation-list").performScrollToNode(hasText("Over"))
+        screen.onNode(hasText("Over") and hasAnyAncestor(hasTestTag("drawer-conversation-list")), useUnmergedTree = true)
+            .performTouchInput { click() }
+        screen.onNode(hasText("Over") and hasAnyAncestor(hasTestTag("conversation-chip")), useUnmergedTree = true)
+            .assertIsDisplayed()
+        checkPageBackground(Color.BLACK)
+    }
+
+    @Test fun lightDrawerKeepsItsExistingFlatEdge() {
+        openFixture("Reading")
+        val styles = MessageStyleStore.shared(screen.activity)
+        val original = styles.style.value
+        try {
+            screen.runOnIdle { styles.update { it.copy(tone = MessageTone.Light) } }
+            tag("header-drawer-capsule").performTouchInput { click() }
+            val bounds = tag("drawer-sheet").assertIsDisplayed().fetchSemanticsNode().boundsInWindow.roundToIntRect()
+            paintedFrame { image ->
+                for (x in bounds.right - 8 until bounds.right) assertEquals(Color.BLACK, image.getPixel(x, bounds.center.y))
+            }
+        } finally { screen.runOnIdle { styles.update { original } } }
     }
 
     @Test fun panelTravelsDownFromThePillAndReturnsThroughAnIntermediateFrame() {

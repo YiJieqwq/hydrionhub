@@ -11,6 +11,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
@@ -27,8 +31,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.hydrion.hub.model.Mode
+import io.hydrion.hub.ui.messages.LocalMessageStyle
+import io.hydrion.hub.ui.messages.MessageTone
 import kotlin.math.roundToInt
 
 @Composable
@@ -50,7 +57,16 @@ internal fun WorkspaceDrawer(
         // follows the sheet; Image keeps Material's usual overlay and scrim.
         ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = !chat || gesturesEnabled,
             scrimColor = if (chat) MaterialTheme.colorScheme.onSurface.copy(alpha = .12f) else DrawerDefaults.scrimColor,
-            drawerContent = { DrawerPane(disabled = chat && !visible) { drawerContent(width, visible) } },
+            drawerContent = {
+                val edge = if (chat && LocalMessageStyle.current.tone == MessageTone.Dark) Modifier.drawWithContent {
+                    drawContent()
+                    // Two physical pixels inside the moving sheet, on the side facing the chat.
+                    val stroke = minOf(2f, size.width)
+                    val x = if (layoutDirection == LayoutDirection.Ltr) size.width - stroke else 0f
+                    drawRect(Color(0xFF424242), Offset(x, 0f), Size(stroke, size.height))
+                } else Modifier
+                DrawerPane(disabled = chat && !visible, modifier = edge) { drawerContent(width, visible) }
+            },
         ) {
             Box(Modifier.fillMaxSize().offset {
                 val offset = drawer.currentOffset
