@@ -250,28 +250,24 @@ internal fun ConversationDrawer(
                         Icon(Icons.Outlined.History, stringResource(R.string.drawer_history), Modifier.size(21.dp))
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 16.dp, top = 2.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f).clip(HubShapes.Small)
-                        .combinedClickable(enabled = assistantsReady, role = Role.Button,
-                            onLongClick = { assistantMenu = assistantId }, onClick = { showAssistants = !showAssistants })
-                        .semantics { stateDescription = assistantState }.heightIn(min = 48.dp)
-                        .padding(start = 4.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        AssistantAvatar(currentAssistant)
-                        Text(currentAssistant.name, Modifier.padding(start = 16.dp).weight(1f),
-                            fontSize = 15.sp, fontWeight = FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (assistantId in busyOwners) DrawerLoadingDot()
-                        Spacer(Modifier.width(8.dp))
-                        Icon(painterResource(R.drawable.lucide_chevron_right), stringResource(R.string.drawer_assistants),
-                            Modifier.size(18.dp).rotate(if (LocalLayoutDirection.current == LayoutDirection.Ltr) 90f + rotation else -90f + rotation), tint = colors.onSurface.copy(alpha = 0.7f))
-                    }
-                    IconButton(onNew, Modifier.testTag("drawer-new")) {
-                        Icon(Icons.Outlined.Edit, stringResource(R.string.drawer_new), Modifier.size(20.dp))
-                    }
+                Row(Modifier.fillMaxWidth().testTag("drawer-assistant-header")
+                    .combinedClickable(enabled = assistantsReady, role = Role.Button,
+                        onLongClick = { assistantMenu = assistantId }, onClick = { showAssistants = !showAssistants })
+                    .semantics { stateDescription = assistantState }.heightIn(min = 60.dp)
+                    .padding(start = 24.dp, end = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    AssistantAvatar(currentAssistant, size = 40.dp)
+                    Text(currentAssistant.name, Modifier.padding(start = 14.dp).weight(1f),
+                        fontSize = 18.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (assistantId in busyOwners) DrawerLoadingDot()
+                    Spacer(Modifier.width(8.dp))
+                    Icon(painterResource(R.drawable.lucide_chevron_right), stringResource(R.string.drawer_assistants),
+                        Modifier.size(20.dp).rotate(if (LocalLayoutDirection.current == LayoutDirection.Ltr) 90f + rotation else -90f + rotation),
+                        tint = colors.onSurface.copy(alpha = 0.7f))
                 }
             }
+            val searchInset = if (global) 10.dp else 0.dp
             LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("drawer-conversation-list"), state = scroll,
-                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 12.dp)) {
+                contentPadding = PaddingValues(start = searchInset, end = searchInset, top = 4.dp, bottom = 12.dp)) {
                 item(key = "assistants") {
                     val sizeSpec = tween<androidx.compose.ui.unit.IntSize>(260,
                         easing = CubicBezierEasing(0.645f, 0.045f, 0.355f, 1f))
@@ -295,8 +291,8 @@ internal fun ConversationDrawer(
                         filter.isBlank() -> R.string.drawer_empty
                         else -> R.string.drawer_no_matches
                     }
-                    Text(stringResource(empty),
-                        Modifier.padding(14.dp), fontSize = 14.sp, color = colors.onSurfaceVariant)
+                    Text(stringResource(empty), Modifier.padding(horizontal = if (global) 14.dp else 24.dp, vertical = 14.dp),
+                        fontSize = 14.sp, color = colors.onSurfaceVariant)
                 }
                 if (global && submitted != null && hits.isNotEmpty()) {
                     item { Text(stringResource(R.string.drawer_result_count, hits.size),
@@ -309,7 +305,9 @@ internal fun ConversationDrawer(
                     }
                 }
                 sections.forEach { group ->
-                    item(key = "group-${group.key}") { SectionHeading(sectionLabel(group.date)) }
+                    item(key = "group-${group.key}") {
+                        SectionHeading(sectionLabel(group.date), Modifier.padding(horizontal = 10.dp), colors.onSurfaceVariant)
+                    }
                     itemsIndexed(group.rows, key = { _, it -> it.id }) { index, item ->
                         val pinned = group.date == null
                         val delay = index.coerceAtMost(7) * (if (pinned) 20 else 16)
@@ -317,7 +315,7 @@ internal fun ConversationDrawer(
                         val rise = with(androidx.compose.ui.platform.LocalDensity.current) { (if (pinned) 8.dp else 6.dp).roundToPx() }
                         androidx.compose.animation.AnimatedVisibility(entrance, enter = fadeIn(tween(220, delay)) +
                             slideInVertically(tween(if (pinned) 260 else 240, delay, easeOut)) { rise }) {
-                            DrawerConversation(item, currentId == item.id, actions.hasDraft(item.id),
+                            DrawerConversation(item, currentId == item.id, actions.hasDraft(item.id), sidebarRow = true,
                                 selected = if (selecting) item.id in selectedIds else null,
                                 onClick = { if (selecting) toggle(item.id) else onOpen(item.id) },
                                 onLongClick = { if (selecting) toggle(item.id) else menuId = item.id })
@@ -356,8 +354,8 @@ private fun DrawerFooter(width: Dp, onNew: () -> Unit, onSettings: () -> Unit) {
             .clickable(role = Role.Button, onClickLabel = newChat, onClick = onNew).testTag("drawer-new-chat")
             .heightIn(min = 48.dp).padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.Edit, null, Modifier.size(19.dp), tint = colors.onPrimary)
-            Text(stringResource(R.string.drawer_chat), color = colors.onPrimary, fontSize = 15.sp,
+            Icon(painterResource(R.drawable.ic_compose), null, Modifier.size(23.dp), tint = colors.onPrimary)
+            Text(stringResource(R.string.drawer_chat), color = colors.onPrimary, fontSize = 17.sp,
                 fontWeight = FontWeight.Medium, maxLines = 1)
         }
         Box(Modifier.size(avatarSize).border(HubStyle.SettingsOutline, CircleShape).clip(CircleShape).background(colors.surfaceContainerHigh)
@@ -402,26 +400,29 @@ internal fun DrawerSearch(query: String, onQuery: (String) -> Unit, modifier: Mo
 }
 
 @Composable
-internal fun SectionHeading(label: String) {
-    Text(label, Modifier.padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-        color = MaterialTheme.colorScheme.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+internal fun SectionHeading(label: String, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.primary) {
+    Text(label, modifier.padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        color = color, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun DrawerConversation(item: Conversation, current: Boolean, hasDraft: Boolean, selected: Boolean?,
-    trailingAction: (@Composable () -> Unit)? = null, onClick: () -> Unit, onLongClick: () -> Unit) {
+    trailingAction: (@Composable () -> Unit)? = null, sidebarRow: Boolean = false, onClick: () -> Unit, onLongClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val background = when {
+        sidebarRow -> if (selected ?: current) colors.onSurface.copy(alpha = .15f) else Color.Transparent
         selected == true -> colors.primary.copy(alpha = .16f)
         selected == null && current -> colors.primary.copy(alpha = .12f)
         else -> colors.surface
     }
-    Row(Modifier.fillMaxWidth().padding(bottom = 4.dp).clip(HubShapes.Small).background(background)
+    Row(Modifier.fillMaxWidth().padding(bottom = if (sidebarRow) 0.dp else 4.dp)
+        .clip(if (sidebarRow) RectangleShape else HubShapes.Small).background(background)
         .combinedClickable(onLongClickLabel = stringResource(R.string.drawer_manage, item.title),
             onLongClick = onLongClick, onClick = onClick)
         .semantics { this.selected = selected ?: current; contentDescription = item.mode.name }
-        .heightIn(min = 44.dp).padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+        .heightIn(min = if (sidebarRow) 48.dp else 44.dp)
+        .padding(start = if (sidebarRow) 24.dp else 14.dp, end = if (sidebarRow) 18.dp else 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically) {
         AnimatedVisibility(visible = selected != null, enter = expandHorizontally(tween(240)) + fadeIn(),
             exit = shrinkHorizontally(tween(240)) + fadeOut()) {
@@ -429,7 +430,7 @@ internal fun DrawerConversation(item: Conversation, current: Boolean, hasDraft: 
                 Checkbox(selected == true, onCheckedChange = null, modifier = Modifier.size(20.dp))
             }
         }
-        Text(item.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
+        Text(item.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = if (sidebarRow) 16.sp else 15.sp)
         if (hasDraft) Text(stringResource(R.string.drawer_draft), Modifier.padding(start = 6.dp),
             fontSize = 11.sp, color = colors.primary)
         if (item.messages.any { it.status.isActive }) DrawerLoadingDot()

@@ -140,13 +140,15 @@ class HostToolPanelTest {
         awaitUi { vm.state.value.current.assistantId == other.id }
         hint("Message 月笺").assertIsDisplayed()
         hint("Message HydrionHub").assertDoesNotExist()
-        val editor = screen.onNode(hasContentDescription("消息输入框") and hasSetTextAction())
-        editor.performTextReplacement("一段草稿")
+        val editor = hasContentDescription("消息输入框") and hasSetTextAction()
+        screen.onNode(editor).performTextReplacement("一段草稿")
         open()
         screen.onNodeWithTag("tools-search-field").assertDoesNotExist()
         hint("Message 月笺").assertDoesNotExist()
-        screen.onNodeWithTag("composer-panel-dismiss").performClick()
-        editor.assertTextContains("一段草稿").performTextClearance()
+        // The drawer-selected assistant's draft returns after a tap on the exposed scrim.
+        screen.onNodeWithTag("composer-panel-dismiss").performTouchInput { click(percentOffset(.5f, .06f)) }
+        awaitUi { screen.onAllNodesWithTag("chat-tools-page").fetchSemanticsNodes().isEmpty() }
+        screen.onNode(editor).assertTextContains("一段草稿").performTextClearance()
         hint("Message 月笺").assertIsDisplayed()
         val blank = vm.state.value.copy(assistants = listOf(other.copy(name = "  ")))
         assertEquals(LocalAssistant.Default.name, blank.composerAssistantName)

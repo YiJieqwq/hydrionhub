@@ -33,6 +33,7 @@ import kotlinx.coroutines.runBlocking
 import io.hydrion.hub.ui.HydrionApp
 import io.hydrion.hub.ui.openConversationInfo
 import io.hydrion.hub.MainActivity
+import io.hydrion.hub.R
 import io.hydrion.hub.model.*
 import io.hydrion.hub.provider.ProviderStore
 import io.hydrion.hub.provider.externalModelId
@@ -139,6 +140,11 @@ class ContextWindowInteractionTest {
     @After fun closeSeededWorkspace() { screen.runOnUiThread { fixtureOwner.viewModelStore.clear() } }
 
     private fun tag(name: String) = screen.onNodeWithTag(name, useUnmergedTree = true)
+    private fun textInk(node: SemanticsNodeInteraction): Int {
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        return layouts.single().layoutInput.style.color.toArgb()
+    }
     private fun part(type: ContextPart) = screen.onNodeWithTag("context-part-" + type.name)
     private fun chip() = tag("conversation-chip")
     private fun summaryScroll() = screen.onNode(hasScrollAction() and hasAnyAncestor(hasTestTag("context-window")), useUnmergedTree = true)
@@ -759,11 +765,7 @@ class ContextWindowInteractionTest {
     fun opaqueThreadTitleKeepsItsThemeAndOneHeaderRoutesAllThreePages() {
         openFixture("Reading")
         fun child(label: String) = screen.onNode(hasText(label) and hasAnyAncestor(hasTestTag("conversation-chip")), useUnmergedTree = true)
-        fun ink(label: String): Int {
-            val layouts = mutableListOf<TextLayoutResult>()
-            child(label).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-            return layouts.single().layoutInput.style.color.toArgb()
-        }
+        fun ink(label: String) = textInk(child(label))
         fun checkPlate(fill: Int, dark: Boolean) {
             val b = chip().fetchSemanticsNode().boundsInWindow.roundToIntRect()
             paintedFrame { pixels ->
@@ -949,6 +951,113 @@ class ContextWindowInteractionTest {
                 for (x in bounds.right - 8 until bounds.right) assertEquals(Color.BLACK, image.getPixel(x, bounds.center.y))
             }
         } finally { screen.runOnIdle { styles.update { original } } }
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w399dp-h867dp-378dpi")
+    fun drawerSelectionReachesTheDividerAndTheChatButtonKeepsItsFootprint() {
+        openFixture("Reading")
+        val vm = screen.runOnIdle { model() }
+        val density = screen.density.density
+        fun row(title: String) = screen.onNode(hasText(title) and hasClickAction() and
+            hasAnyAncestor(hasTestTag("drawer-conversation-list")))
+        tag("header-drawer-capsule").performTouchInput { click() }
+        val list = tag("drawer-conversation-list")
+        assertEquals(0xFFBFBFBF.toInt(), textInk(screen.onNodeWithText("Today", useUnmergedTree = true)))
+        list.performScrollToNode(hasText("Reading"))
+        val sheet = tag("drawer-sheet").fetchSemanticsNode().boundsInWindow.roundToIntRect()
+        val selected = row("Reading").assertIsSelected().fetchSemanticsNode().boundsInWindow.roundToIntRect()
+        assertEquals(sheet.left, selected.left)
+        assertEquals(sheet.right, selected.right)
+        assertEquals(48 * density, selected.height.toFloat(), 1f)
+        val button = tag("drawer-new-chat").fetchSemanticsNode().boundsInWindow.roundToIntRect()
+        val labelLeft = screen.onNode(hasText("Chat") and hasAnyAncestor(hasTestTag("drawer-new-chat")), useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInWindow.left
+        assertEquals(113 * density, button.width.toFloat(), 1f)
+        assertEquals(48 * density, button.height.toFloat(), 1f)
+        assertEquals(32 * density, (button.left - sheet.left).toFloat(), 1f)
+        paintedFrame { image ->
+            for (y in listOf(selected.top, selected.center.y, selected.bottom - 1)) {
+                for (x in listOf(sheet.left, sheet.left + 1, sheet.right - 3)) {
+                    assertEquals("Square selection at ($x,$y)", 0xFF414141.toInt(), image.getPixel(x, y))
+                }
+                assertEquals(0xFF424242.toInt(), image.getPixel(sheet.right - 2, y))
+            }
+            val icon = android.graphics.Rect()
+            val text = android.graphics.Rect()
+            for (y in button.top until button.bottom) for (x in button.left until button.right) {
+                val pixel = image.getPixel(x, y)
+                if (minOf(Color.red(pixel), Color.green(pixel), Color.blue(pixel)) >= 190) {
+                    (if (x < labelLeft) icon else text).union(x, y, x + 1, y + 1)
+                }
+            }
+            // Compare the painted glyphs to the reference, normalized to the measured button width.
+            val scale = button.width / 267f
+            assertEquals(42 * scale, icon.width().toFloat(), 3f)
+            assertEquals(42 * scale, icon.height().toFloat(), 3f)
+            assertEquals(83 * scale, text.width().toFloat(), 5f)
+            assertEquals(30 * scale, text.height().toFloat(), 3f)
+            assertEquals(28 * scale, (text.left - icon.right).toFloat(), 4f)
+            assertEquals(button.center.x.toFloat(), (icon.left + text.right) / 2f, 2 * density)
+            assertEquals(button.center.y.toFloat(), icon.exactCenterY(), density)
+            assertEquals(button.center.y.toFloat(), text.exactCenterY(), 2 * density)
+            println("Drawer Chat: ${button.width}x${button.height} px, icon ${icon.width()}x${icon.height()}, " +
+                "label ${text.width()}x${text.height()}, gap ${text.left - icon.right}")
+        }
+        list.performScrollToNode(hasText("Over"))
+        row("Over").performTouchInput { click(Offset(1f, center.y)) }
+        screen.waitUntil(5_000) { vm.state.value.current.id == "Over" }
+        tag("header-drawer-capsule").performTouchInput { click() }
+        row("Over").assertIsSelected()
+        tag("drawer-new-chat").performTouchInput { click() }
+        screen.waitUntil(5_000) { vm.state.value.current.messages.isEmpty() && vm.state.value.current.id != "Over" }
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w407dp-h915dp-mdpi")
+    fun wholeAssistantHeaderTogglesAndChildEditorsKeepTheirOwnTarget() {
+        openFixture("Reading")
+        val vm = screen.runOnIdle { model() }
+        val owners = screen.runOnIdle { assertTrue(vm.addAssistant("Fixture Iris")); vm.state.value.assistants }
+        val current = vm.state.value.current.assistantId
+        val other = owners.single { it.id != current }
+        tag("header-drawer-capsule").performTouchInput { click() }
+        val header = tag("drawer-assistant-header")
+        val label = screen.onNodeWithText("全部助手", useUnmergedTree = true)
+        label.assertDoesNotExist()
+        header.performTouchInput { click(Offset(width - 2f, center.y)) }
+        val child = tag("assistant-row-" + other.id)
+        val rowLeft = child.assertIsDisplayed().fetchSemanticsNode().boundsInWindow.left
+        val caption = label.assertIsDisplayed().fetchSemanticsNode().boundsInWindow.roundToIntRect()
+        assertEquals(rowLeft + 4, caption.left.toFloat(), 1f)
+        assertTrue(rowLeft > header.fetchSemanticsNode().boundsInWindow.left + 24)
+        assertEquals(Color.WHITE, textInk(label))
+        paintedFrame { image ->
+            // Small antialiased glyphs need not have a fully opaque interior pixel.
+            val peak = (caption.left until caption.right).maxOf { x -> (caption.top until caption.bottom).maxOf { y ->
+                val pixel = image.getPixel(x, y)
+                minOf(Color.red(pixel), Color.green(pixel), Color.blue(pixel))
+            } }
+            assertTrue("Visible label at $caption, peak=$peak", peak > 160)
+        }
+        header.performTouchInput { click(Offset(2f, center.y)) }
+        label.assertDoesNotExist()
+        header.performTouchInput { click(center) }
+        for (owner in owners) {
+            val edit = screen.activity.getString(R.string.assistant_edit, owner.name)
+            screen.onNodeWithContentDescription(edit).performTouchInput { click() }
+            val detail = hasTestTag("assistant-detail-" + owner.id)
+            screen.onNode(detail).assertIsDisplayed()
+            assertEquals(current, vm.state.value.current.assistantId)
+            screen.onNode(hasContentDescription(screen.activity.getString(R.string.settings_back)) and hasAnyAncestor(detail))
+                .performTouchInput { click() }
+            label.assertIsDisplayed()
+        }
+        child.performTouchInput { click() }
+        screen.waitUntil(5_000) { vm.state.value.current.assistantId == other.id }
+        tag("header-drawer-capsule").performTouchInput { click() }
+        screen.onNode(hasText(other.name) and hasAnyAncestor(hasTestTag("drawer-assistant-header")), useUnmergedTree = true)
+            .assertIsDisplayed()
+        label.assertDoesNotExist()
+        screen.onNode(hasText("Reading") and hasAnyAncestor(hasTestTag("drawer-conversation-list"))).assertDoesNotExist()
     }
 
     @Test fun panelTravelsDownFromThePillAndReturnsThroughAnIntermediateFrame() {

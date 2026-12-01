@@ -17,8 +17,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -31,8 +34,10 @@ import io.hydrion.hub.model.LocalAssistant
 internal fun AssistantGroups(assistants: List<LocalAssistant>, row: @Composable (LocalAssistant) -> Unit) {
     val groups = remember(assistants) { assistants.groupBy { it.sidebarGroup } }
     var collapsed by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-    Column(Modifier.padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.padding(start = 36.dp, end = 10.dp, top = 6.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(stringResource(R.string.drawer_all_assistants), Modifier.padding(start = 4.dp).semantics { heading() },
+            fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color.White)
         groups[null].orEmpty().forEach { key(it.id) { row(it) } }
         groups.forEach { (name, members) ->
             if (name != null) key(name) {
@@ -48,7 +53,7 @@ internal fun AssistantGroups(assistants: List<LocalAssistant>, row: @Composable 
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 AnimatedVisibility(open, enter = expandVertically(tween(260)), exit = shrinkVertically(tween(260))) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         members.forEach { key(it.id) { row(it) } }
                     }
                 }

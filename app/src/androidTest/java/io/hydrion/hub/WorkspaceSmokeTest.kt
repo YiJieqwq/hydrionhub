@@ -72,7 +72,7 @@ class WorkspaceSmokeTest {
         screen.onNode(hasText(prompt) and hasContentDescription("Chat") and hasClickAction()).performTouchInput { longClick() }
         screen.onNodeWithText(screen.activity.getString(R.string.drawer_pin)).performClick()
         screen.onNodeWithText(screen.activity.getString(R.string.drawer_pinned)).assertIsDisplayed()
-        screen.onNodeWithTag("drawer-new").performClick()
+        screen.onNodeWithTag("drawer-new-chat").performClick()
         screen.onNode(modeTab("Chat")).assertIsSelected()
         screen.onNodeWithText(prompt).assertDoesNotExist()
         screen.onNodeWithContentDescription("打开侧栏").performClick()
@@ -97,7 +97,7 @@ class WorkspaceSmokeTest {
         screen.onNodeWithContentDescription("移除 参考图").performClick()
         screen.onNodeWithContentDescription("发送消息").assertIsNotEnabled()
         screen.onNodeWithContentDescription("打开侧栏").performClick()
-        screen.onNodeWithTag("drawer-new").performClick()
+        screen.onNodeWithTag("drawer-new-chat").performClick()
         screen.onNode(modeTab("Image")).performClick()
         screen.onNode(hasText(prompt) and hasClickAction()).assertIsDisplayed().performClick()
         deleteCurrentConversation()
