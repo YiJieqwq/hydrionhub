@@ -18,7 +18,10 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.SQLiteMode
 
+// Robolectric's Windows default uses SQLite 3.8.7, which cannot create the Timeline expression index.
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
 class RecordedOutputJourneyTest : PlainChatFixture() {
     private fun until(test: () -> Boolean) = screen.waitUntil(20_000) {
         shadowOf(Looper.getMainLooper()).idle()
