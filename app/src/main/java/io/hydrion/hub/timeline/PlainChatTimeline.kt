@@ -1,5 +1,7 @@
 package io.hydrion.hub.timeline
 
+import io.hydrion.hub.model.ASK_USER
+import io.hydrion.hub.model.ToolRecordText
 import io.hydrion.hub.model.CHAT_PROTOCOL_PARAMETER
 import io.hydrion.hub.model.Generation
 import io.hydrion.hub.model.Conversation
@@ -44,7 +46,7 @@ internal class PlainChatTimeline(
         val route = reply.remoteModel ?: return null
         if (chat.mode != Mode.Chat || user.role != Role.User || user.id != reply.replyTo ||
             reply.imageInvocation != null || reply.parameters[CHAT_PROTOCOL_PARAMETER] != ChatProtocol.ResponsesHttp.name ||
-            history.any { it.id in chat.versions || it.attachments.isNotEmpty() || it.toolCalls.isNotEmpty() || it.imageKeys.isNotEmpty() } ||
+            history.any { it.id in chat.versions || it.attachments.isNotEmpty() || it.toolCalls.any { call -> call.name != ASK_USER } || it.imageKeys.isNotEmpty() } ||
             !threadName.matches(chat.id)) return null
         val model = reply.parameters["model"] ?: return null
         return PlainChatTurn(root, chat.id, TimelineSettings(chat.assistantId, route.providerId, model),
@@ -70,11 +72,26 @@ internal class PlainChatTurn(
     private val acceptedElapsed = android.os.SystemClock.elapsedRealtime()
     private val createdAt = reply.createdAt
     private val turn = "turn:" + user.id
-    private val generation = "generation:" + reply.id
-    private val request = "request:" + reply.id
-    private val attempt = "attempt:" + reply.id
-    private val dispatch = "dispatch:" + reply.id
-    private val response = "response:" + reply.id
+    private val replyId = reply.id
+    private val generation = "generation:$replyId"
+    private var round = 1
+    private val dispatchSuffix get() = if (round == 1) replyId else "$replyId:$round"
+    private val request get() = "request:$dispatchSuffix"
+    private val attempt get() = "attempt:$dispatchSuffix"
+    private val dispatch get() = "dispatch:$dispatchSuffix"
+    private val response get() = "response:$dispatchSuffix"
+    private var questionRound = false
+    private var betweenRequests = false
+    private var privacy = ToolRecordText()
+    private data class Call(val proposal: String, var started: Boolean = false, var answerDigest: String? = null) {
+        val execution get() = "execute:$proposal"
+        val result get() = "result:$proposal"
+    }
+    private val calls = mutableMapOf<String, Call>()
+    private fun safeId(raw: String) = if (questionRound && (privacy.name(raw) != raw || raw.startsWith("hash:")))
+        "hash:" + digest(raw.toByteArray()) else raw
+    private val itemScope get() = "generation:$dispatchSuffix"
+    private fun itemKey(id: String) = "begin:$itemScope:" + digest(id.toByteArray())
     private val boundary = "input:" + user.id
     private var db: ThreadTimeline? = null
     private var disabled = false
@@ -117,7 +134,8 @@ internal class PlainChatTurn(
             val store = db ?: return@withLock
             if (disabled || finalized) return@withLock
             val changed = openItems.mapNotNull { id ->
-                visibleText?.invoke(id)?.takeIf { it != checkpointText[id] }?.let { id to it }
+                val key = "\n" + itemKey(id)
+                visibleText?.invoke(id)?.takeIf { it != checkpointText[key] }?.let { key to it }
             }.toMap()
             if (changed.isEmpty()) return@withLock
             try {
@@ -128,18 +146,58 @@ internal class PlainChatTurn(
         }
     }
 
-    suspend fun connecting() = record {
-        requireNotNull(db).append(listOf(observation(attempt, F.Attempt(generation))))
+    suspend fun connecting(questions: Boolean, headers: Map<String, String>) = record {
+        val starts = mutableListOf<Observation>()
+        if (attempted) {
+            round++
+            starts += observation(request, F.Request(generation))
+            providerEnd = null
+            providerId = null
+            openItems.clear()
+            endedItems.clear()
+            checkpointText.clear()
+            visibleText = null
+            sent = false
+            betweenRequests = false
+        }
+        questionRound = questions
+        if (questions) privacy = ToolRecordText(headers)
+        starts += observation(attempt, F.Attempt(generation))
+        requireNotNull(db).append(starts)
         attempted = true
     }
 
-    /** Called after the HTTP output stream accepted the body. Only retain exact plain-text input slices. */
+    /** This hook follows successful body write and close. It makes no claim of server acknowledgement. */
     suspend fun dispatched(body: JSONObject) = record {
         val store = requireNotNull(db)
-        if (sent || body.optString("model") != settings.model || body.has("tools") || body.has("instructions")) return@record
+        if (sent || body.optString("model") != settings.model || body.has("instructions")) return@record
+        if (body.has("tools")) {
+            val tools = body.optJSONArray("tools") ?: return@record
+            if (!questionRound || tools.length() != 1 || tools.optJSONObject(0)?.optString("name") != ASK_USER) return@record
+        }
         val input = body.optJSONArray("input") ?: return@record
         val sentAt = System.currentTimeMillis()
         val elapsed = android.os.SystemClock.elapsedRealtime()
+        if (round > 1) {
+            // The host appends the tool outputs to the actual wire body. Match IDs AND exact
+            // serialized answers in memory. Do not persist raw answers, replay envelopes or arguments.
+            val receipts = linkedSetOf<String>()
+            for (i in 0 until input.length()) {
+                val item = input.optJSONObject(i) ?: continue
+                if (item.optString("type") != "function_call_output") continue
+                val call = calls[item.optString("call_id")] ?: continue
+                val output = item.opt("output") as? String ?: continue
+                if (call.answerDigest == digest(output.toByteArray())) receipts.add(call.result)
+            }
+            if (receipts.isEmpty()) return@record
+            val fact = F.Dispatch(request, attempt, store.registerSettings(settings), emptyList(), observedResults = receipts.toList())
+            val facts = mutableListOf(Observation(dispatch, fact, sentAt, clockRun = clockRun, elapsedMs = elapsed))
+            for (result in receipts) facts += Observation("sent:$dispatch:$result", F.ToolDelivery(result, dispatch),
+                sentAt, clockRun = clockRun, elapsedMs = elapsed)
+            store.append(facts)
+            sent = true
+            return@record
+        }
         val transcript = history.responsesHistory()
         val slices = mutableListOf<InputSlice>()
         if (input.length() != transcript.size) return@record
@@ -157,8 +215,24 @@ internal class PlainChatTurn(
         sent = true
     }
 
-    /** Consume the already parsed frame. No raw frame, headers or tool data is retained. */
-    suspend fun frame(type: String, event: JSONObject, visibleText: (String) -> String?) {
+    suspend fun toolStarted(callId: String) = record {
+        val call = calls[callId] ?: return@record
+        if (call.started) return@record
+        requireNotNull(db).append(listOf(observation(call.execution, F.ToolExecution(call.proposal))))
+        call.started = true
+    }
+
+    suspend fun toolAnswered(callId: String, answer: JSONObject, safeReceipt: String?) = record {
+        val call = calls[callId] ?: return@record
+        if (!call.started || call.answerDigest != null) return@record
+        val display = safeReceipt?.takeIf { it.endsWith('}') }
+        requireNotNull(db).append(listOf(observation(call.result,
+            F.ToolResult(call.execution, ToolOutcome.SUCCEEDED, displayJson = display))))
+        call.answerDigest = digest(answer.toString().toByteArray())
+    }
+
+    /** Consume the already parsed frame. Raw frames and tool arguments remain transient. */
+    suspend fun frame(type: String, event: JSONObject, visibleText: (String) -> String?, awaitingAnswers: Boolean) {
         if (!sent || disabled || providerEnd != null) return
         if (type !in responseTypes && type != "response.output_item.added" && type != "response.output_item.done") return
         val payload = if (type in responseTypes) event.optJSONObject("response") else null
@@ -171,17 +245,34 @@ internal class PlainChatTurn(
             if (remote != null) {
                 if (providerId != null && providerId != remote) { disabled = true; return@record }
                 if (providerId == null) {
-                    facts += observation(response, F.Response(dispatch, remote), Origin.PROVIDER)
+                    facts += observation(response, F.Response(dispatch, safeId(remote)), Origin.PROVIDER)
                     providerId = remote
                 }
             }
-            if (providerId == null) return@record
+            if (providerId == null) {
+                // The parser can accept a question response lacking a provider ID. The exchange
+                // ended, but no response binding or associated tool facts can be asserted.
+                if (awaitingAnswers && type == "response.completed") {
+                    requireNotNull(db).append(listOf(observation("end:$attempt", F.EntityEnd(attempt, Outcome.COMPLETED))))
+                    betweenRequests = true
+                }
+                return@record
+            }
             fun itemFact(value: JSONObject, added: Boolean) {
+                if (questionRound && value.optString("type") == "function_call" && value.optString("name") == ASK_USER) {
+                    val id = (value.opt("call_id") as? String)?.takeIf { it.isNotBlank() && it.length <= 256 && it.none(Char::isISOControl) } ?: return
+                    if (id !in calls) {
+                        val call = Call("proposal:$generation:" + digest(id.toByteArray()))
+                        facts += observation(call.proposal, F.ToolProposed(response, safeId(id), ASK_USER), Origin.PROVIDER)
+                        calls[id] = call
+                    }
+                    return
+                }
                 if (value.optString("type") != "message" || value.optString("role") != "assistant") return
                 val id = value.opt("id") as? String ?: return
                 val key = digest(id.toByteArray())
                 if (added) {
-                    facts += observation("begin:$generation:$key", F.ItemBegin(response, id, boundary, ItemType.TEXT), Origin.PROVIDER)
+                    facts += observation(itemKey(id), F.ItemBegin(response, safeId(id), boundary, ItemType.TEXT), Origin.PROVIDER)
                     if (id !in endedItems) openItems.add(id)
                 } else {
                     val outcome = when (value.optString("status")) {
@@ -190,7 +281,7 @@ internal class PlainChatTurn(
                         "failed" -> Outcome.FAILED
                         else -> return
                     }
-                    facts += observation("end:$generation:$key", F.ItemEnd(response, id, outcome,
+                    facts += observation("end:$itemScope:$key", F.ItemEnd(response, safeId(id), outcome,
                         visibleText = visibleText(id)), Origin.PROVIDER)
                     openItems.remove(id)
                     endedItems.add(id)
@@ -216,22 +307,29 @@ internal class PlainChatTurn(
                 }
             }
             val terminal = providerEnd
-            if (terminal != null) complete(requireNotNull(db), terminal, facts)
+            if (terminal == Outcome.COMPLETED && awaitingAnswers) {
+                facts += observation("end:$attempt", F.EntityEnd(attempt, terminal))
+                requireNotNull(db).append(facts)
+                betweenRequests = true
+            } else if (terminal != null) complete(requireNotNull(db), terminal, facts)
             else if (facts.isNotEmpty()) requireNotNull(db).append(facts)
         }
     }
 
     private suspend fun complete(store: ThreadTimeline, outcome: Outcome, facts: MutableList<Observation>) {
         // A completed response can omit individual item statuses. Leave those items open.
-        if (outcome != Outcome.COMPLETED) for (id in openItems) {
+        if (!betweenRequests && outcome != Outcome.COMPLETED) for (id in openItems) {
             val partial = if (outcome == Outcome.CANCELLED) Outcome.CANCELLED else Outcome.INTERRUPTED
-            facts += observation("local-end:$generation:" + digest(id.toByteArray()),
-                F.ItemEnd(response, id, partial, visibleText = visibleText?.invoke(id)))
+            facts += observation("local-end:$itemScope:" + digest(id.toByteArray()),
+                F.ItemEnd(response, safeId(id), partial, visibleText = visibleText?.invoke(id)))
         }
         if (providerId != null && providerEnd == null) {
             facts += observation("local-end:$response", F.EntityEnd(response, outcome))
         }
-        if (attempted) facts += observation("end:$attempt", F.EntityEnd(attempt, outcome))
+        for (call in calls.values) if (call.started && call.answerDigest == null) {
+            facts += observation("unknown:${call.proposal}", F.ToolResult(call.execution, ToolOutcome.UNKNOWN))
+        }
+        if (attempted && !betweenRequests) facts += observation("end:$attempt", F.EntityEnd(attempt, outcome))
         facts += observation("end:$generation", F.EntityEnd(generation, outcome))
         facts += observation("end:$turn", F.EntityEnd(turn, outcome))
         store.finishCapture(turn, facts)
@@ -242,7 +340,7 @@ internal class PlainChatTurn(
         try {
             record {
                 val store = db ?: return@record
-                val outcome = providerEnd ?: localOutcome ?: return@record
+                val outcome = providerEnd?.takeUnless { betweenRequests } ?: localOutcome ?: return@record
                 complete(store, outcome, mutableListOf())
             }
         } finally {

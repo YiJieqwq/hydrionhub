@@ -44,6 +44,8 @@ internal sealed interface TimelineFact {
     data class Dispatch(
         val request: String, val attempt: String, val settings: String, val inputs: List<InputSlice>,
         val compatibilityContext: String? = null,
+        // Receipt-only observation: these results were written in the body. No replay/body snapshot.
+        val observedResults: List<String> = emptyList(),
     ) : TimelineFact
     data class Response(val dispatch: String, val providerResponseId: String) : TimelineFact
     sealed interface ResponseContent : TimelineFact {
@@ -60,7 +62,7 @@ internal sealed interface TimelineFact {
     data class ToolExecution(val proposal: String) : TimelineFact
     /** One decoded batch from an execution; both channels share the recorder's chunk numbering. */
     data class ToolOutput(val execution: String, val chunkNumber: Long, val channel: OutputChannel, val text: String) : TimelineFact
-    data class ToolResult(val execution: String, val outcome: ToolOutcome, val fullOutput: String? = null) : TimelineFact
+    data class ToolResult(val execution: String, val outcome: ToolOutcome, val fullOutput: String? = null, val displayJson: String? = null) : TimelineFact
     data class ToolDelivery(val result: String, val dispatch: String) : TimelineFact
     data class SteerAppliedToResponse(val input: String, val response: String) : TimelineFact
     data class SteerAccepted(val input: String) : TimelineFact
@@ -95,7 +97,7 @@ internal data class ToolState(
 internal data class ContextSelection(val cursor: String?, val appliedProduct: String?)
 internal data class FrozenInput(val position: Int, val event: String, val text: String?, val opaqueDigest: String?, val assetDigest: String?)
 internal data class FrozenDispatch(
-    val request: String, val attempt: String, val settingsRevision: String, val inputCount: Int,
+    val request: String, val attempt: String, val settingsRevision: String, val inputCount: Int?, val observedResults: List<String> = emptyList(),
 )
 
 

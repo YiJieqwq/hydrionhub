@@ -25,7 +25,7 @@ internal suspend fun readResponsesEvents(
         val event = parseResponseEvent(data)
         val type = (event.opt("type") as? String).orEmpty().ifEmpty { eventName }
         val update = if (capture == null) turn.accept(event, type) else synchronized(turn) { turn.accept(event, type) }
-        capture?.frame(type, event, visibleText)
+        capture?.frame(type, event, visibleText, questions?.calls?.isNotEmpty() == true)
         if (update.deliver(emit)) return
     }
     throw IOException("连接在收到 Responses 结束事件前中断。")

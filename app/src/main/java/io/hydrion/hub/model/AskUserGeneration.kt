@@ -1,6 +1,7 @@
 package io.hydrion.hub.model
 
 import io.hydrion.hub.R
+import io.hydrion.hub.timeline.PlainChatTurn
 import io.hydrion.hub.provider.ChatProtocol
 import io.hydrion.hub.provider.LocalModelRequest
 import kotlinx.coroutines.currentCoroutineContext
@@ -17,6 +18,7 @@ internal fun Message.endUnanswered(final: Generation) = copy(status = final, too
 /** Each HTTP response finishes before waiting. Only a submitted answer can initiate a follow-up request. */
 internal fun questionRounds(protocol: ChatProtocol, initial: LocalModelRequest, request: Message, turn: AskUserTurn,
     budget: Int?, stream: ChatStream) = flow {
+    val capture = currentCoroutineContext()[PlainChatTurn]
     val seen = mutableSetOf<String>()
     val privacy = ToolRecordText(initial.headers)
     var body = initial.body
@@ -81,9 +83,19 @@ internal fun questionRounds(protocol: ChatProtocol, initial: LocalModelRequest, 
             })
             live = update(ToolCallState.Running)
             emit(live)
-            val answer = turn.inbox.await(AskTicket(turn, call.id, slot), prompts[index]) { submitted ->
-                live = update(ToolCallState.Completed, privacy.display(submitted), ToolResultDelivery.Unconfirmed)
-                turn.recordAnswer(live)
+            var receipt: JSONObject? = null
+            var safeReceipt: String? = null
+            val answer = try {
+                turn.inbox.await(AskTicket(turn, call.id, slot), prompts[index],
+                    onOpened = { capture?.toolStarted(call.id) }) { submitted ->
+                    receipt = submitted
+                    safeReceipt = privacy.display(submitted)
+                    live = update(ToolCallState.Completed, safeReceipt, ToolResultDelivery.Unconfirmed)
+                    turn.recordAnswer(live)
+                }
+            } finally {
+                // A stop can race the resumed waiter. Preserve a submitted receipt before finalization.
+                receipt?.let { capture?.toolAnswered(call.id, it, safeReceipt) }
             }
             if (answer == null) {
                 emit(live.endUnanswered(Generation.Stopped))

@@ -74,7 +74,9 @@ internal fun SQLiteDatabase.recoverDeadCaptures(dir: ThreadDirectory, process: P
             for (begin in openItems) {
                 if (begin.data.getString("type") != ItemType.TEXT.name) continue
                 val item = requireNotNull(begin.subject)
-                val partial = query("SELECT bytes FROM capture_piece WHERE turn=? AND item=? ORDER BY seq", turn, item).use { chunks ->
+                // Old single-response captures staged by wire ID. New ones scope pieces to the begin event.
+                val partial = query("SELECT bytes FROM capture_piece WHERE turn=? AND item IN (?,?) ORDER BY seq",
+                    turn, "\n" + begin.head.id, item).use { chunks ->
                     if (!chunks.moveToFirst()) null else ByteArrayOutputStream().use { out ->
                         do { out.write(chunks.getBlob(0)) } while (chunks.moveToNext())
                         out.toString(Charsets.UTF_8.name())
@@ -82,6 +84,10 @@ internal fun SQLiteDatabase.recoverDeadCaptures(dir: ThreadDirectory, process: P
                 }
                 interrupted(begin.head.id, F.ItemEnd(requireNotNull(begin.head.parent), item, Outcome.INTERRUPTED, visibleText = partial))
             }
+            val unanswered = query("""SELECT e.eid FROM evt e WHERE e.turn=? AND e.kind='TOOL_EXECUTION'
+                AND NOT EXISTS (SELECT 1 FROM evt r WHERE r.kind='TOOL_RESULT' AND r.parent=e.eid)""", turn)
+                .use { rows -> buildList { while (rows.moveToNext()) add(rows.getString(0)) } }
+            for (id in unanswered) interrupted(id, F.ToolResult(id, ToolOutcome.UNKNOWN))
             val openEntities = query("""SELECT e.eid FROM evt e WHERE e.turn=? AND e.kind IN ('RESPONSE','ATTEMPT','GENERATION','TURN')
                 AND NOT EXISTS (SELECT 1 FROM evt t WHERE t.kind='ENTITY_END' AND t.parent=e.eid)
                 ORDER BY e.seq DESC""", turn).use { rows -> buildList { while (rows.moveToNext()) add(rows.getString(0)) } }

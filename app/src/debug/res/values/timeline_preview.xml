@@ -46,4 +46,11 @@
     <string name="recorded_unknown">Outcome not recorded</string>
     <string name="recorded_locally">Local observation · %1$s</string>
     <string name="recorded_by_provider">Provider · %1$s</string>
+    <string name="recorded_connection">Connection attempt %1$d</string>
+    <string name="recorded_tool_proposed">Proposed · execution not recorded</string>
+    <string name="recorded_tool_started">Execution started · result not recorded</string>
+    <string name="recorded_tool_completed">Execution completed</string>
+    <string name="recorded_tool_unknown">Interrupted · result unknown</string>
+    <string name="recorded_tool_written">Result written to follow-up request</string>
+    <string name="recorded_tool_no_delivery">No delivery recorded</string>
 </resources>

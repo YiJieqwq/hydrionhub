@@ -106,9 +106,21 @@ internal class TimelineWriter(private val db: SQLiteDatabase, private val dir: T
             }
             value
         }
-        return Fact(DISPATCH, req, data = json("attempt" to f.attempt, "settings" to f.settings,
-            "inputDigest" to digest(JSONArray(inputs).toString().toByteArray()), "inputCount" to inputs.size,
-            "context" to f.compatibilityContext), numbered = true, slices = inputs)
+        val receipts = f.observedResults.map { id ->
+            val result = event(id, TOOL_RESULT)
+            require(result.head.generation == req.head.generation && result.subject == "confirmed")
+            result.head.id
+        }
+        val data = json("attempt" to f.attempt, "settings" to f.settings)
+        if (receipts.isEmpty()) {
+            data.put("inputDigest", digest(JSONArray(inputs).toString().toByteArray()))
+            data.put("inputCount", inputs.size)
+        } else {
+            require(inputs.isEmpty() && receipts.distinct().size == receipts.size)
+            data.put("observedResults", JSONArray(receipts))
+        }
+        f.compatibilityContext?.let { data.put("context", it) }
+        return Fact(DISPATCH, req, data = data, numbered = true, slices = inputs)
     }
 
     private fun response(f: F.Response): Fact {
@@ -204,12 +216,20 @@ internal class TimelineWriter(private val db: SQLiteDatabase, private val dir: T
             require(f.outcome != ToolOutcome.UNKNOWN || f.fullOutput == null)
             Fact(TOOL_RESULT, event(f.execution, TOOL_EXECUTION),
                 if (f.outcome == ToolOutcome.UNKNOWN) "unknown" else "confirmed",
-                json("outcome" to f.outcome.name, "text" to f.fullOutput?.let(::storeText)), singleton = true)
+                json("outcome" to f.outcome.name, "text" to f.fullOutput?.let(::storeText)).apply {
+                    f.displayJson?.let {
+                        require(f.outcome != ToolOutcome.UNKNOWN)
+                        put("display", storeText(it))
+                    }
+                }, singleton = true)
         }
         is F.ToolDelivery -> {
             val result = event(f.result, TOOL_RESULT)
             val send = event(f.dispatch, DISPATCH)
-            require(result.head.generation == send.head.generation && containsInput(send, f.result))
+            val receipts = send.data.optJSONArray("observedResults")
+            val observed = receipts != null && (0 until receipts.length()).any { receipts.getString(it) == result.head.id }
+            require(result.subject == "confirmed" && result.head.generation == send.head.generation &&
+                (observed || containsInput(send, f.result)))
             Fact(TOOL_DELIVERY, result, send.head.id, json("dispatch" to send.head.id), singleton = true)
         }
         is F.SteerAccepted -> {

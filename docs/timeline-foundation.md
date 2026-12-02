@@ -10,13 +10,24 @@ An internal `HubViewModel(app, timeline, stream)` constructor accepts a
 using Responses HTTP can record the local turn, generation and input, connection
 attempt, and the exact text references handed to the transport. A dispatch is
 recorded after writing its HTTP body. Unmatched legacy or edited context is never
-imported. Attachments, custom system prompts, tool requests and retries are
+imported. Attachments, custom system prompts, tools other than Ask User, and retries are
 outside this slice. Provider response and message-item IDs come from the parsed
 stream. A stream cut short can retain the observed partial text with a client
 outcome. The isolated recorder checkpoints identified, normalized text once per second while it changes.
 Only the new suffix is staged, in chunks of up to 32 KiB. An authoritative stream correction replaces the
 staged prefix for that item in one transaction. Confirmed lifecycle facts commit immediately. Reading
 a thread never resumes the transport or executes tools.
+
+When the host offers Ask User on an isolated Responses HTTP send, the recorder links the
+provider call ID, the opening of the local question form, and its submitted answer in one
+generation. A completed tool-calling response ends its transport attempt. The turn can
+remain open for another request. Only the bounded, redacted structured receipt is available
+to the recorded Timeline view. Raw arguments, wire outputs and headers are never copied
+into these tool events. On a follow-up the recorder compares each actual output ID and
+answer digest in memory after the HTTP body is written. It commits the matched result
+references and their delivery events together. That dispatch has partial input coverage:
+`observedResults` identifies its receipts, and the reader returns an unknown full input
+count. A successful local write does not establish provider acknowledgement.
 
 In a debug build with that recorder injected, entering the chat's Timeline page
 reads the selected thread's SQLite file. A fresh visit or a new send first reconciles any positively
@@ -58,6 +69,11 @@ or chat imports are needed.
    are unknown. Reopen the page again. The turn count and status should remain stable.
 4. Send `complete` explicitly in that thread. Check for one new completed turn after the
    interrupted one. The first conversation should still contain just its original completed turn.
+
+For the tool fixture, enable **Ask User** in the existing local tools panel and send
+`ask` in a fresh chat. Submit a synthetic label in the question card, then open the
+turn in Timeline. It shows one execution, the redacted answer and its follow-up write.
+Cancelling a new question should leave no confirmed result or delivery.
 
 ## Recording and reading
 

@@ -377,6 +377,12 @@ private fun StepLine(card: StoredTurnCard, line: CardLine, showRecordedStatus: B
                 else if (ink == PhaseInk.CONNECTION || showRecordedStatus) Text(stringResource(R.string.thread_not_recorded),
                     color = colors.onSurfaceVariant, style = style.labelSmall)
             }
+            line.call?.let { call ->
+                Text(call.state, style = style.labelSmall, color = colors.onSurfaceVariant)
+                call.displayJson?.let { Text(it, style = style.bodySmall, fontFamily = FontFamily.Monospace) }
+                Text(stringResource(if (call.delivered) R.string.recorded_tool_written else R.string.recorded_tool_no_delivery),
+                    style = style.labelSmall, color = colors.onSurfaceVariant)
+            }
             if (showRecordedStatus && ink == PhaseInk.TEXT) {
                 val status = stringResource(line.outcome.label())
                 val source = when (line.terminalOrigin) {

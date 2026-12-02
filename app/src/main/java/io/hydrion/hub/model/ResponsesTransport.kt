@@ -33,7 +33,7 @@ internal class ResponsesTransport(
         parse: suspend (BufferedReader, Message, ToolRecordText, AskWireRound?, suspend (Message) -> Unit) -> Unit
     ): Flow<Message> = callbackFlow {
         val timeline = if (protocol == "Responses") coroutineContext[PlainChatTurn] else null
-        timeline?.connecting()
+        timeline?.connecting(prepared.questions != null, prepared.headers)
         val connection = try {
             openConnection(URL(prepared.url))
         } catch (cancelled: CancellationException) {
@@ -60,8 +60,8 @@ internal class ResponsesTransport(
                     ensureActive()
                     it.write(bytes)
                 }
-                ensureActive()
                 timeline?.dispatched(prepared.body)
+                ensureActive()
                 val status = connection.responseCode
                 if (status !in 200..299) throw IOException(connection.httpError(status, protocol))
                 if (!connection.contentType.orEmpty().substringBefore(';').trim().equals("text/event-stream", true)) {

@@ -15,10 +15,11 @@ import java.util.Locale
 
 internal enum class PhaseInk { CONNECTION, REASONING, TOOL, TEXT, OTHER }
 internal data class RailBand(val ink: PhaseInk?, val from: Double, val to: Double)
+internal data class RecordedCall(val state: String, val displayJson: String?, val delivered: Boolean)
 internal data class CardLine(
     val id: String, val generation: String?, val label: String, val body: String = "",
     val stepInk: PhaseInk? = null, val phase: RecordedPhase? = null,
-    val inputAlsoUsedBy: Set<String> = emptySet(), val outcome: Outcome? = null, val terminalOrigin: Origin? = null,
+    val inputAlsoUsedBy: Set<String> = emptySet(), val outcome: Outcome? = null, val terminalOrigin: Origin? = null, val call: RecordedCall? = null,
 ) {
     fun visibleIn(version: String?) = generation == null || generation == version || version in inputAlsoUsedBy
 }
@@ -109,7 +110,7 @@ internal fun startStamp(observedAtMs: Long, origin: Origin, zone: ZoneId): Strin
 /** Debug-only view of one immutable read horizon. There is no writer, transport or tool in this API. */
 internal class StoredTurnPreview private constructor(
     private val db: SQLiteDatabase, val at: Long, val firstId: String?, val lastId: String?,
-    private val connections: Map<String, RecordedPhase>,
+    private val connections: Map<String, RecordedPhase>, private val recorded: Boolean,
 ) : Closeable {
     companion object {
         suspend fun open(root: File, connectionTrace: List<RecordedPhase> = emptyList(), expectedThread: String? = null,
@@ -125,7 +126,7 @@ internal class StoredTurnPreview private constructor(
                 val at = readAt?.also { check(it in 0..latest) } ?: latest
                 fun edge(order: String) = db.query("SELECT eid FROM evt WHERE kind='TURN' AND seq<=? ORDER BY seq $order LIMIT 1", at)
                     .use { if (it.moveToFirst()) it.getString(0) else null }
-                StoredTurnPreview(db, at, edge("ASC"), edge("DESC"), connectionTrace.associateBy { it.event })
+                StoredTurnPreview(db, at, edge("ASC"), edge("DESC"), connectionTrace.associateBy { it.event }, expectedThread != null)
             } catch (error: Throwable) {
                 db.close()
                 throw error
@@ -203,11 +204,29 @@ internal class StoredTurnPreview private constructor(
                     }
                     FactKind.ATTEMPT -> {
                         val dial = connections[e.id]?.takeIf { recordedMillis(it.start, it.end) != null }
-                        add(CardLine(e.id, e.generation, resources.connectionLabel(requireNotNull(e.number)),
+                        add(CardLine(e.id, e.generation, if (recorded) resources.getString(R.string.recorded_connection, e.number) else resources.connectionLabel(requireNotNull(e.number)),
                             stepInk = PhaseInk.CONNECTION, phase = dial))
                     }
-                    FactKind.TOOL_PROPOSED -> add(CardLine(e.id, e.generation, resources.getString(R.string.timeline_preview_tool),
-                        row.data.getString("name"), PhaseInk.TOOL, toolPhase(e.id)))
+                    FactKind.TOOL_PROPOSED -> {
+                        val (execution, result, deliveries) = db.toolObservations(e.id, at)
+                        val confirmed = result?.takeIf { it.subject == "confirmed" }
+                        val phase = RecordedPhase(e.id, execution?.head?.measured(), confirmed?.head?.measured())
+                        val details = if (!recorded) null else {
+                            val state = when {
+                                result != null -> when (ToolOutcome.valueOf(result.data.getString("outcome"))) {
+                                    ToolOutcome.SUCCEEDED -> R.string.recorded_tool_completed
+                                    ToolOutcome.FAILED -> R.string.recorded_failed
+                                    ToolOutcome.UNKNOWN -> R.string.recorded_tool_unknown
+                                }
+                                execution != null -> R.string.recorded_tool_started
+                                else -> R.string.recorded_tool_proposed
+                            }
+                            RecordedCall(resources.getString(state), confirmed?.data?.optional("display")?.let(::displayText),
+                                deliveries.isNotEmpty())
+                        }
+                        add(CardLine(e.id, e.generation, resources.getString(R.string.timeline_preview_tool),
+                            row.data.getString("name"), PhaseInk.TOOL, phase, call = details))
+                    }
                     FactKind.ITEM_BEGIN -> {
                         val type = ItemType.valueOf(row.data.getString("type"))
                         // Named proposals supply this response's tool steps. Argument streams are a
@@ -234,14 +253,6 @@ internal class StoredTurnPreview private constructor(
             ORDER BY CASE origin WHEN 'PROVIDER' THEN 0 WHEN 'CLIENT' THEN 1 ELSE 2 END,seq DESC LIMIT 1""", head.id, at).firstOrNull()
         return StoredTurnCard(head, labels, head.measured(), end?.measured(), end?.outcome?.let(Outcome::valueOf),
             end?.origin, generations, selected)
-    }
-
-    private fun toolPhase(proposal: String): RecordedPhase {
-        val execution = heads("SELECT * FROM evt WHERE kind='TOOL_EXECUTION' AND parent=? AND seq<=? LIMIT 1",
-            proposal, at).firstOrNull()
-        val result = execution?.let { heads("""SELECT * FROM evt WHERE kind='TOOL_RESULT' AND parent=? AND subject='confirmed'
-            AND seq<=? ORDER BY seq LIMIT 1""", it.id, at).firstOrNull() }
-        return RecordedPhase(proposal, execution?.measured(), result?.measured())
     }
 
     suspend fun page(edge: Long, older: Boolean, limit: Int, resources: Resources, zone: ZoneId): List<StoredTurnCard> =

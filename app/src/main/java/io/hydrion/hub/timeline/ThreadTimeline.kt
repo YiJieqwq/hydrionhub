@@ -179,19 +179,8 @@ internal class ThreadTimeline private constructor(
 
     suspend fun tool(proposal: String, at: Long): ToolState? = withContext(Dispatchers.IO) {
         val p = known(proposal, FactKind.TOOL_PROPOSED, at) ?: return@withContext null
-        val execution = db.query("SELECT eid FROM evt WHERE kind='TOOL_EXECUTION' AND parent=? AND seq<=?",
-            p.head.id, at).use { if (it.moveToFirst()) it.getString(0) else null }
-        val result = execution?.let {
-            db.query("""SELECT * FROM evt WHERE kind='TOOL_RESULT' AND parent=? AND seq<=?
-                ORDER BY CASE subject WHEN 'confirmed' THEN 0 ELSE 1 END LIMIT 1""", it, at).use { rows ->
-                if (rows.moveToFirst()) rows.stored() else null
-            }
-        }
-        val deliveries = result?.let {
-            db.query("SELECT data FROM evt WHERE kind='TOOL_DELIVERY' AND parent=? AND seq<=? ORDER BY seq",
-                it.head.id, at).use { rows -> rows.mapRows { c -> JSONObject(c.getString(0)).getString("dispatch") } }
-        }.orEmpty()
-        ToolState(p.head.id, p.data.getString("name"), execution,
+        val (execution, result, deliveries) = db.toolObservations(p.head.id, at)
+        ToolState(p.head.id, p.data.getString("name"), execution?.head?.id,
             result?.data?.getString("outcome")?.let(ToolOutcome::valueOf), text(result?.data?.optional("text")), deliveries)
     }
 
@@ -228,8 +217,10 @@ internal class ThreadTimeline private constructor(
 
     suspend fun dispatch(id: String, at: Long): FrozenDispatch? = withContext(Dispatchers.IO) {
         val row = known(id, FactKind.DISPATCH, at) ?: return@withContext null
+        val receipts = row.data.optJSONArray("observedResults")
         FrozenDispatch(row.head.parent!!, row.data.getString("attempt"), row.data.getString("settings"),
-            row.data.getInt("inputCount"))
+            if (receipts == null) row.data.getInt("inputCount") else null,
+            receipts?.let { ids -> List(ids.length()) { ids.getString(it) } }.orEmpty())
     }
 
     suspend fun inputs(dispatch: String, at: Long, afterPosition: Int = -1, limit: Int = 32): List<FrozenInput> =
@@ -277,3 +268,22 @@ internal const val TURN_PAGE_SQL =
     "SELECT * FROM evt WHERE kind='TURN' AND seq<=? ORDER BY seq DESC LIMIT ?"
 internal const val CHAT_PAGE_SQL =
     "SELECT * FROM evt WHERE gen=? AND kind IN ('INPUT','ITEM_BEGIN') AND seq>? AND seq<=? ORDER BY seq LIMIT ?"
+
+/** Metadata for one call at one read horizon. No output or protocol payload is materialized. */
+internal data class ToolObservations(val execution: Stored?, val result: Stored?, val deliveries: List<String>)
+
+internal fun SQLiteDatabase.toolObservations(proposal: String, at: Long): ToolObservations {
+    val execution = query("SELECT * FROM evt WHERE kind='TOOL_EXECUTION' AND parent=? AND seq<=? LIMIT 1",
+        proposal, at).use { if (it.moveToFirst()) it.stored() else null }
+    val result = execution?.let {
+        query("""SELECT * FROM evt WHERE kind='TOOL_RESULT' AND parent=? AND seq<=?
+            ORDER BY CASE subject WHEN 'confirmed' THEN 0 ELSE 1 END LIMIT 1""", it.head.id, at).use { rows ->
+            if (rows.moveToFirst()) rows.stored() else null
+        }
+    }
+    val deliveries = result?.let {
+        query("SELECT data FROM evt WHERE kind='TOOL_DELIVERY' AND parent=? AND seq<=? ORDER BY seq", it.head.id, at)
+            .use { rows -> rows.mapRows { c -> JSONObject(c.getString(0)).getString("dispatch") } }
+    }.orEmpty()
+    return ToolObservations(execution, result, deliveries)
+}

@@ -101,7 +101,12 @@ class ThreadTimelineTest {
             store.beginCapture("turn", writer, listOf(
                 frame("first-start", F.ItemBegin("r", "first", "user", ItemType.TEXT)),
                 frame("first-end", F.ItemEnd("r", "first", Outcome.COMPLETED, 1_275, "Confirmed")),
-                frame("second-start", F.ItemBegin("r", "second", "user", ItemType.TEXT))))
+                frame("second-start", F.ItemBegin("r", "second", "user", ItemType.TEXT)),
+                frame("pending-question", F.ToolProposed("r", "first-call", "ask_user_input_v0")),
+                obj("pending-execution", F.ToolExecution("pending-question")),
+                frame("answered-question", F.ToolProposed("r", "second-call", "ask_user_input_v0")),
+                obj("answered-execution", F.ToolExecution("answered-question")),
+                obj("answer", F.ToolResult("answered-execution", ToolOutcome.SUCCEEDED, displayJson = "{}"))))
             store.checkpoint("turn", emptyMap(), mapOf("second" to "old prefix"))
             store.checkpoint("turn", mapOf("second" to "old prefix"), mapOf("second" to largeText))
             store.checkpoint("turn", mapOf("second" to largeText), mapOf("second" to largeText + " ✓"))
@@ -121,6 +126,16 @@ class ThreadTimelineTest {
             assertEquals(Outcome.INTERRUPTED, parts.last().outcome)
             assertNull(parts.last().endedAtMs)
             assertNull(store.chat("gen", before).last().text)
+            assertNull(store.tool("pending-question", before)!!.outcome)
+            assertEquals(ToolOutcome.UNKNOWN, store.tool("pending-question", after)!!.outcome)
+            val interrupted = store.events("turn", after).single { it.kind == FactKind.TOOL_RESULT && it.parent == "pending-execution" }
+            assertEquals(Origin.RECOVERY, interrupted.origin)
+            assertNull(interrupted.elapsedMs)
+            assertNull(interrupted.endedAtMs)
+            val answered = store.tool("answered-question", after)!!
+            assertEquals(ToolOutcome.SUCCEEDED, answered.outcome)
+            assertEquals(store.tool("answered-question", before), answered)
+            assertTrue(answered.deliveries.isEmpty())
             store.recoverCaptures(replacement)
             assertEquals(after, store.watermark())
             assertEquals(1, store.events("turn", after).count { it.kind == FactKind.ITEM_END && it.origin == Origin.RECOVERY })
@@ -194,6 +209,10 @@ class ThreadTimelineTest {
                 obj("other-gen", F.Generation("turn")), obj("other-req", F.Request("other-gen")),
                 obj("other-attempt", F.Attempt("other-gen")), obj("other-send", F.Dispatch("other-req", "other-attempt",
                     s.initialSettings, listOf(InputSlice("result", "pong"))))))
+            rejected {
+                s.append(listOf(obj("foreign-observation", F.Dispatch("other-req", "other-attempt", s.initialSettings,
+                    emptyList(), observedResults = listOf("result")))))
+            }
             for (invalid in listOf("empty", "other-send")) rejected {
                 s.append(listOf(obj("invalid-delivery", F.ToolDelivery("result", invalid))))
             }

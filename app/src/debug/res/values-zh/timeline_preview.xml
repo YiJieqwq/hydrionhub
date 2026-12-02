@@ -45,4 +45,11 @@
     <string name="recorded_unknown">结果未记录</string>
     <string name="recorded_locally">本地观测 · %1$s</string>
     <string name="recorded_by_provider">提供方 · %1$s</string>
+    <string name="recorded_connection">连接尝试 %1$d</string>
+    <string name="recorded_tool_proposed">已提出调用 · 未记录执行</string>
+    <string name="recorded_tool_started">已开始执行 · 未记录结果</string>
+    <string name="recorded_tool_completed">执行完成</string>
+    <string name="recorded_tool_unknown">已中断 · 结果未知</string>
+    <string name="recorded_tool_written">结果已写入后续请求</string>
+    <string name="recorded_tool_no_delivery">未记录投递</string>
 </resources>

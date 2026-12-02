@@ -65,13 +65,14 @@ internal class AskUserInbox(private val visibleChat: () -> String, val permitted
     }
     private val waiters = mutableMapOf<AskTicket, Waiter>()
 
-    suspend fun await(ticket: AskTicket, questions: List<UserQuestion>, submitted: (JSONObject) -> Unit = {}): JSONObject? {
+    suspend fun await(ticket: AskTicket, questions: List<UserQuestion>, onOpened: suspend () -> Unit = {},
+        submitted: (JSONObject) -> Unit = {}): JSONObject? {
         if (!permitted(ticket.turn)) throw AskUserFailure(R.string.ask_disabled)
         val waiter = Waiter(submitted)
         check(ticket !in waiters)
         waiters[ticket] = waiter
         open.value += ticket to PendingAsk(ticket, questions)
-        try { return waiter.result.await() }
+        try { onOpened(); return waiter.result.await() }
         finally { remove(ticket) }
     }
 

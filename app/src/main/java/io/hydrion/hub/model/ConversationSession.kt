@@ -480,8 +480,7 @@ internal class ConversationSession(
         val meter = if (mode == Mode.Chat && response.remoteModel != null && response.imageInvocation == null)
             RequestInputMeter(response, monotonicMs) else null
         if (meter != null) inputMeters[id] = meter else inputMeters.remove(id)
-        val capture = if (freshSend && profile != null && profile.systemPrompt.isBlank() &&
-            (chat.panelActionsDenied || ManualPanelTool.AskUser !in profile.manualPanelTools))
+        val capture = if (freshSend && profile != null && profile.systemPrompt.isBlank())
             textTimeline?.turn(chat, response, history) else null
         val job = scope.launch((meter ?: EmptyCoroutineContext) + (capture ?: EmptyCoroutineContext), start = CoroutineStart.LAZY) {
             val generation = coroutineContext[Job]
@@ -496,6 +495,11 @@ internal class ConversationSession(
                         }, commitAnswers = commitAnswers))
                 } else repository.generate(mode, response, retry, history, profile?.systemPrompt.orEmpty())
                 events.collect { message ->
+                    when (message.status) {
+                        Generation.Stopped -> localOutcome = Outcome.CANCELLED
+                        Generation.Completed -> localOutcome = Outcome.COMPLETED
+                        else -> Unit
+                    }
                     if (attempts[id]?.job === generation) replaceReply(id, response.id, message, fromStream = true)
                 }
             } catch (cancelled: CancellationException) {
