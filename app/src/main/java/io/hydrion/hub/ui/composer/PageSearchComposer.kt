@@ -74,7 +74,7 @@ internal fun AdaptiveComposerField(value: TextFieldValue, style: TextStyle, mult
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PageSearchComposer(search: ThreadPageSearch) {
+internal fun PageSearchComposer(search: ThreadPageSearch, totalItems: Int = search.items.size) {
     val density = LocalDensity.current
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -117,7 +117,7 @@ internal fun PageSearchComposer(search: ThreadPageSearch) {
                     }
                 }, trailing = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (search.needle.isEmpty()) Text(search.items.size.toString(), Modifier.padding(horizontal = 8.dp).testTag("page-search-count"))
+                        if (search.needle.isEmpty()) Text(totalItems.toString(), Modifier.padding(horizontal = 8.dp).testTag("page-search-count"))
                         else {
                             IconButton({ search.step(-1) }, Modifier.width(36.dp), enabled = search.matches.isNotEmpty()) {
                                 Icon(Icons.Outlined.KeyboardArrowUp, stringResource(R.string.page_search_previous))

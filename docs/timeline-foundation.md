@@ -65,7 +65,18 @@ is measured again during expansion and collapse. The horizontal markers are
 short, white, wider than the rail and centered on it. One solid opening marker
 precedes the first turn. Each turn owns one closing marker, including the last.
 A completed turn's closing marker is solid; an incomplete turn's is dashed.
-Markers have no duration. Live rendering and transport wiring are later work.
+Markers have no duration.
+
+The private debug activity `SyntheticTimelinePreviewActivity` creates three synthetic
+turns in a temporary cache directory and opens a read-only connection at one committed
+sequence. Paging, absolute turn numbers, application search and card expansion share
+that snapshot. The activity accepts no external thread or path. The regular conversation
+screen continues to use its existing history. To view the two rendered states offline,
+set `HYDRION_TIMELINE_PREVIEW_DIR` to an existing directory and run
+`:app:testDebugUnitTest --tests '*StoredTimelinePreviewTest'`. The test saves the
+two native frames in `hydrion-timeline-sqlite-preview.png`. The saved comparison
+shows the same middle turn collapsed on the left and expanded on the right.
+[Open the native Android test frames](previews/hydrion-timeline-sqlite-preview.png).
 
 Run the Timeline unit tests with `:app:testDebugUnitTest --tests 'io.hydrion.hub.timeline.*'`.
 Set `HYDRION_TIMELINE_SCALE=true` to include the 25,000-turn / 50,000-message

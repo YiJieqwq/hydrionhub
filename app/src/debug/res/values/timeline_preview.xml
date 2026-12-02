@@ -1,0 +1,16 @@
+<resources>
+    <string name="timeline_preview_title">Timeline</string>
+    <string name="timeline_preview_older">Earlier turns</string>
+    <string name="timeline_preview_newer">Later turns</string>
+    <string name="timeline_preview_generation">Version %1$d</string>
+    <string name="timeline_preview_selected">Selected version %1$d</string>
+    <string name="timeline_preview_attempt">Connection attempt %1$d</string>
+    <string name="timeline_preview_steer">Additional input</string>
+    <string name="timeline_preview_input">User input</string>
+    <string name="timeline_preview_tool">Tool call</string>
+    <string name="timeline_preview_other">Recorded item</string>
+    <string name="timeline_preview_untitled">Untitled turn</string>
+    <string name="timeline_preview_no_time">Phase timing unavailable</string>
+    <string name="timeline_preview_overlap">Phase times overlap</string>
+    <string name="timeline_preview_failed">The synthetic timeline could not be opened.</string>
+</resources>

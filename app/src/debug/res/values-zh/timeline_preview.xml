@@ -1,0 +1,16 @@
+<resources>
+    <string name="timeline_preview_title">时间轴</string>
+    <string name="timeline_preview_older">更早轮次</string>
+    <string name="timeline_preview_newer">更晚轮次</string>
+    <string name="timeline_preview_generation">回复版本 %1$d</string>
+    <string name="timeline_preview_selected">已选回复版本 %1$d</string>
+    <string name="timeline_preview_attempt">连接尝试 %1$d</string>
+    <string name="timeline_preview_steer">追加输入</string>
+    <string name="timeline_preview_input">用户输入</string>
+    <string name="timeline_preview_tool">工具调用</string>
+    <string name="timeline_preview_other">已记录条目</string>
+    <string name="timeline_preview_untitled">未命名轮次</string>
+    <string name="timeline_preview_no_time">阶段用时未记录完整</string>
+    <string name="timeline_preview_overlap">阶段用时有重叠</string>
+    <string name="timeline_preview_failed">无法打开合成时间轴。</string>
+</resources>
