@@ -8,7 +8,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.*
@@ -60,7 +59,7 @@ internal fun ThreadOverview(chat: Conversation, assistant: String, environment: 
             usage.window?.let { numbers.count(it.toLong()) } ?: stringResource(R.string.context_unknown_limit))
         val share = usage.share(usage.tokens)
         OverviewAction(R.string.thread_context, if (share == null) ratio else "$ratio · ${numbers.share(share)}",
-            manageContext, "thread-context", icon = { Icon(Icons.Outlined.AccountTree, null, Modifier.size(19.dp)) }) {
+            manageContext, "thread-context", icon = { Icon(painterResource(R.drawable.ic_context_management), null, Modifier.size(19.dp)) }) {
             Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(colors.surfaceVariant)
                 .testTag("thread-context-bar")) {
                 if (share != null) Spacer(Modifier.fillMaxWidth(usage.fraction).fillMaxHeight().background(colors.primary))

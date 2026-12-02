@@ -12,7 +12,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,6 +27,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -213,7 +213,7 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
         if (onManage != null) {
             Row(Modifier.fillMaxWidth().pageSearchTarget("context-manage").clip(HubShapes.Small).clickable(role = Role.Button, onClick = onManage)
                 .heightIn(min = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.AccountTree, null, Modifier.size(19.dp), tint = colors.onSurface)
+                Icon(painterResource(R.drawable.ic_context_management), null, Modifier.size(19.dp), tint = colors.onSurface)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.context_management), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.onSurface)

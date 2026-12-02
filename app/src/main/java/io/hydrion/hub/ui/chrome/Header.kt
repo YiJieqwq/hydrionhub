@@ -11,7 +11,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.*
@@ -233,7 +232,7 @@ private fun ConversationChip(
             val reading = stringResource(usage.sourceLabel) + " · " + ratio
             val indicator = Modifier.size(if (chat) 14.dp else 11.dp).testTag(if (chat) "context-usage-icon" else "context-usage-ring")
                 .semantics { stateDescription = reading }
-            if (chat) Icon(Icons.Outlined.AccountTree, null, indicator, tint = detailColor)
+            if (chat) Icon(painterResource(R.drawable.ic_context_management), null, indicator, tint = detailColor)
             else if (usage.share(usage.tokens) == null) Spacer(indicator.border(1.6.dp, detailColor, CircleShape))
             else CircularProgressIndicator(
                 progress = { usage.fraction }, modifier = indicator,
