@@ -9,8 +9,11 @@ import io.hydrion.hub.model.*
 import io.hydrion.hub.provider.*
 import io.hydrion.hub.timeline.*
 import java.io.File
+import java.io.IOException
+import java.io.UncheckedIOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipFile
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
@@ -23,8 +26,15 @@ import org.robolectric.annotation.SQLiteMode
 // Robolectric's Windows default uses SQLite 3.8.7, which cannot create the Timeline expression index.
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class RecordedOutputJourneyTest : PlainChatFixture() {
+    private val firstWriteFailure = AtomicReference<Exception?>()
+
+    private fun checkRecorder() {
+        firstWriteFailure.get()?.let { throw it }
+    }
+
     private fun until(test: () -> Boolean) = screen.waitUntil(20_000) {
         shadowOf(Looper.getMainLooper()).idle()
+        checkRecorder()
         test()
     }
     private fun tag(name: String) = screen.onNodeWithTag(name, useUnmergedTree = true)
@@ -32,10 +42,31 @@ class RecordedOutputJourneyTest : PlainChatFixture() {
         useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
 
     @Test fun liveBatchesFinalDeliveryAndColdInterruptedReadThroughChat() {
+        runJourney { File(it, "sample-threads").apply { check(mkdir()) } }
+    }
+
+    @Test fun firstWriteFailureReachesWaitingTestWithOriginalCause() {
+        val cause = IOException("Synthetic fixture storage failure")
+        val failure = UncheckedIOException("Cannot resolve fixture directory", cause)
+        val reported = assertThrows(UncheckedIOException::class.java) {
+            runJourney { parent ->
+                object : File(parent, "sample-threads") {
+                    override fun getCanonicalFile(): File = throw failure
+                }
+            }
+        }
+        assertSame(failure, firstWriteFailure.get())
+        assertSame(failure, reported)
+        assertSame(cause, reported.cause)
+    }
+
+    private fun runJourney(createRoot: (File) -> File) {
         val app = isolatedApp()
-        val root = File(app.filesDir, "sample-threads").apply { check(mkdir()) }
+        val root = createRoot(app.filesDir)
         val image = File(app.filesDir, "at-stop").apply { check(mkdir()) }
-        fun recorder(dir: File, process: PlainChatProcess) = PlainChatTimeline(dir, process, OUTPUT_FIXTURE_TOOL) { fail("Recorder failed") }
+        fun recorder(dir: File, process: PlainChatProcess) = PlainChatTimeline(dir, process, OUTPUT_FIXTURE_TOOL) { error ->
+            firstWriteFailure.compareAndSet(null, error)
+        }
         val source = recorder(root, PlainChatProcess(901, "running") { false })
         val paused = AtomicInteger()
         val resume = Channel<Unit>(Channel.UNLIMITED)
@@ -163,5 +194,6 @@ class RecordedOutputJourneyTest : PlainChatFixture() {
             screen.runOnIdle { owner.viewModelStore.clear() }
             resume.close()
         }
+        checkRecorder()
     }
 }

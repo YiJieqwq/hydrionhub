@@ -43,7 +43,7 @@ internal class PlainChatTimeline(
     private val root: File,
     val process: PlainChatProcess = PlainChatProcess.current,
     val observedOutputTool: String? = null,
-    private val onWriteFailure: () -> Unit,
+    private val onWriteFailure: (Exception) -> Unit,
 ) {
 
     private val output = MutableStateFlow(emptyMap<OutputOwner, LiveToolOutput>())
@@ -72,7 +72,7 @@ internal class PlainChatTurn(
     private val root: File, private val thread: String, private val settings: TimelineSettings,
     private val history: List<Message>, reply: Message, private val process: PlainChatProcess,
     private val observedOutputTool: String?, private val output: MutableStateFlow<Map<OutputOwner, LiveToolOutput>>,
-    private val onWriteFailure: () -> Unit,
+    private val onWriteFailure: (Exception) -> Unit,
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<PlainChatTurn> {
         private val terminalTypes = setOf("response.completed", "response.failed", "response.incomplete")
@@ -127,7 +127,7 @@ internal class PlainChatTurn(
     /** Observation failures must never fail, retry or otherwise change a chat request. */
     private suspend fun record(block: suspend () -> Unit) {
         try { withContext(NonCancellable) { journal.withLock { if (!disabled && !finalized) block() } } } catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { disabled = true; onWriteFailure() }
+        catch (error: Exception) { disabled = true; onWriteFailure(error) }
     }
 
     suspend fun begin() = record {
@@ -159,7 +159,7 @@ internal class PlainChatTurn(
                 store.checkpoint(turn, checkpointText, changed)
                 checkpointText.putAll(changed)
             } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { onWriteFailure() }
+            catch (error: Exception) { onWriteFailure(error) }
         }
     }
 
@@ -389,7 +389,7 @@ internal class PlainChatTurn(
                 output.update { active ->
                     if (calls.values.any { it.streamsOutput && it.proposal == active[outputOwner]?.proposal }) active - outputOwner else active
                 }
-                try { db?.close() } catch (_: Exception) { onWriteFailure() }
+                try { db?.close() } catch (error: Exception) { onWriteFailure(error) }
                 db = null
             }
         }
