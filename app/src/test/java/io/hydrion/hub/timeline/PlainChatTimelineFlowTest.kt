@@ -2,6 +2,7 @@ package io.hydrion.hub.timeline
 
 import android.app.Application
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import android.os.Looper
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.key
@@ -14,6 +15,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import io.hydrion.hub.MainActivity
+import io.hydrion.hub.model.ChatStream
 import io.hydrion.hub.model.Generation
 import io.hydrion.hub.model.HistoryFile
 import io.hydrion.hub.model.HubViewModel
@@ -63,14 +65,17 @@ abstract class PlainChatFixture {
         }
     }
 
-    internal fun attach(app: Application, pilot: PlainChatTimeline?, transport: ResponsesTransport): HubViewModel {
+    internal fun attach(app: Application, pilot: PlainChatTimeline?, transport: ResponsesTransport): HubViewModel =
+        attach(app, pilot) { protocol, prepared, reply ->
+            check(protocol == ChatProtocol.ResponsesHttp)
+            transport.stream(prepared, reply)
+        }
+
+    internal fun attach(app: Application, pilot: PlainChatTimeline?, stream: ChatStream): HubViewModel {
         val vm = screen.runOnIdle {
             val factory = object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
-                override fun <T : ViewModel> create(modelClass: Class<T>): T = HubViewModel(app, pilot) { protocol, prepared, reply ->
-                    check(protocol == ChatProtocol.ResponsesHttp)
-                    transport.stream(prepared, reply)
-                } as T
+                override fun <T : ViewModel> create(modelClass: Class<T>): T = HubViewModel(app, pilot, stream) as T
             }
             ViewModelProvider(owner, factory)[HubViewModel::class.java]
         }
@@ -81,6 +86,17 @@ abstract class PlainChatFixture {
             }
         }
         return vm
+    }
+
+    // SQLite makes a consistent image while the fake stream is gated. Graceful ViewModel teardown
+    // may then finalize the old database, but cannot add those facts to the image under test.
+    protected fun crashImage(source: File, destination: File) {
+        check(destination.mkdir())
+        File(source, "manifest.json").copyTo(File(destination, "manifest.json"))
+        for (name in listOf("settings", "assets")) check(File(source, name).copyRecursively(File(destination, name)))
+        SQLiteDatabase.openDatabase(File(source, "timeline.db").path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("VACUUM INTO ?", arrayOf(File(destination, "timeline.db").path))
+        }
     }
 
     protected fun frames(text: String, complete: Boolean): String {

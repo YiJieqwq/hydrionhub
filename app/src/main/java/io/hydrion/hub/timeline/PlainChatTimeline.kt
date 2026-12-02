@@ -11,6 +11,9 @@ import io.hydrion.hub.model.Role
 import io.hydrion.hub.provider.ChatProtocol
 import io.hydrion.hub.provider.responsesHistory
 import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -31,12 +34,20 @@ private fun resolveThread(root: File, thread: String): File {
     return folder
 }
 
+internal data class OutputOwner(val thread: String, val turn: String)
+/** One bounded display batch per active isolated turn. Raw fragments never enter this state. */
+internal data class LiveToolOutput(val proposal: String, val at: Long, val pending: List<OutputChunk> = emptyList())
+
 /** Internal opt-in. The normal app supplies no recorder or storage location. */
 internal class PlainChatTimeline(
     private val root: File,
     val process: PlainChatProcess = PlainChatProcess.current,
+    val observedOutputTool: String? = null,
     private val onWriteFailure: () -> Unit,
 ) {
+
+    private val output = MutableStateFlow(emptyMap<OutputOwner, LiveToolOutput>())
+    val liveOutput = output.asStateFlow()
 
     /** Resolve only within the explicitly injected isolation root. Call on the IO dispatcher. */
     fun threadDirectory(thread: String): File = resolveThread(root, thread)
@@ -46,17 +57,21 @@ internal class PlainChatTimeline(
         val route = reply.remoteModel ?: return null
         if (chat.mode != Mode.Chat || user.role != Role.User || user.id != reply.replyTo ||
             reply.imageInvocation != null || reply.parameters[CHAT_PROTOCOL_PARAMETER] != ChatProtocol.ResponsesHttp.name ||
-            history.any { it.id in chat.versions || it.attachments.isNotEmpty() || it.toolCalls.any { call -> call.name != ASK_USER } || it.imageKeys.isNotEmpty() } ||
+            history.any { message ->
+                message.id in chat.versions || message.attachments.isNotEmpty() || message.imageKeys.isNotEmpty() ||
+                    message.toolCalls.any { it.name != ASK_USER && it.name != observedOutputTool }
+            } ||
             !threadName.matches(chat.id)) return null
         val model = reply.parameters["model"] ?: return null
         return PlainChatTurn(root, chat.id, TimelineSettings(chat.assistantId, route.providerId, model),
-            history, reply, process, onWriteFailure)
+            history, reply, process, observedOutputTool, output, onWriteFailure)
     }
 }
 
 internal class PlainChatTurn(
     private val root: File, private val thread: String, private val settings: TimelineSettings,
     private val history: List<Message>, reply: Message, private val process: PlainChatProcess,
+    private val observedOutputTool: String?, private val output: MutableStateFlow<Map<OutputOwner, LiveToolOutput>>,
     private val onWriteFailure: () -> Unit,
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<PlainChatTurn> {
@@ -72,6 +87,7 @@ internal class PlainChatTurn(
     private val acceptedElapsed = android.os.SystemClock.elapsedRealtime()
     private val createdAt = reply.createdAt
     private val turn = "turn:" + user.id
+    private val outputOwner = OutputOwner(thread, turn)
     private val replyId = reply.id
     private val generation = "generation:$replyId"
     private var round = 1
@@ -80,15 +96,16 @@ internal class PlainChatTurn(
     private val attempt get() = "attempt:$dispatchSuffix"
     private val dispatch get() = "dispatch:$dispatchSuffix"
     private val response get() = "response:$dispatchSuffix"
+    private var awaitingOutput = false
     private var questionRound = false
     private var betweenRequests = false
     private var privacy = ToolRecordText()
-    private data class Call(val proposal: String, var started: Boolean = false, var answerDigest: String? = null) {
+    private data class Call(val proposal: String, val streamsOutput: Boolean, var started: Boolean = false, var answerDigest: String? = null) {
         val execution get() = "execute:$proposal"
         val result get() = "result:$proposal"
     }
     private val calls = mutableMapOf<String, Call>()
-    private fun safeId(raw: String) = if (questionRound && (privacy.name(raw) != raw || raw.startsWith("hash:")))
+    private fun safeId(raw: String) = if ((questionRound || observedOutputTool != null) && (privacy.name(raw) != raw || raw.startsWith("hash:")))
         "hash:" + digest(raw.toByteArray()) else raw
     private val itemScope get() = "generation:$dispatchSuffix"
     private fun itemKey(id: String) = "begin:$itemScope:" + digest(id.toByteArray())
@@ -160,8 +177,9 @@ internal class PlainChatTurn(
             sent = false
             betweenRequests = false
         }
+        awaitingOutput = false
         questionRound = questions
-        if (questions) privacy = ToolRecordText(headers)
+        if (questions || observedOutputTool != null) privacy = ToolRecordText(headers)
         starts += observation(attempt, F.Attempt(generation))
         requireNotNull(db).append(starts)
         attempted = true
@@ -194,7 +212,10 @@ internal class PlainChatTurn(
             val facts = mutableListOf(Observation(dispatch, fact, sentAt, clockRun = clockRun, elapsedMs = elapsed))
             for (result in receipts) facts += Observation("sent:$dispatch:$result", F.ToolDelivery(result, dispatch),
                 sentAt, clockRun = clockRun, elapsedMs = elapsed)
-            store.append(facts)
+            val at = store.append(facts).last()
+            val active = output.value[outputOwner]
+            if (active != null && calls.values.any { it.proposal == active.proposal && it.result in receipts })
+                output.update { it + (outputOwner to active.copy(at = at)) }
             sent = true
             return@record
         }
@@ -218,16 +239,34 @@ internal class PlainChatTurn(
     suspend fun toolStarted(callId: String) = record {
         val call = calls[callId] ?: return@record
         if (call.started) return@record
-        requireNotNull(db).append(listOf(observation(call.execution, F.ToolExecution(call.proposal))))
+        val at = requireNotNull(db).append(listOf(observation(call.execution, F.ToolExecution(call.proposal)))).single()
+        if (call.streamsOutput) output.update { it + (outputOwner to LiveToolOutput(call.proposal, at)) }
         call.started = true
+    }
+
+    /** Display batches have no input reference or delivery. Only an observed execution may own them. */
+    suspend fun toolOutput(callId: String, chunks: List<OutputChunk>, flush: Boolean) = record {
+        val call = calls[callId] ?: return@record
+        if (!call.streamsOutput || !call.started || call.answerDigest != null || chunks.isEmpty()) return@record
+        require(chunks.size <= 16 && chunks.all { it.display != null && it.text.length <= 256 })
+        val current = output.value[outputOwner]?.takeIf { it.proposal == call.proposal } ?: return@record
+        val next = if (flush) {
+            val at = requireNotNull(db).append(chunks.map { chunk ->
+                observation("output:${call.execution}:${chunk.number}",
+                    F.ToolOutput(call.execution, chunk.number, chunk.channel, chunk.text, chunk.display))
+            }).last()
+            current.copy(at = at, pending = emptyList())
+        } else current.copy(pending = chunks.toList())
+        output.update { it + (outputOwner to next) }
     }
 
     suspend fun toolAnswered(callId: String, answer: JSONObject, safeReceipt: String?) = record {
         val call = calls[callId] ?: return@record
         if (!call.started || call.answerDigest != null) return@record
         val display = safeReceipt?.takeIf { it.endsWith('}') }
-        requireNotNull(db).append(listOf(observation(call.result,
-            F.ToolResult(call.execution, ToolOutcome.SUCCEEDED, displayJson = display))))
+        val at = requireNotNull(db).append(listOf(observation(call.result,
+            F.ToolResult(call.execution, ToolOutcome.SUCCEEDED, displayJson = display)))).single()
+        if (call.streamsOutput) output.update { it + (outputOwner to LiveToolOutput(call.proposal, at)) }
         call.answerDigest = digest(answer.toString().toByteArray())
     }
 
@@ -259,11 +298,13 @@ internal class PlainChatTurn(
                 return@record
             }
             fun itemFact(value: JSONObject, added: Boolean) {
-                if (questionRound && value.optString("type") == "function_call" && value.optString("name") == ASK_USER) {
+                val name = value.optString("name")
+                if (value.optString("type") == "function_call" && ((questionRound && name == ASK_USER) || name == observedOutputTool)) {
                     val id = (value.opt("call_id") as? String)?.takeIf { it.isNotBlank() && it.length <= 256 && it.none(Char::isISOControl) } ?: return
+                    if (name == observedOutputTool) awaitingOutput = true
                     if (id !in calls) {
-                        val call = Call("proposal:$generation:" + digest(id.toByteArray()))
-                        facts += observation(call.proposal, F.ToolProposed(response, safeId(id), ASK_USER), Origin.PROVIDER)
+                        val call = Call("proposal:$generation:" + digest(id.toByteArray()), name == observedOutputTool)
+                        facts += observation(call.proposal, F.ToolProposed(response, safeId(id), name), Origin.PROVIDER)
                         calls[id] = call
                     }
                     return
@@ -307,7 +348,7 @@ internal class PlainChatTurn(
                 }
             }
             val terminal = providerEnd
-            if (terminal == Outcome.COMPLETED && awaitingAnswers) {
+            if (terminal == Outcome.COMPLETED && (awaitingAnswers || awaitingOutput)) {
                 facts += observation("end:$attempt", F.EntityEnd(attempt, terminal))
                 requireNotNull(db).append(facts)
                 betweenRequests = true
@@ -345,6 +386,9 @@ internal class PlainChatTurn(
             }
         } finally {
             journal.withLock {
+                output.update { active ->
+                    if (calls.values.any { it.streamsOutput && it.proposal == active[outputOwner]?.proposal }) active - outputOwner else active
+                }
                 try { db?.close() } catch (_: Exception) { onWriteFailure() }
                 db = null
             }

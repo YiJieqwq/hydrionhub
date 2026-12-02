@@ -209,8 +209,12 @@ internal class TimelineWriter(private val db: SQLiteDatabase, private val dir: T
         is F.ToolExecution -> Fact(TOOL_EXECUTION, event(f.proposal, TOOL_PROPOSED), singleton = true)
         is F.ToolOutput -> {
             require(f.chunkNumber > 0 && f.text.isNotEmpty() && f.text.toByteArray().size <= 64 * 1024)
+            val text = when (f.display) {
+                OutputDisplay.REDACTED, OutputDisplay.TRUNCATED -> f.display.name
+                else -> f.text
+            }
             Fact(TOOL_OUTPUT, event(f.execution, TOOL_EXECUTION), f.chunkNumber.toString(),
-                json("channel" to f.channel.name, "text" to storeText(f.text)), singleton = true, sourceNumber = f.chunkNumber)
+                json("channel" to f.channel.name, "text" to storeText(text), "display" to f.display?.name), singleton = true, sourceNumber = f.chunkNumber)
         }
         is F.ToolResult -> {
             require(f.outcome != ToolOutcome.UNKNOWN || f.fullOutput == null)

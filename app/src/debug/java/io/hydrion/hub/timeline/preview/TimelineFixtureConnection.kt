@@ -12,7 +12,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** In-memory Responses peer for the isolated launcher and chat-entry tests. */
-internal fun timelineFixtureConnection(url: URL): HttpURLConnection {
+internal fun timelineFixtureConnection(url: URL) = timelineFixtureConnection(url) {}
+
+internal fun timelineFixtureConnection(url: URL, received: (JSONObject) -> Unit): HttpURLConnection {
     require(url.host == "fixture.invalid")
     return object : HttpURLConnection(url) {
         private val request = ByteArrayOutputStream()
@@ -25,13 +27,15 @@ internal fun timelineFixtureConnection(url: URL): HttpURLConnection {
         override fun getContentType() = "text/event-stream"
         override fun getInputStream(): InputStream {
             val body = JSONObject(request.toString("UTF-8"))
+            received(body)
             val inputs = body.getJSONArray("input")
             val last = inputs.getJSONObject(inputs.length() - 1)
             val prompt = last.optString("content")
             val hold = prompt == "hold"
             val ask = prompt == "ask" && body.optJSONArray("tools")?.optJSONObject(0)?.optString("name") == ASK_USER
             val response = JSONObject().put("id", "fixture-" + UUID.randomUUID())
-            val item = if (ask) {
+            val sample = prompt in outputFixturePrompts
+            val item = if (sample) outputFixtureCall() else if (ask) {
                 val question = JSONObject().put("id", "note").put("question", "Enter a sample label")
                 JSONObject().put("id", "question-item").put("type", "function_call").put("name", ASK_USER)
                     .put("call_id", "fixture-call").put("arguments", JSONObject().put("questions", JSONArray().put(question)).toString())
@@ -41,7 +45,7 @@ internal fun timelineFixtureConnection(url: URL): HttpURLConnection {
             val data = buildString {
                 append(frame("response.created", "response", response))
                 append(frame("response.output_item.added", "item", item))
-                if (ask) append(frame("response.output_item.added", "item", item)) // Same call observed twice.
+                if (ask || sample) append(frame("response.output_item.added", "item", item)) // Same call observed twice.
                 else {
                     val text = if (hold) "Saved partial text." else "Completed fixture text."
                     append(frame("response.output_text.delta", "delta", text))

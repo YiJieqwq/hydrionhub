@@ -53,4 +53,8 @@
     <string name="recorded_tool_unknown">Interrupted · result unknown</string>
     <string name="recorded_tool_written">Result written to follow-up request</string>
     <string name="recorded_tool_no_delivery">No delivery recorded</string>
+    <string name="recorded_output_redacted">Output redacted</string>
+    <string name="recorded_output_truncated">Output truncated</string>
+    <string name="recorded_partial_output">Saved partial output</string>
+    <string name="recorded_output_pending">Latest output awaiting save</string>
 </resources>

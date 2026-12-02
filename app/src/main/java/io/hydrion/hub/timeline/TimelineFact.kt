@@ -10,6 +10,7 @@ internal enum class FactKind {
 internal enum class Origin { CLIENT, PROVIDER, RECOVERY }
 internal enum class ItemType { TEXT, REASONING, FUNCTION, OTHER }
 internal enum class Outcome { COMPLETED, CANCELLED, INTERRUPTED, FAILED }
+internal enum class OutputDisplay { TEXT, REDACTED, TRUNCATED }
 internal enum class OutputChannel { STDOUT, STDERR }
 internal enum class ToolOutcome { SUCCEEDED, FAILED, UNKNOWN }
 
@@ -61,7 +62,8 @@ internal sealed interface TimelineFact {
     data class ToolProposed(override val response: String, val callId: String, val name: String) : ResponseContent
     data class ToolExecution(val proposal: String) : TimelineFact
     /** One decoded batch from an execution; both channels share the recorder's chunk numbering. */
-    data class ToolOutput(val execution: String, val chunkNumber: Long, val channel: OutputChannel, val text: String) : TimelineFact
+    data class ToolOutput(val execution: String, val chunkNumber: Long, val channel: OutputChannel, val text: String,
+        val display: OutputDisplay? = null) : TimelineFact
     data class ToolResult(val execution: String, val outcome: ToolOutcome, val fullOutput: String? = null, val displayJson: String? = null) : TimelineFact
     data class ToolDelivery(val result: String, val dispatch: String) : TimelineFact
     data class SteerAppliedToResponse(val input: String, val response: String) : TimelineFact
@@ -102,6 +104,6 @@ internal data class FrozenDispatch(
 
 
 internal data class CommittedOutput(val seq: Long, val chunk: OutputChunk)
-internal data class OutputChunk(val number: Long, val channel: OutputChannel, val text: String)
+internal data class OutputChunk(val number: Long, val channel: OutputChannel, val text: String, val display: OutputDisplay? = null)
 /** Committed chunks only. Final output, if recorded, belongs to the separate result event. */
 internal data class RecordedToolOutput(val chunks: List<OutputChunk>, val outcome: ToolOutcome, val hasFinalOutput: Boolean)

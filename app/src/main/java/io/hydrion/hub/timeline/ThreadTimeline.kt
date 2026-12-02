@@ -187,7 +187,7 @@ internal class ThreadTimeline private constructor(
     private fun readChunk(row: Cursor): OutputChunk {
         val data = JSONObject(row.string("data")!!)
         return OutputChunk(row.long("ordinal")!!, OutputChannel.valueOf(data.getString("channel")),
-            text(data.getString("text"))!!)
+            text(data.getString("text"))!!, data.optional("display")?.let(OutputDisplay::valueOf))
     }
 
     /** A running view tails commit sequence and places each chunk at its source number.

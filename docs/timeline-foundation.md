@@ -10,8 +10,8 @@ An internal `HubViewModel(app, timeline, stream)` constructor accepts a
 using Responses HTTP can record the local turn, generation and input, connection
 attempt, and the exact text references handed to the transport. A dispatch is
 recorded after writing its HTTP body. Unmatched legacy or edited context is never
-imported. Attachments, custom system prompts, tools other than Ask User, and retries are
-outside this slice. Provider response and message-item IDs come from the parsed
+imported. Attachments, custom system prompts, and retries are outside this slice. The chat tool path
+covers Ask User and the dedicated offline output fixture described below. Provider response and message-item IDs come from the parsed
 stream. A stream cut short can retain the observed partial text with a client
 outcome. The isolated recorder checkpoints identified, normalized text once per second while it changes.
 Only the new suffix is staged, in chunks of up to 32 KiB. An authoritative stream correction replaces the
@@ -74,6 +74,21 @@ For the tool fixture, enable **Ask User** in the existing local tools panel and 
 `ask` in a fresh chat. Submit a synthetic label in the question card, then open the
 turn in Timeline. It shows one execution, the redacted answer and its follow-up write.
 Cancelling a new question should leave no confirmed result or delivery.
+
+For streaming output, send `sample-output` or `sample-output-hold` in a fresh QA chat and
+expand its turn in Timeline. The in-memory peer proposes one fixed sample operation. Each
+completed status line carries a stdout/stderr channel and a sequence in line-completion order.
+A partial line stays inside a 128-character buffer per channel. Only the fixture's known status
+strings can pass as text. Other lines get a redaction marker and overlong lines a truncation
+marker. This policy is specific to the fixture; no general process-output filter is exposed.
+
+The expanded turn follows the current in-memory batch. Every two safe records commit together,
+and success flushes the final batch. The held sample leaves `Sample ready` visible but uncommitted.
+After force-stopping the isolated package and reopening that thread, the first four records should
+remain, the last line should be absent, and the result should be unknown with no recorded delivery.
+The successful sample sends one final `{"status":"ready"}` result to the in-memory peer. No progress
+lines enter the follow-up request or ordinary chat history. No shell, tool registration or network
+connection participates.
 
 ## Recording and reading
 

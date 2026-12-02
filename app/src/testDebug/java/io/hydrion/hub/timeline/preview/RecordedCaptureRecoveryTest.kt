@@ -39,17 +39,6 @@ class RecordedCaptureRecoveryTest : PlainChatFixture() {
         screen.onNodeWithContentDescription("发送消息").performClick()
     }
 
-    // SQLite makes a consistent image while the fake stream is gated. Graceful ViewModel teardown
-    // may then finalize the old database, but cannot add those facts to the image under test.
-    private fun crashImage(source: File, destination: File) {
-        check(destination.mkdir())
-        File(source, "manifest.json").copyTo(File(destination, "manifest.json"))
-        for (name in listOf("settings", "assets")) check(File(source, name).copyRecursively(File(destination, name)))
-        SQLiteDatabase.openDatabase(File(source, "timeline.db").path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
-            db.execSQL("VACUUM INTO ?", arrayOf(File(destination, "timeline.db").path))
-        }
-    }
-
     @Test fun interruptedWriterRecoversCommittedTextOnceAndTheNextSendRemainsIndependent() {
         val app = isolatedApp()
         val root = File(app.filesDir, "recording").apply { check(mkdir()) }

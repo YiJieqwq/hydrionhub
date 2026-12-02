@@ -52,4 +52,8 @@
     <string name="recorded_tool_unknown">已中断 · 结果未知</string>
     <string name="recorded_tool_written">结果已写入后续请求</string>
     <string name="recorded_tool_no_delivery">未记录投递</string>
+    <string name="recorded_output_redacted">输出已脱敏</string>
+    <string name="recorded_output_truncated">输出已截断</string>
+    <string name="recorded_partial_output">已保存的部分输出</string>
+    <string name="recorded_output_pending">最新输出待保存</string>
 </resources>

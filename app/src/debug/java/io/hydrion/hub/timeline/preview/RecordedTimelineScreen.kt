@@ -52,6 +52,7 @@ import io.hydrion.hub.ui.messages.ReplyVersionSwitcher
 import io.hydrion.hub.ui.messages.replyToolIcon
 import io.hydrion.hub.ui.theme.HubShapes
 import kotlinx.coroutines.CancellationException
+import java.util.Locale
 import java.math.BigDecimal
 import java.time.ZoneId
 import kotlin.math.roundToInt
@@ -379,6 +380,19 @@ private fun StepLine(card: StoredTurnCard, line: CardLine, showRecordedStatus: B
             }
             line.call?.let { call ->
                 Text(call.state, style = style.labelSmall, color = colors.onSurfaceVariant)
+                if (call.partial && call.output.isNotEmpty()) Text(stringResource(R.string.recorded_partial_output),
+                    style = style.labelSmall, color = colors.onSurfaceVariant)
+                for (chunk in call.output) {
+                    val text = when (chunk.display) {
+                        OutputDisplay.TEXT -> chunk.text
+                        OutputDisplay.REDACTED -> stringResource(R.string.recorded_output_redacted)
+                        OutputDisplay.TRUNCATED -> stringResource(R.string.recorded_output_truncated)
+                        null -> continue
+                    }
+                    Text("${chunk.channel.name.lowercase(Locale.ROOT)} · $text", style = style.bodySmall, fontFamily = FontFamily.Monospace)
+                }
+                if (call.pending) Text(stringResource(R.string.recorded_output_pending),
+                    style = style.labelSmall, color = colors.onSurfaceVariant)
                 call.displayJson?.let { Text(it, style = style.bodySmall, fontFamily = FontFamily.Monospace) }
                 Text(stringResource(if (call.delivered) R.string.recorded_tool_written else R.string.recorded_tool_no_delivery),
                     style = style.labelSmall, color = colors.onSurfaceVariant)

@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.hydrion.hub.R
+import io.hydrion.hub.timeline.OutputOwner
 import io.hydrion.hub.timeline.PlainChatTimeline
 import io.hydrion.hub.timeline.ThreadTimeline
 import io.hydrion.hub.ui.LocalThreadPageSearch
@@ -23,6 +24,8 @@ import io.hydrion.hub.ui.PageSearchItem
 import java.nio.file.Files
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -118,9 +121,53 @@ internal fun RecordedConversationPage(source: PlainChatTimeline, thread: String)
                     version = card.generationForMatch(hit.id, version)
                     expanded = true
                 }
-                RecordedTurnRow(card, expanded, version, first = id == window?.first, last = id == window?.last,
+                val current = liveOutputCard(source, thread, card, expanded, zone)
+                RecordedTurnRow(current, expanded, version, first = id == window?.first, last = id == window?.last,
                     showRecordedStatus = true, onSelect = { version = card.generations[it] }, toggle = { expanded = !expanded })
             }
         }
     }
+}
+
+/** Only the expanded synthetic execution follows new batches. Pagination keeps its original horizon. */
+@Composable
+private fun liveOutputCard(source: PlainChatTimeline, thread: String, card: StoredTurnCard, expanded: Boolean,
+    zone: ZoneId): StoredTurnCard {
+    if (!expanded || card.outcome != null || source.observedOutputTool != OUTPUT_FIXTURE_TOOL ||
+        card.labels.heading !in outputFixturePrompts) return card
+    val resources = LocalContext.current.resources
+    val id = card.turn.id
+    val owner = OutputOwner(thread, id)
+    var live by remember(card) { mutableStateOf(card) }
+    var readFailed by remember(card) { mutableStateOf(false) }
+    LaunchedEffect(source, card) {
+        try {
+            var durable = card
+            var lastRead: Long? = null
+            source.liveOutput.map { it[owner] }
+                .distinctUntilChanged().collect { active ->
+                    if (active == null || lastRead != active.at) {
+                        durable = withContext(Dispatchers.IO) {
+                            StoredTurnPreview.open(source.threadDirectory(thread), expectedThread = thread,
+                                readAt = active?.at).use { it.windowAt(id, 1, resources, zone).single() }
+                        }
+                        lastRead = active?.at
+                    }
+                    live = if (active == null || active.pending.isEmpty()) durable else {
+                        val lines = durable.labels.lines.map { line ->
+                            val call = line.call
+                            if (line.id == active.proposal && call != null)
+                                line.copy(call = call.copy(output = call.output + active.pending, pending = true)) else line
+                        }
+                        durable.copy(labels = durable.labels.copy(lines = lines))
+                    }
+                }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            readFailed = true
+        }
+    }
+    if (readFailed) Text(stringResource(R.string.recorded_unavailable))
+    return live
 }

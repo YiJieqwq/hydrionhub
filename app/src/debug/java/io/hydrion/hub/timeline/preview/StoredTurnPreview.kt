@@ -15,7 +15,8 @@ import java.util.Locale
 
 internal enum class PhaseInk { CONNECTION, REASONING, TOOL, TEXT, OTHER }
 internal data class RailBand(val ink: PhaseInk?, val from: Double, val to: Double)
-internal data class RecordedCall(val state: String, val displayJson: String?, val delivered: Boolean)
+internal data class RecordedCall(val state: String, val displayJson: String?, val delivered: Boolean, val output: List<OutputChunk> = emptyList(),
+    val partial: Boolean = false, val pending: Boolean = false)
 internal data class CardLine(
     val id: String, val generation: String?, val label: String, val body: String = "",
     val stepInk: PhaseInk? = null, val phase: RecordedPhase? = null,
@@ -152,6 +153,20 @@ internal class StoredTurnPreview private constructor(
         }
     }
 
+    /** Older unrestricted output chunks have no display policy. Never materialize their text. */
+    private fun displayOutput(execution: String): List<OutputChunk> =
+        db.query("""SELECT ordinal,data FROM evt WHERE kind='TOOL_OUTPUT' AND ifnull(parent,'')=?
+            AND seq<=? ORDER BY ordinal LIMIT 32""", execution, at).use { rows ->
+            buildList {
+                while (rows.moveToNext()) {
+                    val data = org.json.JSONObject(rows.getString(1))
+                    val display = data.optional("display")?.let { policy -> OutputDisplay.entries.find { it.name == policy } } ?: continue
+                    add(OutputChunk(rows.getLong(0), OutputChannel.valueOf(data.getString("channel")),
+                        if (display == OutputDisplay.TEXT) displayText(data.getString("text")) else "", display))
+                }
+            }
+        }
+
     private fun visibleRows(turn: String): List<Stored> =
         db.query("SELECT * FROM evt WHERE turn=? AND seq<=? AND kind IN ($visibleKinds) ORDER BY seq", turn, at).use { rows ->
             buildList { while (rows.moveToNext()) add(rows.stored()) }
@@ -222,7 +237,8 @@ internal class StoredTurnPreview private constructor(
                                 else -> R.string.recorded_tool_proposed
                             }
                             RecordedCall(resources.getString(state), confirmed?.data?.optional("display")?.let(::displayText),
-                                deliveries.isNotEmpty())
+                                deliveries.isNotEmpty(), if (row.data.getString("name") == OUTPUT_FIXTURE_TOOL && execution != null)
+                                    displayOutput(execution.head.id) else emptyList(), partial = result?.subject == "unknown")
                         }
                         add(CardLine(e.id, e.generation, resources.getString(R.string.timeline_preview_tool),
                             row.data.getString("name"), PhaseInk.TOOL, phase, call = details))

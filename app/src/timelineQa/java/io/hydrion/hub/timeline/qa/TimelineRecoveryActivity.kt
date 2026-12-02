@@ -14,6 +14,8 @@ import io.hydrion.hub.provider.ModelProfile
 import io.hydrion.hub.provider.ProviderModel
 import io.hydrion.hub.provider.externalModelId
 import io.hydrion.hub.timeline.PlainChatTimeline
+import io.hydrion.hub.timeline.preview.OUTPUT_FIXTURE_TOOL
+import io.hydrion.hub.timeline.preview.fixtureToolStream
 import io.hydrion.hub.timeline.preview.timelineFixtureConnection
 import io.hydrion.hub.ui.HydrionApp
 import java.io.File
@@ -26,12 +28,13 @@ class TimelineRecoveryActivity : ComponentActivity() {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 val root = File(noBackupFilesDir, "qa-threads").apply { check(isDirectory || mkdir()) }
-                val recorder = PlainChatTimeline(root) { android.util.Log.w("TimelineQA", "Fixture journal write failed") }
+                val recorder = PlainChatTimeline(root, observedOutputTool = OUTPUT_FIXTURE_TOOL) { android.util.Log.w("TimelineQA", "Fixture journal write failed") }
                 val model = ProviderModel("timeline-text", "Timeline fixture", profile = ModelProfile(abilities = setOf("tools")))
                 val transport = ResponsesTransport(::timelineFixtureConnection)
+                val stream = fixtureToolStream(transport)
                 return HubViewModel(application, recorder) { protocol, request, reply ->
                     check(protocol == ChatProtocol.ResponsesHttp && request.body.getString("model") == model.externalModelId)
-                    transport.stream(request, reply)
+                    stream(protocol, request, reply)
                 }.also {
                     it.providers.save(Provider("timeline-fixture", Mode.Chat, "Timeline fixture", ChatProtocol.ResponsesHttp.label,
                         "https://fixture.invalid/v1", listOf(model)), "synthetic", model.id)
