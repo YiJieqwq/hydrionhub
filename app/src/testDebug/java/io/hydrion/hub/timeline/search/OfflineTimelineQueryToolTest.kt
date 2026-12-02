@@ -160,6 +160,30 @@ class OfflineTimelineQueryToolTest {
         assertTrue(details.isEmpty())
     }
 
+    @Test fun presenceSearchRejectsInvalidOrUnauthorizedBranchesBeforeReading() {
+        val raw = "has:exit OR -no:payload"
+        val invalid = search(raw)
+        error(invalid, "invalid_query")
+        assertEquals(raw.indexOf("payload"), invalid.getJSONObject("error").getInt("position"))
+        error(search("no:error OR (thread:$b has:exit)"), "unavailable")
+        assertTrue(reads.isEmpty())
+        assertTrue(loads.isEmpty())
+
+        assertEquals(listOf(begin.reference, note.reference), search("no:exit").hits().map { it.getString("id") })
+        val recorded = search("has:exit (no:code OR has:error)").hits().single().getString("id")
+        assertEquals(end.reference, recorded)
+        assertEquals(0, get(recorded).getJSONObject("item").getInt("exit_code"))
+        assertTrue(search("type:fc has:exit").hits().isEmpty())
+        assertFalse(get(begin.reference).getJSONObject("item").has("exit_code"))
+
+        grantBoth()
+        val other = search("thread:$b has:exit").hits().single().getString("id")
+        details.clear()
+        policy = TimelineReadScope.current(a)
+        error(get(other, b), "unavailable")
+        assertTrue(details.isEmpty())
+    }
+
     @Test fun cursorsBindQuerySessionLimitAndAuthorizedSetBeforeAnyRead() {
         grantBoth()
         val raw = "thread:all is:evt sort:time-desc"

@@ -106,6 +106,30 @@ class TimelineQueryTest {
         assertEquals(emptyList<String>(), hits("code:429 exit:0"))
     }
 
+    @Test fun presenceUsesOnlyRecordedFieldsOnOneFactBeforeMergingUiTargets() {
+        val internalWithoutId = fileError.copy(error = RecordedError(RecordedError.Source.INTERNAL, null))
+        val ok = survey.copy(target = "ok", type = "text", httpCode = 200)
+        val busy = quota.copy(target = "busy", number = 503, httpCode = 503, error = null)
+        val search = TimelineSearch(scope, { listOf(proposal, result, zero, quota, internalWithoutId, ok, busy, g12) }, zone)
+
+        assertEquals(listOf("probe", "zero"), hits("has:exit", search))
+        assertEquals(listOf("probe"), hits("has:exit -exit:0", search))
+        assertEquals(listOf("zero"), hits("has:exit AND exit:0", search))
+        assertEquals(listOf("probe", "provider", "cache", "ok", "busy", "g12"), hits("no:exit", search))
+        assertEquals(hits("no:exit", search), hits("-has:exit", search))
+        assertEquals(hits("has:exit", search), hits("-no:exit", search))
+        // The proposal and result share a target but have different exit-code presence.
+        assertTrue(hits("phase:begin has:exit", search).isEmpty())
+        assertTrue(hits("has:exit no:exit", search).isEmpty())
+
+        assertEquals(listOf("provider", "ok", "busy"), hits("has:code", search))
+        assertEquals(listOf("ok", "busy"), hits("has:code no:error", search))
+        assertEquals(listOf("provider", "cache"), hits("has:error", search))
+        assertEquals(listOf("cache"), hits("has:error no:code error:internal", search))
+        assertEquals(listOf("provider"), hits("has:error (code:200 OR code:429)", search))
+        assertEquals(listOf("probe", "cache"), hits("no:code (has:error OR has:exit) -exit:0", search))
+    }
+
     @Test fun dateFiltersAndTimeSortUseRecordedTimesWithStableTiesAndUnknownLast() {
         val query = "id:250 OR type:error OR type:edit"
         assertEquals(listOf("probe", "provider", "cache", "note"), hits(query))
@@ -131,6 +155,7 @@ class TimelineQueryTest {
             "depth in:", "depth in:output", "depth in:text,tool_name", "in:text", "type:edit in:text",
             "-in:tool_name depth", "depth in:text in:tool_name", "in:text OR depth", "depth OR in:text",
             "in:text depth OR type:edit", "in:text (in:tool_name depth)",
+            "has:", "no:co", "has:unknown", "no:exit,code", "type:fc OR -no:output",
             "(".repeat(13) + "text" + ")".repeat(13), "a ".repeat(130), "x".repeat(2049))
         for (raw in invalid) {
             val found = guarded.find(raw)
@@ -190,6 +215,14 @@ class TimelineQueryTest {
         assertFalse("thread:all" in options("thread:"))
         assertFalse("is:action" in options("is:"))
         assertTrue(options("keyword:\"still typing").isEmpty())
+        for (key in listOf("has", "no")) {
+            assertTrue("$key:" in options(key))
+            assertEquals(listOf("$key:exit", "$key:code", "$key:error"), options("$key:"))
+            assertTrue(options("$key:unknown").isEmpty())
+        }
+        val negated = "(has:code OR -no:er)"
+        val missingError = timelineCompletions(negated, negated.lastIndex, scope).single { it.text == "no:error" }
+        assertEquals("(has:code OR -no:error)", missingError.applyTo(negated))
         assertTrue("in:" in options("depth i"))
         assertEquals(listOf("in:text", "in:tool_name"), options("in:"))
         assertTrue(options("depth -in:").isEmpty())

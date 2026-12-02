@@ -121,6 +121,8 @@ One `in:` at the root or inside parentheses scopes all bare words, quoted phrase
 
 Suggestions display full names. Choosing one replaces the token at the cursor. Manually entered aliases remain intact. An incomplete or invalid expression displays a hint and yields zero matches. `code:` matches recorded HTTP status, `exit:` matches a recorded process exit code, and `error:` matches a recorded API or internal error source or identifier. Their positive cases use synthetic diagnostic records in the matcher tests. The field-notes cards expose no raw provider bytes or tool output.
 
+`has:` and `no:` test field presence on the individual fact, across all object types. `has:exit` includes a recorded exit code of zero. `no:exit` selects any fact with no recorded exit code, including a turn or a user input. `has:code` includes successful and unsuccessful HTTP statuses. `has:error` requires a recorded API or internal error, even if its identifier is missing. For example, `type:fco no:exit` finds a tool result without an exit code, and `has:code no:error` finds an HTTP status with no separate error record.
+
 ### Offline tool calls
 
 The debug-only `OfflineTimelineQueryTool` accepts a completed Responses `function_call` named `timeline_query` and returns a `function_call_output` with the same `call_id`. Its `output` string contains a JSON object. The tool definition is available to the offline caller only.

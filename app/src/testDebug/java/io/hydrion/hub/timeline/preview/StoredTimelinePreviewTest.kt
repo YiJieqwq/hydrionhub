@@ -360,6 +360,7 @@ class StoredTimelinePreviewTest {
         tag("timeline-query-issue").assertTextEquals(screen.activity.getString(R.string.timeline_query_scope))
         tag("page-search-count").assertTextEquals("0/0")
         tag("page-match:field-units").assertDoesNotExist()
+        assertPresenceSearch(editor)
         screen.onNodeWithContentDescription("Clear search").performClick()
         tag("timeline-query-issue").assertDoesNotExist()
         tag("page-search-count").assertTextEquals("19")
@@ -389,6 +390,26 @@ class StoredTimelinePreviewTest {
         tag("timeline-query-issue").assertDoesNotExist()
         tag("page-search-count").assertTextEquals("0/0")
         tag("page-match:field-call").assertDoesNotExist()
+    }
+
+    private fun assertPresenceSearch(editor: SemanticsNodeInteraction) {
+        editor.performTextReplacement("type:fco no:ex")
+        tag("timeline-query-issue").assertIsDisplayed()
+        tag("timeline-complete:no:exit").performClick()
+        editor.assert(hasText("type:fco no:exit"))
+        awaitTag("page-match:field-call")
+        tag("page-match:field-call").assertIsSelected().assertIsDisplayed()
+        tag("page-search-count").assertTextEquals("1/1")
+
+        editor.performTextReplacement("type:fco has:exit")
+        tag("timeline-query-issue").assertDoesNotExist()
+        tag("page-search-count").assertTextEquals("0/0")
+        editor.performTextReplacement("is:turn id:1 no:exit")
+        awaitTag("page-match:atlas")
+        tag("page-match:atlas").assertIsSelected().assertIsDisplayed()
+        editor.performTextReplacement("is:turn OR has:output")
+        tag("timeline-query-issue").assertTextEquals(screen.activity.getString(R.string.timeline_query_value))
+        tag("page-search-count").assertTextEquals("0/0")
     }
 
     private fun saveComparison(output: File) {

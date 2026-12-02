@@ -21,6 +21,12 @@ internal data class RecordedError(val source: Source, val identifier: String?) {
     enum class Source { API, INTERNAL }
 }
 
+internal val recordedFieldChecks = mapOf<String, (SearchRecord) -> Boolean>(
+    "exit" to { it.exitCode != null },
+    "code" to { it.httpCode != null },
+    "error" to { it.error != null },
+)
+
 /** The caller supplies grants from its trusted entry point. Queries cannot construct grants. */
 internal class TimelineReadScope private constructor(
     val defaults: Set<UUID>, val granted: Set<UUID>, val crossThreadRequests: Boolean,
@@ -96,6 +102,8 @@ private fun Expression.Test.matches(row: SearchRecord, zone: ZoneId, fieldText: 
     Filter.CODE -> row.httpCode?.toLong() == number
     Filter.EXIT -> row.exitCode?.toLong() == number
     Filter.ERROR -> row.error?.let { it.source.name.equals(value, true) || it.identifier.equals(value, true) } == true
+    Filter.HAS -> recordedFieldChecks.getValue(value).invoke(row)
+    Filter.NO -> !recordedFieldChecks.getValue(value).invoke(row)
     Filter.THREAD -> onThread(row.thread)
     Filter.BEFORE, Filter.AFTER -> row.time?.let { time ->
         val comparison = if (day != null) time.atZone(zone).toLocalDate().compareTo(day) else time.compareTo(instant!!)

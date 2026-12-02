@@ -21,6 +21,7 @@ internal enum class Filter(val key: String, val values: List<String> = emptyList
         "interrupted", "unknown", "submitted", "accepted", "applied")),
     PHASE("phase", listOf("begin", "end")),
     IN("in", KeywordField.entries.map { it.key }),
+    HAS("has", recordedFieldChecks.keys.toList()), NO("no", recordedFieldChecks.keys.toList()),
     KEYWORD("keyword"), ID("id"), TURN("turn"), GENERATION("generation"), ATTEMPT("attempt"),
     CODE("code"), EXIT("exit"), ERROR("error"), BEFORE("before"), AFTER("after"), THREAD("thread"),
     SORT("sort", listOf("time-asc", "time-desc"));
