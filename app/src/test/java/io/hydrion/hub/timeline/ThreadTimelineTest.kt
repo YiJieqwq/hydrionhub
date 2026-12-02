@@ -92,6 +92,41 @@ class ThreadTimelineTest {
         }
     }
 
+    @Test fun nextCaptureReconcilesOnlyUnfinishedItemsAndPreservesConfirmedFacts() = runBlocking<Unit> {
+        val writer = PlainChatProcess(101, "first") { false }
+        val replacement = PlainChatProcess(101, "replacement") { error("Reused own PID needs no probe") }
+        val largeText = "种子".repeat(12_000)
+        create().use { store ->
+            seed(store)
+            store.beginCapture("turn", writer, listOf(
+                frame("first-start", F.ItemBegin("r", "first", "user", ItemType.TEXT)),
+                frame("first-end", F.ItemEnd("r", "first", Outcome.COMPLETED, 1_275, "Confirmed")),
+                frame("second-start", F.ItemBegin("r", "second", "user", ItemType.TEXT))))
+            store.checkpoint("turn", emptyMap(), mapOf("second" to "old prefix"))
+            store.checkpoint("turn", mapOf("second" to "old prefix"), mapOf("second" to largeText))
+            store.checkpoint("turn", mapOf("second" to largeText), mapOf("second" to largeText + " ✓"))
+            store.recoverCaptures(writer)
+            assertNull(store.chat("gen", store.watermark()).last().outcome)
+        }
+        ThreadTimeline.open(File(temp.root, "one"), "one").use { store ->
+            val before = store.watermark()
+            // A new send can be the first return to this thread, ahead of a Timeline visit.
+            store.beginCapture("next-turn", replacement, listOf(obj("next-turn", F.Turn)))
+            val after = store.watermark()
+            val parts = store.chat("gen", after)
+            assertEquals(listOf("Hello", "Confirmed", largeText + " ✓"), parts.map { it.text })
+            assertEquals(Origin.PROVIDER, parts[1].terminalOrigin)
+            assertEquals(1_275L, parts[1].endedAtMs)
+            assertEquals(Origin.RECOVERY, parts.last().terminalOrigin)
+            assertEquals(Outcome.INTERRUPTED, parts.last().outcome)
+            assertNull(parts.last().endedAtMs)
+            assertNull(store.chat("gen", before).last().text)
+            store.recoverCaptures(replacement)
+            assertEquals(after, store.watermark())
+            assertEquals(1, store.events("turn", after).count { it.kind == FactKind.ITEM_END && it.origin == Origin.RECOVERY })
+        }
+    }
+
     @Test fun toolResultAndExactDeliveredSliceStaySeparateAndReplayHasNoSideEffects() = runBlocking<Unit> {
         var fixtureEffects = 0
         val long = "output-".repeat(30_000)

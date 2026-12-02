@@ -302,7 +302,11 @@ private fun PreviewTurnCard(card: StoredTurnCard, expanded: Boolean, version: St
                         Text(metrics, Modifier.weight(1f).testTag("preview-metrics:$id").semantics {
                             contentDescription = listOfNotNull(metrics, missingTokens, timingDescription).joinToString(". ")
                         }, color = colors.onSurfaceVariant, style = style.bodySmall.copy(fontFeatureSettings = "tnum"))
-                        if (showRecordedStatus) Text(stringResource(card.outcome.label()), style = style.labelSmall, color = colors.onSurfaceVariant)
+                        if (showRecordedStatus) {
+                            val statusLabel = stringResource(card.outcome.label())
+                            Text(if (card.terminalOrigin == Origin.RECOVERY) stringResource(R.string.recorded_locally, statusLabel)
+                                else statusLabel, style = style.labelSmall, color = colors.onSurfaceVariant)
+                        }
                         if (multipleVersions && version != null) {
                             ReplyVersionSwitcher(card.generations.indexOf(version), card.generations.size, versionTarget, onSelect = onSelect)
                         }
@@ -376,7 +380,7 @@ private fun StepLine(card: StoredTurnCard, line: CardLine, showRecordedStatus: B
             if (showRecordedStatus && ink == PhaseInk.TEXT) {
                 val status = stringResource(line.outcome.label())
                 val source = when (line.terminalOrigin) {
-                    Origin.CLIENT -> R.string.recorded_locally
+                    Origin.CLIENT, Origin.RECOVERY -> R.string.recorded_locally
                     Origin.PROVIDER -> R.string.recorded_by_provider
                     else -> null
                 }

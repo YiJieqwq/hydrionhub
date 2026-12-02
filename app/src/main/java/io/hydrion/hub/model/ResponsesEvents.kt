@@ -18,13 +18,13 @@ internal suspend fun readResponsesEvents(
 ) {
     val turn = ResponsesEventAccumulator(request, privacy, questions)
     val capture = currentCoroutineContext()[PlainChatTurn]
-    val visibleText = turn::visibleText
+    val visibleText: (String) -> String? = { id -> synchronized(turn) { turn.visibleText(id) } }
     emit(turn.message)
     for ((eventName, data) in reader.sseEvents()) {
         if (data.trim() == "[DONE]") break
         val event = parseResponseEvent(data)
         val type = (event.opt("type") as? String).orEmpty().ifEmpty { eventName }
-        val update = turn.accept(event, type)
+        val update = if (capture == null) turn.accept(event, type) else synchronized(turn) { turn.accept(event, type) }
         capture?.frame(type, event, visibleText)
         if (update.deliver(emit)) return
     }

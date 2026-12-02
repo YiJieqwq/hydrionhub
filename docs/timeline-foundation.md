@@ -13,11 +13,18 @@ recorded after writing its HTTP body. Unmatched legacy or edited context is neve
 imported. Attachments, custom system prompts, tool requests and retries are
 outside this slice. Provider response and message-item IDs come from the parsed
 stream. A stream cut short can retain the observed partial text with a client
-outcome; abrupt process loss leaves the last committed observations open. Reading
+outcome. The isolated recorder checkpoints identified, normalized text once per second while it changes.
+Only the new suffix is staged, in chunks of up to 32 KiB. An authoritative stream correction replaces the
+staged prefix for that item in one transaction. Confirmed lifecycle facts commit immediately. Reading
 a thread never resumes the transport or executes tools.
 
 In a debug build with that recorder injected, entering the chat's Timeline page
-reads the selected thread's SQLite file in read-only mode. The first page pins the
+reads the selected thread's SQLite file. A fresh visit or a new send first reconciles any positively
+identified dead capture owner in that thread. A PID and process-lifetime nonce distinguish recorder
+recreation from process death. An inconclusive PID probe or a legacy turn without a capture owner
+stays untouched. One transaction publishes the last committed partial text and locally observed
+interruptions for unfinished entities, then removes the staging rows. Recovery records only the time
+of discovery. Provider-confirmed endings remain authoritative. Already-pinned pages remain read-only. The first page pins the
 committed sequence. Earlier pages use the same sequence and an exclusive turn
 cursor. The page search covers the turns loaded so far and can reveal a collapsed
 reply. Reopening the page takes a fresh snapshot. A missing thread directory or
@@ -31,6 +38,26 @@ history view.
 | `settings/<sha256>.json` | Immutable assistant, provider and model references. A settings change takes effect at its recorded sequence. |
 | `timeline.db` | Event journal, ordered input references, content-addressed text chunks and a separate provider payload table. |
 | `assets/<sha256>` | App-owned bytes explicitly supplied for this thread. An asset event links them to an input. |
+
+### Force-stop check for the isolated Android QA variant
+
+The QA builder can opt into the release-derived, minified variant with
+`-PhydrionTimelineQa=true :app:assembleTimelineQa` and sign it with the usual QA key.
+Its default package is `io.hydrion.hub.reconstructed.timelineqa`, with its own data
+and the launcher **Hydrion Timeline QA**. Its manifest omits Internet permission.
+Responses come from an in-memory fixture. No provider setup, external files, real accounts
+or chat imports are needed.
+
+1. Send `complete`. Open Thread Info → Timeline and expand the turn. Check for a completed
+   reply with `Completed fixture text.`
+2. Start a new chat. Send exactly `hold`. After `Saved partial text.` appears, wait at least
+   three seconds. Leave the generation running. In Android app settings, force-stop **Hydrion
+   Timeline QA** without clearing its storage.
+3. Relaunch that same package. Open the held conversation and its Timeline. Check for
+   **Local observation · Interrupted** and the saved text. The end time and elapsed duration
+   are unknown. Reopen the page again. The turn count and status should remain stable.
+4. Send `complete` explicitly in that thread. Check for one new completed turn after the
+   interrupted one. The first conversation should still contain just its original completed turn.
 
 ## Recording and reading
 

@@ -23,7 +23,7 @@ internal class ThreadTimeline private constructor(
             connect(ThreadDirectory.create(parent, threadId, settings))
         }
 
-        suspend fun open(directory: File) = withContext(Dispatchers.IO) { connect(ThreadDirectory.read(directory)) }
+        suspend fun open(directory: File, expectedThread: String? = null) = withContext(Dispatchers.IO) { connect(ThreadDirectory.read(directory, expectedThread)) }
 
         private fun connect(dir: ThreadDirectory): ThreadTimeline {
             val db = SQLiteDatabase.openDatabase(File(dir.root, "timeline.db").path, null,
@@ -60,6 +60,31 @@ internal class ThreadTimeline private constructor(
             db.endTransaction()
         }
     }
+
+    private suspend fun captureTransaction(block: SQLiteDatabase.() -> Unit) = withContext(Dispatchers.IO) {
+        db.beginTransactionNonExclusive()
+        try { db.block(); db.setTransactionSuccessful() } finally { db.endTransaction() }
+    }
+
+    suspend fun beginCapture(turn: String, process: PlainChatProcess, facts: List<Observation>) = captureTransaction {
+        installCaptureJournal()
+        recoverDeadCaptures(directory, process)
+        val writer = TimelineWriter(this, directory)
+        facts.forEach(writer::append)
+        execSQL("INSERT INTO capture_owner VALUES(?,?,?)", arrayOf(turn, process.pid, process.incarnation))
+    }
+
+    suspend fun checkpoint(turn: String, last: Map<String, String>, text: Map<String, String>) = captureTransaction {
+        for ((item, value) in text) stageText(turn, item, last[item], value)
+    }
+
+    suspend fun finishCapture(turn: String, facts: List<Observation>) = captureTransaction {
+        val writer = TimelineWriter(this, directory)
+        facts.forEach(writer::append)
+        delete("capture_owner", "turn=?", arrayOf(turn))
+    }
+
+    suspend fun recoverCaptures(process: PlainChatProcess) = captureTransaction { recoverDeadCaptures(directory, process) }
 
     suspend fun watermark(): Long = withContext(Dispatchers.IO) {
         db.query("SELECT ifnull(max(seq),0) FROM evt").use { it.moveToFirst(); it.getLong(0) }
@@ -107,8 +132,8 @@ internal class ThreadTimeline private constructor(
             }
         }
 
-    /** Only link the unchanged input or a single recorded text item. Never import missing legacy history. */
-    suspend fun exactChatReference(ownerId: String, user: Boolean, text: String): String? = withContext(Dispatchers.IO) {
+    /** Link actual sent text only to an identified source. Never import an unknown legacy generation. */
+    suspend fun sentTextReference(ownerId: String, user: Boolean, text: String, stopped: Boolean): String? = withContext(Dispatchers.IO) {
         val hash = digest(text.toByteArray())
         if (user) {
             val row = db.findEvent(ownerId)
@@ -117,7 +142,14 @@ internal class ThreadTimeline private constructor(
             db.query("SELECT * FROM evt WHERE gen=? AND kind='ITEM_END' ORDER BY seq LIMIT 2", ownerId).use { rows ->
                 if (!rows.moveToFirst()) return@use null
                 val row = rows.stored()
-                row.head.id.takeIf { !rows.moveToNext() && row.data.optional("text") == hash }
+                if (rows.moveToNext()) return@use null
+                val recorded = row.data.optional("text")
+                if (recorded == hash) return@use row.head.id
+                // The two stores checkpoint independently. Freeze the actual sent slice under its
+                // known, recovered item without changing that item or importing edited history.
+                if (!stopped || row.head.origin != Origin.RECOVERY) return@use null
+                val prefix = this@ThreadTimeline.text(recorded)
+                row.head.id.takeIf { prefix == null || text.startsWith(prefix) || prefix.startsWith(text) }
             }
         }
     }

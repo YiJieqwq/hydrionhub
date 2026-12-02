@@ -17,6 +17,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.hydrion.hub.R
 import io.hydrion.hub.timeline.PlainChatTimeline
+import io.hydrion.hub.timeline.ThreadTimeline
 import io.hydrion.hub.ui.LocalThreadPageSearch
 import io.hydrion.hub.ui.PageSearchItem
 import java.nio.file.Files
@@ -27,15 +28,20 @@ import kotlinx.coroutines.withContext
 
 internal data class RecordedPage(val at: Long, val first: String?, val last: String?, val cards: List<StoredTurnCard>)
 
-/** A page pins one commit horizon. No create, recovery, writer, transport or fixture fallback. */
+/** Only a fresh visit may reconcile an abandoned capture before pinning its read horizon. */
 internal suspend fun PlainChatTimeline.readPage(thread: String, at: Long?, before: Long, resources: Resources,
     zone: ZoneId, limit: Int = 16): RecordedPage = withContext(Dispatchers.IO) {
     val directory = threadDirectory(thread)
     if (at == null && Files.notExists(directory.toPath())) return@withContext RecordedPage(0, null, null, emptyList())
     StoredTurnPreview.open(directory, expectedThread = thread, readAt = at).use { snapshot ->
-        RecordedPage(snapshot.at, snapshot.firstId, snapshot.lastId, snapshot.page(before, true, limit, resources, zone))
+        if (at != null || !snapshot.needsRecovery(process)) return@withContext snapshot.readPage(before, limit, resources, zone)
     }
+    ThreadTimeline.open(directory, thread).use { it.recoverCaptures(process) }
+    StoredTurnPreview.open(directory, expectedThread = thread).use { it.readPage(before, limit, resources, zone) }
 }
+
+private suspend fun StoredTurnPreview.readPage(before: Long, limit: Int, resources: Resources, zone: ZoneId) =
+    RecordedPage(at, firstId, lastId, page(before, true, limit, resources, zone))
 
 @Composable
 internal fun RecordedConversationPage(source: PlainChatTimeline, thread: String) = key(source, thread, LocalConfiguration.current) {

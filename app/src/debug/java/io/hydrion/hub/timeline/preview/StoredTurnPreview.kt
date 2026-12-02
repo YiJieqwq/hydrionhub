@@ -27,7 +27,7 @@ internal data class TurnLabels(
 )
 internal data class StoredTurnCard(
     val turn: EventHead, val labels: TurnLabels, val start: RailTime?, val end: RailTime?,
-    val outcome: Outcome?, val generations: List<String>, val recordedGeneration: String?,
+    val outcome: Outcome?, val terminalOrigin: Origin?, val generations: List<String>, val recordedGeneration: String?,
 ) {
     private val phases = labels.lines.mapNotNull { it.phase }
     private val inks = labels.lines.associate { it.id to it.stepInk }
@@ -133,6 +133,8 @@ internal class StoredTurnPreview private constructor(
         }
     }
 
+    fun needsRecovery(process: PlainChatProcess) = db.deadCaptures(process).isNotEmpty()
+
     override fun close() = db.close()
 
     private fun heads(sql: String, vararg args: Any): List<EventHead> = db.query(sql, *args).use { rows ->
@@ -231,7 +233,7 @@ internal class StoredTurnPreview private constructor(
         val end = heads("""SELECT * FROM evt WHERE kind='ENTITY_END' AND parent=? AND seq<=?
             ORDER BY CASE origin WHEN 'PROVIDER' THEN 0 WHEN 'CLIENT' THEN 1 ELSE 2 END,seq DESC LIMIT 1""", head.id, at).firstOrNull()
         return StoredTurnCard(head, labels, head.measured(), end?.measured(), end?.outcome?.let(Outcome::valueOf),
-            generations, selected)
+            end?.origin, generations, selected)
     }
 
     private fun toolPhase(proposal: String): RecordedPhase {

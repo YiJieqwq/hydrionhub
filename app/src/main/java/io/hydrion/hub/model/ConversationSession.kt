@@ -1,6 +1,7 @@
 package io.hydrion.hub.model
 
 import io.hydrion.hub.provider.IMAGE_MODEL_REQUIRED
+import io.hydrion.hub.timeline.PlainChatTurn
 import io.hydrion.hub.timeline.PlainChatTimeline
 import io.hydrion.hub.timeline.Outcome
 import kotlinx.coroutines.CancellationException
@@ -55,7 +56,7 @@ internal class ConversationSession(
     private val drafts = mutableMapOf<String, Draft>()
     // Present only while a dictated send is active and its cleared draft is still untouched.
     private val dictatedDrafts = mutableMapOf<String, Draft>()
-    private class GenerationAttempt(val job: Job, val startingMessages: List<Message>) {
+    private class GenerationAttempt(val job: Job, val startingMessages: List<Message>, val capture: PlainChatTurn?) {
         var checkpointTimer: Job? = null
     }
     private val attempts = mutableMapOf<String, GenerationAttempt>()
@@ -511,7 +512,7 @@ internal class ConversationSession(
         // An observer of Sending can stop or retry synchronously, before transport startup.
         if (mode == Mode.Chat && response.remoteModel != null && response.imageInvocation == null)
             observations[id] = ReplyObservation(monotonicMs)
-        attempts[id] = GenerationAttempt(job, chat.messages)
+        attempts[id] = GenerationAttempt(job, chat.messages, capture)
         if (openBranch) choose(chat, listOf(chat) + screen.history) else touch(chat)
         save()
         job.start()
@@ -571,7 +572,10 @@ internal class ConversationSession(
             delay(1_000)
             if (attempts[chatId] !== attempt) return@launch
             attempt.checkpointTimer = null
-            conversation(chatId)?.messages?.find { it.id == replyId && it.status.isActive }?.let { record(chatId, it) }
+            conversation(chatId)?.messages?.find { it.id == replyId && it.status.isActive }?.let {
+                record(chatId, it)
+                attempt.capture?.checkpoint()
+            }
         }
     }
 

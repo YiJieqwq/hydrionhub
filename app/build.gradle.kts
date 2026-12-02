@@ -16,6 +16,21 @@ android {
         versionName = "0.1.23"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+    // Explicit, offline device fixture. Ordinary builds have no additional variant or entry point.
+    if (providers.gradleProperty("hydrionTimelineQa").orNull == "true") {
+        buildTypes.create("timelineQa") {
+            initWith(buildTypes.getByName("release"))
+            applicationIdSuffix = ".timelineqa"
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            matchingFallbacks += "release"
+        }
+        sourceSets.getByName("timelineQa") {
+            java.srcDir("src/debug/java")
+            res.srcDir("src/debug/res")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

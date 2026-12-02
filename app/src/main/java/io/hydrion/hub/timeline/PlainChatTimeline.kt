@@ -1,6 +1,7 @@
 package io.hydrion.hub.timeline
 
 import io.hydrion.hub.model.CHAT_PROTOCOL_PARAMETER
+import io.hydrion.hub.model.Generation
 import io.hydrion.hub.model.Conversation
 import io.hydrion.hub.model.Message
 import io.hydrion.hub.model.Mode
@@ -8,7 +9,8 @@ import io.hydrion.hub.model.Role
 import io.hydrion.hub.provider.ChatProtocol
 import io.hydrion.hub.provider.responsesHistory
 import java.io.File
-import java.util.UUID
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
@@ -30,9 +32,9 @@ private fun resolveThread(root: File, thread: String): File {
 /** Internal opt-in. The normal app supplies no recorder or storage location. */
 internal class PlainChatTimeline(
     private val root: File,
+    val process: PlainChatProcess = PlainChatProcess.current,
     private val onWriteFailure: () -> Unit,
 ) {
-    private val clockRun = UUID.randomUUID().toString()
 
     /** Resolve only within the explicitly injected isolation root. Call on the IO dispatcher. */
     fun threadDirectory(thread: String): File = resolveThread(root, thread)
@@ -46,13 +48,13 @@ internal class PlainChatTimeline(
             !threadName.matches(chat.id)) return null
         val model = reply.parameters["model"] ?: return null
         return PlainChatTurn(root, chat.id, TimelineSettings(chat.assistantId, route.providerId, model),
-            history, reply, clockRun, onWriteFailure)
+            history, reply, process, onWriteFailure)
     }
 }
 
 internal class PlainChatTurn(
     private val root: File, private val thread: String, private val settings: TimelineSettings,
-    private val history: List<Message>, reply: Message, private val clockRun: String,
+    private val history: List<Message>, reply: Message, private val process: PlainChatProcess,
     private val onWriteFailure: () -> Unit,
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<PlainChatTurn> {
@@ -60,6 +62,10 @@ internal class PlainChatTurn(
         private val responseTypes = terminalTypes + setOf("response.created", "response.in_progress")
     }
 
+    private val clockRun = process.incarnation
+    private val journal = Mutex()
+    private val checkpointText = mutableMapOf<String, String>()
+    private var finalized = false
     private val user = history.last()
     private val acceptedElapsed = android.os.SystemClock.elapsedRealtime()
     private val createdAt = reply.createdAt
@@ -86,23 +92,39 @@ internal class PlainChatTurn(
 
     /** Observation failures must never fail, retry or otherwise change a chat request. */
     private suspend fun record(block: suspend () -> Unit) {
-        if (disabled) return
-        try { withContext(NonCancellable) { block() } } catch (cancel: CancellationException) { throw cancel }
+        try { withContext(NonCancellable) { journal.withLock { if (!disabled && !finalized) block() } } } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { disabled = true; onWriteFailure() }
     }
 
     suspend fun begin() = record {
         withContext(Dispatchers.IO) {
             val folder = resolveThread(root, thread)
-            db = if (folder.exists()) ThreadTimeline.open(folder) else ThreadTimeline.create(root, thread, settings)
+            db = if (folder.exists()) ThreadTimeline.open(folder, thread) else ThreadTimeline.create(root, thread, settings)
             val store = requireNotNull(db)
             check(store.threadId == thread)
-            store.append(listOf(
+            store.beginCapture(turn, process, listOf(
                 Observation(turn, F.Turn, user.createdAt, clockRun = clockRun, elapsedMs = acceptedElapsed),
                 Observation(generation, F.Generation(turn), createdAt),
                 Observation(boundary, F.Input(generation, user.text), user.createdAt),
                 Observation(request, F.Request(generation), createdAt),
             ))
+        }
+    }
+
+    /** Sample normalized, identified text on the same cadence as the ordinary chat checkpoint. */
+    suspend fun checkpoint() = withContext(Dispatchers.IO) {
+        journal.withLock {
+            val store = db ?: return@withLock
+            if (disabled || finalized) return@withLock
+            val changed = openItems.mapNotNull { id ->
+                visibleText?.invoke(id)?.takeIf { it != checkpointText[id] }?.let { id to it }
+            }.toMap()
+            if (changed.isEmpty()) return@withLock
+            try {
+                store.checkpoint(turn, checkpointText, changed)
+                checkpointText.putAll(changed)
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { onWriteFailure() }
         }
     }
 
@@ -125,7 +147,8 @@ internal class PlainChatTurn(
             val actual = input.optJSONObject(index) ?: return@record
             val isUser = row.role == Role.User
             if (actual.optString("role") != (if (isUser) "user" else "assistant") || actual.opt("content") != row.text) return@record
-            val reference = store.exactChatReference(if (isUser) "input:" + row.id else "generation:" + row.id, isUser, row.text) ?: return@record
+            val owner = (if (isUser) "input:" else "generation:") + row.id
+            val reference = store.sentTextReference(owner, isUser, row.text, row.status == Generation.Stopped) ?: return@record
             slices += InputSlice(reference, row.text)
         }
         val revision = store.registerSettings(settings)
@@ -192,8 +215,27 @@ internal class PlainChatTurn(
                     providerEnd = outcome
                 }
             }
-            if (facts.isNotEmpty()) requireNotNull(db).append(facts)
+            val terminal = providerEnd
+            if (terminal != null) complete(requireNotNull(db), terminal, facts)
+            else if (facts.isNotEmpty()) requireNotNull(db).append(facts)
         }
+    }
+
+    private suspend fun complete(store: ThreadTimeline, outcome: Outcome, facts: MutableList<Observation>) {
+        // A completed response can omit individual item statuses. Leave those items open.
+        if (outcome != Outcome.COMPLETED) for (id in openItems) {
+            val partial = if (outcome == Outcome.CANCELLED) Outcome.CANCELLED else Outcome.INTERRUPTED
+            facts += observation("local-end:$generation:" + digest(id.toByteArray()),
+                F.ItemEnd(response, id, partial, visibleText = visibleText?.invoke(id)))
+        }
+        if (providerId != null && providerEnd == null) {
+            facts += observation("local-end:$response", F.EntityEnd(response, outcome))
+        }
+        if (attempted) facts += observation("end:$attempt", F.EntityEnd(attempt, outcome))
+        facts += observation("end:$generation", F.EntityEnd(generation, outcome))
+        facts += observation("end:$turn", F.EntityEnd(turn, outcome))
+        store.finishCapture(turn, facts)
+        finalized = true
     }
 
     suspend fun finish(localOutcome: Outcome?) = withContext(NonCancellable + Dispatchers.IO) {
@@ -201,24 +243,13 @@ internal class PlainChatTurn(
             record {
                 val store = db ?: return@record
                 val outcome = providerEnd ?: localOutcome ?: return@record
-                val facts = mutableListOf<Observation>()
-                // A completed response can omit individual item statuses. Leave those items open.
-                if (outcome != Outcome.COMPLETED) for (id in openItems) {
-                    val partial = if (outcome == Outcome.CANCELLED) Outcome.CANCELLED else Outcome.INTERRUPTED
-                    facts += observation("local-end:$generation:" + digest(id.toByteArray()),
-                        F.ItemEnd(response, id, partial, visibleText = visibleText?.invoke(id)))
-                }
-                if (providerId != null && providerEnd == null) {
-                    facts += observation("local-end:$response", F.EntityEnd(response, outcome))
-                }
-                if (attempted) facts += observation("end:$attempt", F.EntityEnd(attempt, outcome))
-                facts += observation("end:$generation", F.EntityEnd(generation, outcome))
-                facts += observation("end:$turn", F.EntityEnd(turn, outcome))
-                store.append(facts)
+                complete(store, outcome, mutableListOf())
             }
         } finally {
-            try { db?.close() } catch (_: Exception) { onWriteFailure() }
-            db = null
+            journal.withLock {
+                try { db?.close() } catch (_: Exception) { onWriteFailure() }
+                db = null
+            }
         }
     }
 }
