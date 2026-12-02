@@ -155,6 +155,25 @@ class ContextWindowInteractionTest {
         try { check(bitmap) } finally { bitmap.recycle() }
     }
 
+    private fun navigationFrame(name: String) {
+        System.getenv("HYDRION_NAV_PREVIEW_DIR")?.let { dir ->
+            paintedFrame { image ->
+                java.io.File(dir, "${image.width}-$name.png").outputStream().use {
+                    check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+            }
+        }
+    }
+
+    private fun checkSideTitle(page: String) {
+        val title = chip().fetchSemanticsNode().boundsInWindow
+        val width = screen.activity.window.decorView.width
+        assertEquals("Title on $page", width / 2f, title.center.x, .5f)
+        assertTrue(tag("header-previous-page").fetchSemanticsNode().boundsInWindow.right < title.left)
+        println("$page at ${width}px: title ${title.left}..${title.right}, center=${title.center.x}")
+        navigationFrame(page)
+    }
+
     private fun checkPageBackground(expected: Int) {
         val y = tag("floating-header").fetchSemanticsNode().boundsInWindow.bottom.roundToInt() + 1
         paintedFrame { pixels ->
@@ -266,10 +285,22 @@ class ContextWindowInteractionTest {
         screen.mainClock.autoAdvance = false
         try {
             back()
-            repeat(4) {
+            val width = screen.activity.window.decorView.width
+            val offsets = mutableListOf<Float>()
+            repeat(24) {
                 screen.mainClock.advanceTimeByFrame()
                 tag("thread-info").assertDoesNotExist()
+                val node = screen.onAllNodesWithTag("thread-timeline", useUnmergedTree = true).fetchSemanticsNodes().singleOrNull()
+                node?.boundsInWindow?.left?.let { x ->
+                    if (x in width * .1f..width * .9f) {
+                        if (offsets.isEmpty()) navigationFrame("back-in-motion")
+                        offsets.add(x)
+                    }
+                }
             }
+            println("Timeline return, width=$width: intermediate x=$offsets")
+            assertTrue("Visible timeline-to-home motion: $offsets", offsets.distinct().size >= 2)
+            assertEquals(offsets.sorted(), offsets)
         } finally { screen.mainClock.autoAdvance = true }
         tag("header-drawer-capsule").assertIsDisplayed()
         val draft = screen.onNode(hasSetTextAction() and hasContentDescription("消息输入框"))
@@ -303,6 +334,12 @@ class ContextWindowInteractionTest {
         screen.openConversationInfo()
         val field = tag("page-search-editor")
         val count = tag("page-search-count")
+        fun countSp(): Float {
+            val layout = mutableListOf<TextLayoutResult>()
+            count.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+            return layout.single().layoutInput.style.fontSize.value
+        }
+        val emptyCountSize = countSp()
         screen.onNode(hasText("Search objects") and hasAnyAncestor(hasTestTag("page-search-editor")),
             useUnmergedTree = true).assertIsDisplayed()
         val parts = screen.onAllNodes(SemanticsMatcher("context categories") {
@@ -315,6 +352,7 @@ class ContextWindowInteractionTest {
         val files = screen.activity.getString(io.hydrion.hub.R.string.panel_files)
         field.performTextReplacement(files)
         count.assertTextEquals("1/1")
+        println("Search count size: empty=${emptyCountSize}sp, matches=${countSp()}sp")
         tag("page-match:env:Files").assertIsDisplayed()
         tag("thread-info").assertIsDisplayed()
         back()
@@ -363,6 +401,18 @@ class ContextWindowInteractionTest {
         field.assertTextContains(files)
         count.assertTextEquals("1/1")
         screen.runOnIdle { assertEquals(original, model().state.value.current.messages) }
+    }
+
+    @Test fun drawerLongPressOffersRenamePinAndDeleteForTheOpenChat() {
+        openFixture("Reading")
+        tag("header-drawer-capsule").performTouchInput { click() }
+        tag("drawer-conversation-list").performScrollToNode(hasText("Reading"))
+        screen.onNode(hasText("Reading") and hasClickAction() and hasAnyAncestor(hasTestTag("drawer-conversation-list")))
+            .performTouchInput { longClick() }
+        for (action in listOf(R.string.drawer_rename, R.string.drawer_pin, R.string.drawer_delete)) {
+            screen.onNode(hasText(screen.activity.getString(action)) and hasClickAction())
+                .performScrollTo().assertIsDisplayed().assertIsEnabled()
+        }
     }
     private fun systemScale(scale: Float) = ReflectionHelpers.callStaticMethod<Any?>(ValueAnimator::class.java, "setDurationScale",
         ReflectionHelpers.ClassParameter.from(Float::class.javaPrimitiveType, scale))
@@ -859,7 +909,6 @@ class ContextWindowInteractionTest {
         }
         val style = MessageStyleStore.shared(screen.activity)
         val original = style.style.value
-        val homeTitle = child("Reading").fetchSemanticsNode().boundsInWindow
         val header = tag("floating-header").fetchSemanticsNode().boundsInWindow
         try {
             tag("header-drawer-capsule").assertIsDisplayed()
@@ -875,10 +924,11 @@ class ContextWindowInteractionTest {
             val right = tag("header-next-page")
             val infoTitle = child("Reading").fetchSemanticsNode().boundsInWindow
             assertEquals(header, tag("floating-header").fetchSemanticsNode().boundsInWindow)
-            assertTrue(infoTitle.left > homeTitle.left)
+            checkSideTitle("thread-info")
             assertTrue(left.fetchSemanticsNode().boundsInWindow.right < infoTitle.left)
             assertTrue(chip().fetchSemanticsNode().boundsInWindow.right < right.fetchSemanticsNode().boundsInWindow.left)
-            screen.onNodeWithText("Home").assertIsDisplayed()
+            screen.onNodeWithText("Home").assertDoesNotExist()
+            screen.onNodeWithContentDescription("Home").assertHasClickAction()
             tapChip()
             tag("context-window").assertIsDisplayed()
             back()
@@ -887,7 +937,9 @@ class ContextWindowInteractionTest {
             assertEquals(header, tag("floating-header").fetchSemanticsNode().boundsInWindow)
             tag("header-next-page").assertDoesNotExist()
             tag("header-actions-capsule").assertDoesNotExist()
-            screen.onNodeWithText("Thread info").assertIsDisplayed()
+            checkSideTitle("timeline")
+            screen.onNodeWithText("Thread info").assertDoesNotExist()
+            screen.onNodeWithContentDescription("Thread info").assertHasClickAction()
             left.performTouchInput { click() }
             tag("thread-info").assertIsDisplayed()
             left.performTouchInput { click() }
@@ -924,7 +976,8 @@ class ContextWindowInteractionTest {
         checkPageBackground(Color.BLACK)
         fun navInk(name: String, label: String) {
             val pill = tag(name).fetchSemanticsNode().boundsInWindow.roundToIntRect()
-            screen.onNode(hasText(label) and hasAnyAncestor(hasTestTag(name)), useUnmergedTree = true).assertIsDisplayed()
+            screen.onNode(hasContentDescription(label) and hasClickAction()).assertIsDisplayed()
+            screen.onNodeWithText(label).assertDoesNotExist()
             paintedFrame { image ->
                 val xs = (pill.left until pill.right).filter { x ->
                     (pill.top + 6 until pill.bottom - 6).any { y -> Color.red(image.getPixel(x, y)) > 175 }
@@ -938,6 +991,7 @@ class ContextWindowInteractionTest {
         }
         navInk("header-previous-page", "主页")
         navInk("header-next-page", "时间轴")
+        checkSideTitle("thread-info")
         screen.mainClock.autoAdvance = false
         try {
             tag("header-next-page").performTouchInput { click() }
@@ -950,6 +1004,7 @@ class ContextWindowInteractionTest {
         } finally { screen.mainClock.autoAdvance = true }
         screen.waitForIdle()
         navInk("header-previous-page", "线程信息")
+        checkSideTitle("timeline")
         tag("header-next-page").assertDoesNotExist()
         checkPageBackground(Color.BLACK)
     }

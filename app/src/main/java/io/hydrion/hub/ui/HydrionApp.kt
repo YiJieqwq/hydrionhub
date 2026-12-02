@@ -135,7 +135,19 @@ private fun Workspace(vm: HubViewModel) {
     val catalog by providers.catalog.collectAsStateWithLifecycle()
     val current = state.current
     val contextWindow = remember(current.id, current.mode) { ContextWindowState() }
+    // For a direct return, keep the same keyed home and timeline pages next to each other.
+    var directHome by key(current.id) { remember { mutableStateOf(false) } }
     val pager = key(current.id) { rememberPagerState { if (current.mode == Mode.Chat) 3 else 1 } }
+    val pageAt: (Int) -> Int = if (directHome) ({ if (it == 0) 0 else 3 - it }) else ({ it })
+    LaunchedEffect(pager, directHome) {
+        if (directHome) {
+            try {
+                // Let the pager place the existing timeline beside home before starting the slide.
+                withFrameNanos { }
+                pager.animateScrollToPage(0)
+            } finally { directHome = false }
+        }
+    }
     val threadViewport = remember(pager) { ThreadChatViewport(pager) }
     var infoPage by key(current.id) { rememberSaveable { mutableStateOf(ConversationInfoPage.Summary) } }
     val infoSearch = key(current.id, "info") { rememberThreadPageSearch() }
@@ -282,7 +294,7 @@ private fun Workspace(vm: HubViewModel) {
             val workspaceInput = if (chatPicker.page == ChatModelPickerState.Page.Controls)
                 chatPicker.effortTouches.workspace(Modifier, chatPicker) else Modifier
             val detailBackActive = pager.settledPage > 0 && !contextCovered && !contextWindow.open && !find.open
-            val search = when (if (pager.currentPage != 0) pager.currentPage else pager.settledPage) {
+            val search = when (pageAt(if (pager.currentPage != 0) pager.currentPage else pager.settledPage)) {
                 1 -> infoSearch.takeIf { infoPage == ConversationInfoPage.Summary }
                 2 -> timelineSearch
                 else -> null
@@ -299,7 +311,7 @@ private fun Workspace(vm: HubViewModel) {
                     else -> null
                 }
                 val covered = panelClock != null
-                val allowSwipe = !contextCovered && !contextWindow.open && !find.open && !modelBrowse.active
+                val allowSwipe = !contextCovered && !contextWindow.open && !find.open && !modelBrowse.active && !directHome
                 ChatComposerLayers(
                     modifier = Modifier.fillMaxSize(),
                     panelEntryImePx = panelClock?.entryImeHeight, dockKey = chatPicker,
@@ -413,11 +425,13 @@ private fun Workspace(vm: HubViewModel) {
                                 Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))) {
                                     Header(
                                         mode = current.mode, locked = state.modeLocked, title = current.title, pinned = current.pinned,
-                                        contextUsage = reading, contextWindow = contextWindow, page = pager.currentPage,
+                                        contextUsage = reading, contextWindow = contextWindow, page = pageAt(pager.currentPage),
                                         onPage = { destination ->
-                                            contextWindow.open = false
-                                            infoPage = ConversationInfoPage.Summary
-                                            drawerScope.launch { pager.animateScrollToPage(destination) }
+                                            if (!directHome) {
+                                                contextWindow.open = false
+                                                infoPage = ConversationInfoPage.Summary
+                                                drawerScope.launch { pager.animateScrollToPage(destination) }
+                                            }
                                         },
                                         environmentName = environmentName,
                                         onMode = vm::setMode, onNew = ::newChat,
@@ -439,7 +453,7 @@ private fun Workspace(vm: HubViewModel) {
                         bottomBar = { Spacer(Modifier.height(timelineDock)) },
                         snackbarHost = { SnackbarHost(snackbar) }
                     ) { bars ->
-                        ConversationPages(pager, allowSwipe, infoPage, bars, info = {
+                        ConversationPages(pager, allowSwipe, infoPage, bars, pageAt = pageAt, info = {
                             val scroll = rememberScrollState()
                             when (infoPage) {
                                 ConversationInfoPage.Summary -> {
@@ -466,7 +480,7 @@ private fun Workspace(vm: HubViewModel) {
                                 }
                             }
                         }, timeline = { CompositionLocalProvider(LocalThreadPageSearch provides timelineSearch.takeIf {
-                            pager.settledPage == 2 && !pager.isScrollInProgress
+                            pageAt(pager.settledPage) == 2 && !pager.isScrollInProgress
                         }) {
                             ConversationTimeline(current, assistant, vm.questions)
                         } }) {
@@ -495,9 +509,12 @@ private fun Workspace(vm: HubViewModel) {
                     if (imeVisible || ime.getBottom(density) > navigation.getBottom(density)) {
                         keyboard?.hide()
                         focus.clearFocus()
-                    } else if (pager.currentPage == 2) {
-                        drawerScope.launch { pager.scrollToPage(0) }
-                    } else pageBack()
+                    } else if (!directHome) {
+                        if (pager.currentPage == 2) {
+                            directHome = true
+                            pager.requestScrollToPage(1)
+                        } else pageBack()
+                    }
                 }
             }
         }

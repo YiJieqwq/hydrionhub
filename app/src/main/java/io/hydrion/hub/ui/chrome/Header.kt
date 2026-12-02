@@ -1,5 +1,6 @@
 package io.hydrion.hub.ui.chrome
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +34,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -90,22 +92,31 @@ internal fun Header(
                 end = ChatHeaderLayout.SidePadding, bottom = 6.dp),
         contentAlignment = Alignment.CenterStart
     ) {
-        if (locked || page != 0) {
+        if (page != 0) {
+            // Reserve the same space on both sides, including when the timeline has no next action.
+            val navWidth = minOf(56.dp, maxWidth / 3)
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(Modifier.padding(horizontal = navWidth + 8.dp), contentAlignment = Alignment.Center) {
+                    ConversationChip(title, mode, environmentName, contextUsage, contextWindow, onRename)
+                }
+                PageButton(stringResource(if (page == 1) R.string.thread_home else R.string.thread_information),
+                    if (page == 1) R.drawable.lucide_message_circle_more else R.drawable.ic_thread_explore, false,
+                    Modifier.align(Alignment.CenterStart).width(navWidth)) { onPage(page - 1) }
+                if (page == 1) PageButton(stringResource(R.string.conversation_timeline), R.drawable.ic_turn_timeline, true,
+                    Modifier.align(Alignment.CenterEnd).width(navWidth)) { onPage(2) }
+            }
+        } else if (locked) {
             // Keep the same minimum text space before showing both actions.
             val compactActions = maxWidth < 262.dp + 125.dp * (LocalDensity.current.fontScale - 1f)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (page == 0) DrawerButton(onDrawer) else PageButton(
-                    stringResource(if (page == 1) R.string.thread_home else R.string.thread_information),
-                    forward = false, modifier = Modifier.widthIn(max = this@BoxWithConstraints.maxWidth * .32f), onClick = { onPage(page - 1) })
+                DrawerButton(onDrawer)
                 Spacer(Modifier.width(8.dp))
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     ConversationChip(title, mode, environmentName, contextUsage, contextWindow, onRename)
                 }
-                if (page != 2) Spacer(Modifier.width(6.dp))
-                if (page == 0) ConversationActions(pinned, compactActions, onNew, onPin, onFind, onDelete,
+                Spacer(Modifier.width(6.dp))
+                ConversationActions(pinned, compactActions, onNew, onPin, onFind, onDelete,
                     onRename.takeIf { mode == Mode.Chat }, beforeMenu = { contextWindow.open = false })
-                else if (page == 1) PageButton(stringResource(R.string.conversation_timeline),
-                    forward = true, modifier = Modifier.widthIn(max = this@BoxWithConstraints.maxWidth * .30f), onClick = { onPage(2) })
             }
         } else {
             DrawerButton(onDrawer)
@@ -115,16 +126,22 @@ internal fun Header(
 }
 
 @Composable
-private fun PageButton(label: String, forward: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun PageButton(label: String, @DrawableRes icon: Int, forward: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(modifier.testTag(if (forward) "header-next-page" else "header-previous-page").headerEdge(colors),
         shape = CircleShape, color = colors.capsuleFill(colors.surfaceContainerHigh), contentColor = headerInk(colors.onSurface)) {
-        Row(Modifier.height(ChatHeaderLayout.ActionSize).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-            if (!forward) PageArrow(forward = false)
-            Text(label, Modifier.weight(1f, fill = false), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (forward) PageArrow(forward = true)
-        }
+        PageAction(label, icon, forward, onClick)
+    }
+}
+
+@Composable
+private fun PageAction(label: String, @DrawableRes icon: Int, forward: Boolean, onClick: () -> Unit) {
+    Row(Modifier.height(ChatHeaderLayout.ActionSize).clickable(role = Role.Button, onClick = onClick)
+        .semantics { contentDescription = label }.padding(horizontal = 9.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+        if (!forward) PageArrow(forward = false)
+        Icon(painterResource(icon), null, Modifier.size(20.dp))
+        if (forward) PageArrow(forward = true)
     }
 }
 

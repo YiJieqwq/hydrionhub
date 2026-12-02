@@ -123,22 +123,24 @@ internal fun Modifier.chatPageSwipe(pager: PagerState, enabled: Boolean): Modifi
 }
 
 @Composable
-internal fun ConversationPages(pager: PagerState, allowSwipe: Boolean, detail: ConversationInfoPage, bars: PaddingValues,
+internal fun ConversationPages(pager: PagerState, allowSwipe: Boolean, detail: ConversationInfoPage, bars: PaddingValues, pageAt: (Int) -> Int,
     info: @Composable () -> Unit, timeline: @Composable () -> Unit, chat: @Composable () -> Unit) {
     HorizontalPager(state = pager, modifier = Modifier.fillMaxSize().testTag("conversation-pages"),
+        key = pageAt,
         beyondViewportPageCount = pager.pageCount - 1,
         userScrollEnabled = allowSwipe && pager.settledPage != 0 && detail == ConversationInfoPage.Summary) { index ->
-        if (index == 0) chat() else {
+        val page = pageAt(index)
+        if (page == 0) chat() else {
             val visible by remember(pager, index) { derivedStateOf { abs(pager.getOffsetDistanceInPages(index)) < 1f } }
             val holder = rememberSaveableStateHolder()
-            if (visible) holder.SaveableStateProvider(index) {
+            if (visible) holder.SaveableStateProvider(page) {
                 val tone = LocalMessageStyle.current.tone
                 val colors = timelineScheme(tone)
                 MaterialTheme(colorScheme = colors) {
-                    Surface(Modifier.fillMaxSize().testTag(if (index == 1) "thread-info" else "thread-timeline"),
+                    Surface(Modifier.fillMaxSize().testTag(if (page == 1) "thread-info" else "thread-timeline"),
                         color = if (tone == MessageTone.Dark) colors.background else colors.surface) {
                         Box(Modifier.fillMaxSize().padding(bars)) {
-                            if (index == 1) info() else timeline()
+                            if (page == 1) info() else timeline()
                         }
                     }
                 }
