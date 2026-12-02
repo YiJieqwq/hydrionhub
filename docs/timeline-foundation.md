@@ -2,8 +2,19 @@
 
 The offline entry points are `ThreadTimeline.create(parent, threadId, settings)` and
 `open(directory)`. The caller supplies a trusted, app-owned root. The application
-does not open this format on startup. The live history, backup and transport paths
-are independent of this checkpoint.
+does not open this format on startup. The normal application constructor supplies no Timeline writer. Live chat history and
+backup continue to use the existing files.
+
+An internal `HubViewModel(app, timeline, stream)` constructor accepts a
+`PlainChatTimeline` with an explicit private test root. New unversioned text sends
+using Responses HTTP can record the local turn, generation and input, connection
+attempt, and the exact text references handed to the transport. A dispatch is
+recorded after writing its HTTP body. Unmatched legacy or edited context is never
+imported. Attachments, custom system prompts, tool requests and retries are
+outside this slice. Provider response and message-item IDs come from the parsed
+stream. A stream cut short can retain the observed partial text with a client
+outcome; abrupt process loss leaves the last committed observations open. Reading
+a thread never resumes the transport or executes tools.
 
 | Location inside a thread | Contents |
 | --- | --- |

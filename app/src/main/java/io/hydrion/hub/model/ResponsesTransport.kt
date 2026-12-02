@@ -1,6 +1,7 @@
 package io.hydrion.hub.model
 
 import io.hydrion.hub.provider.LocalModelRequest
+import io.hydrion.hub.timeline.PlainChatTurn
 import java.io.BufferedReader
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -31,6 +32,8 @@ internal class ResponsesTransport(
         protocol: String,
         parse: suspend (BufferedReader, Message, ToolRecordText, AskWireRound?, suspend (Message) -> Unit) -> Unit
     ): Flow<Message> = callbackFlow {
+        val timeline = if (protocol == "Responses") coroutineContext[PlainChatTurn] else null
+        timeline?.connecting()
         val connection = try {
             openConnection(URL(prepared.url))
         } catch (cancelled: CancellationException) {
@@ -58,6 +61,7 @@ internal class ResponsesTransport(
                     it.write(bytes)
                 }
                 ensureActive()
+                timeline?.dispatched(prepared.body)
                 val status = connection.responseCode
                 if (status !in 200..299) throw IOException(connection.httpError(status, protocol))
                 if (!connection.contentType.orEmpty().substringBefore(';').trim().equals("text/event-stream", true)) {

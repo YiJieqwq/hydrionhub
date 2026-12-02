@@ -107,6 +107,21 @@ internal class ThreadTimeline private constructor(
             }
         }
 
+    /** Only link the unchanged input or a single recorded text item. Never import missing legacy history. */
+    suspend fun exactChatReference(ownerId: String, user: Boolean, text: String): String? = withContext(Dispatchers.IO) {
+        val hash = digest(text.toByteArray())
+        if (user) {
+            val row = db.findEvent(ownerId)
+            row?.head?.id?.takeIf { row.head.kind == FactKind.INPUT && row.data.optional("text") == hash }
+        } else {
+            db.query("SELECT * FROM evt WHERE gen=? AND kind='ITEM_END' ORDER BY seq LIMIT 2", ownerId).use { rows ->
+                if (!rows.moveToFirst()) return@use null
+                val row = rows.stored()
+                row.head.id.takeIf { !rows.moveToNext() && row.data.optional("text") == hash }
+            }
+        }
+    }
+
     private fun known(id: String, kind: FactKind, at: Long) =
         db.findEvent(id)?.takeIf { it.head.kind == kind && it.head.seq <= at }
 

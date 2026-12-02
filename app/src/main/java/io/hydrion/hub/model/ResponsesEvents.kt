@@ -1,6 +1,8 @@
 package io.hydrion.hub.model
 
 import io.hydrion.hub.R
+import io.hydrion.hub.timeline.PlainChatTurn
+import kotlinx.coroutines.currentCoroutineContext
 import java.io.BufferedReader
 import java.io.IOException
 import org.json.JSONArray
@@ -15,12 +17,22 @@ internal suspend fun readResponsesEvents(
     emit: suspend (Message) -> Unit
 ) {
     val turn = ResponsesEventAccumulator(request, privacy, questions)
+    val capture = currentCoroutineContext()[PlainChatTurn]
+    val visibleText = turn::visibleText
     emit(turn.message)
     for ((eventName, data) in reader.sseEvents()) {
         if (data.trim() == "[DONE]") break
-        if (turn.accept(data, eventName).deliver(emit)) return
+        val event = parseResponseEvent(data)
+        val type = (event.opt("type") as? String).orEmpty().ifEmpty { eventName }
+        val update = turn.accept(event, type)
+        capture?.frame(type, event, visibleText)
+        if (update.deliver(emit)) return
     }
     throw IOException("连接在收到 Responses 结束事件前中断。")
+}
+
+private fun parseResponseEvent(data: String): JSONObject = try { JSONObject(data) } catch (_: JSONException) {
+    throw IOException("服务端返回了无效的 Responses 流式事件。")
 }
 
 internal data class ResponsesUpdate(val snapshot: Message? = null, val failure: IOException? = null) {
@@ -39,9 +51,14 @@ internal class ResponsesEventAccumulator(request: Message, privacy: ToolRecordTe
     private val parts = ResponseParts(privacy, clockMs)
 
     fun accept(data: String, eventName: String): ResponsesUpdate {
+        val event = parseResponseEvent(data)
+        return accept(event, (event.opt("type") as? String).orEmpty().ifEmpty { eventName })
+    }
+
+    fun visibleText(id: String): String? = parts.visibleText(id)
+
+    fun accept(event: JSONObject, type: String): ResponsesUpdate {
         try {
-            val event = JSONObject(data)
-            val type = (event.opt("type") as? String).orEmpty().ifEmpty { eventName }
             if (type.isBlank()) throw IOException("Responses 流式事件缺少类型。")
             val before = message
             when (type) {
@@ -163,6 +180,7 @@ private class ResponseParts(private val privacy: ToolRecordText, private val clo
     private val pendingResults = mutableMapOf<String, Pair<String?, ToolCallState>>()
 
     fun slotFor(callId: String): Int? = callsById[callId]
+    fun visibleText(id: String): String? = indicesById[id]?.let { items[it]?.answer?.values?.joinToString("") }
 
     fun applyTo(message: Message): Message {
         val body = StringBuilder()

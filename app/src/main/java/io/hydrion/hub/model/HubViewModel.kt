@@ -1,6 +1,7 @@
 package io.hydrion.hub.model
 
 import android.app.Application
+import io.hydrion.hub.timeline.PlainChatTimeline
 import io.hydrion.hub.ui.messages.MessageStyleStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -29,7 +30,8 @@ import kotlinx.coroutines.withContext
 
 internal enum class WorkspaceLoad { Reading, Ready, Unavailable }
 
-class HubViewModel internal constructor(app: Application, stream: ChatStream) : AndroidViewModel(app) {
+class HubViewModel internal constructor(app: Application, timeline: PlainChatTimeline?, stream: ChatStream) : AndroidViewModel(app) {
+    internal constructor(app: Application, stream: ChatStream) : this(app, null, stream)
     constructor(app: Application) : this(app, ChatTransports::stream)
 
     private val historyFile = HistoryFile(app)
@@ -64,7 +66,7 @@ class HubViewModel internal constructor(app: Application, stream: ChatStream) : 
         checkpoint = { chat, reply ->
             if (!loaded) changedDuringLoad = true
             else changes.checkpoint(chat, reply)?.let { writes.trySend(storageEpoch to it) }
-        }, commitAnswers = ::commitAnswerHistory)
+        }, commitAnswers = ::commitAnswerHistory, textTimeline = timeline)
     internal val translations = ReplyTranslations(viewModelScope, session, chatGeneration)
     internal val questions get() = session.questions
     val state = session.state

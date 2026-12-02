@@ -1,6 +1,8 @@
 package io.hydrion.hub.model
 
 import io.hydrion.hub.provider.IMAGE_MODEL_REQUIRED
+import io.hydrion.hub.timeline.PlainChatTimeline
+import io.hydrion.hub.timeline.Outcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -37,6 +39,7 @@ internal class ConversationSession(
     private val describeAskFailure: (AskUserFailure) -> String = { it.message.orEmpty() },
     private val checkpoint: ((String, Message) -> Unit)? = null,
     private val commitAnswers: suspend () -> Boolean = { true },
+    private val textTimeline: PlainChatTimeline? = null,
 ) {
     private fun newChat(owner: String = LocalAssistant.Default.id) =
         Conversation(assistantId = owner, modelRoutes = newRoutes())
@@ -453,7 +456,7 @@ internal class ConversationSession(
         changeDraft(draft.copy(text = "", attachments = emptyList()))
         if (restoreDraftOnError) dictatedDrafts[s.current.id] = s.draft
         lastThreads[s.current.assistantId] = s.current.id
-        generate(s.current.copy(title = title, messages = s.current.messages + user + response), response)
+        generate(s.current.copy(title = title, messages = s.current.messages + user + response), response, freshSend = true)
     }
 
     private fun pendingReply(mode: Mode, draft: Draft, user: Message): Message {
@@ -464,7 +467,8 @@ internal class ConversationSession(
             attachments = user.attachments, tool = if (user.remoteModel == null) selectedTool(mode, draft, allowSearch()) else null)
     }
 
-    private fun generate(chat: Conversation, response: Message, retry: Boolean = false, openBranch: Boolean = false) {
+    private fun generate(chat: Conversation, response: Message, retry: Boolean = false, openBranch: Boolean = false,
+                         freshSend: Boolean = false) {
         val id = chat.id
         val mode = chat.mode
         val profile = assistant(chat.assistantId).takeIf { mode == Mode.Chat && response.imageInvocation == null }
@@ -475,9 +479,14 @@ internal class ConversationSession(
         val meter = if (mode == Mode.Chat && response.remoteModel != null && response.imageInvocation == null)
             RequestInputMeter(response, monotonicMs) else null
         if (meter != null) inputMeters[id] = meter else inputMeters.remove(id)
-        val job = scope.launch(meter ?: EmptyCoroutineContext, start = CoroutineStart.LAZY) {
+        val capture = if (freshSend && profile != null && profile.systemPrompt.isBlank() &&
+            (chat.panelActionsDenied || ManualPanelTool.AskUser !in profile.manualPanelTools))
+            textTimeline?.turn(chat, response, history) else null
+        val job = scope.launch((meter ?: EmptyCoroutineContext) + (capture ?: EmptyCoroutineContext), start = CoroutineStart.LAZY) {
             val generation = coroutineContext[Job]
+            var localOutcome: Outcome? = null
             try {
+                capture?.begin()
                 val events = if (response.remoteModel != null && profile != null && !chat.panelActionsDenied &&
                     ManualPanelTool.AskUser in profile.manualPanelTools) {
                     repository.chatWithQuestions(response, retry, history, profile.systemPrompt, AskUserTurn(id, response.id, questions,
@@ -489,13 +498,15 @@ internal class ConversationSession(
                     if (attempts[id]?.job === generation) replaceReply(id, response.id, message, fromStream = true)
                 }
             } catch (cancelled: CancellationException) {
+                localOutcome = Outcome.CANCELLED
                 throw cancelled
             } catch (failure: Exception) {
+                localOutcome = Outcome.INTERRUPTED
                 if (attempts[id]?.job !== generation) return@launch
                 val partial = conversation(id)?.messages?.find { it.id == response.id } ?: return@launch
                 val detail = if (failure is AskUserFailure) describeAskFailure(failure) else failure.localizedMessage?.takeIf { it.isNotBlank() } ?: "生成中断，请重新生成。"
                 replaceReply(id, response.id, partial.endUnanswered(Generation.Error).copy(error = detail))
-            }
+            } finally { capture?.finish(localOutcome) }
         }
         // An observer of Sending can stop or retry synchronously, before transport startup.
         if (mode == Mode.Chat && response.remoteModel != null && response.imageInvocation == null)
