@@ -33,7 +33,8 @@ internal fun readQuestions(arguments: String): List<UserQuestion> {
     }.also { if (it.distinctBy(UserQuestion::id).size != it.size) invalid() }
 }
 
-internal class AskUserTurn(val chatId: String, val replyId: String, val inbox: AskUserInbox)
+internal class AskUserTurn(val chatId: String, val replyId: String, val inbox: AskUserInbox,
+    val recordAnswer: (Message) -> Unit = {}, val commitAnswers: suspend () -> Boolean = { true })
 internal data class AskTicket(val turn: AskUserTurn, val callId: String, val slot: Int)
 internal data class PendingAsk(val ticket: AskTicket, val questions: List<UserQuestion>, val drafts: Map<String, AnswerDraft> = emptyMap()) {
     val ready get() = questions.all { q -> drafts[q.id]?.let { it.skipped || (it.choices.isNotEmpty() || !it.other.isNullOrBlank()) &&
@@ -59,19 +60,22 @@ internal data class PendingAsk(val ticket: AskTicket, val questions: List<UserQu
 internal class AskUserInbox(private val visibleChat: () -> String, val permitted: (AskUserTurn) -> Boolean) {
     private val open = MutableStateFlow(emptyMap<AskTicket, PendingAsk>())
     val pending = open.asStateFlow()
-    private val waiters = mutableMapOf<AskTicket, CompletableDeferred<JSONObject?>>()
+    private class Waiter(val submitted: (JSONObject) -> Unit) {
+        val result = CompletableDeferred<JSONObject?>()
+    }
+    private val waiters = mutableMapOf<AskTicket, Waiter>()
 
-    suspend fun await(ticket: AskTicket, questions: List<UserQuestion>): JSONObject? {
+    suspend fun await(ticket: AskTicket, questions: List<UserQuestion>, submitted: (JSONObject) -> Unit = {}): JSONObject? {
         if (!permitted(ticket.turn)) throw AskUserFailure(R.string.ask_disabled)
-        val waiter = CompletableDeferred<JSONObject?>()
+        val waiter = Waiter(submitted)
         check(ticket !in waiters)
         waiters[ticket] = waiter
         open.value += ticket to PendingAsk(ticket, questions)
-        try { return waiter.await() }
+        try { return waiter.result.await() }
         finally { remove(ticket) }
     }
 
-    private fun remove(ticket: AskTicket): CompletableDeferred<JSONObject?>? {
+    private fun remove(ticket: AskTicket): Waiter? {
         val waiter = waiters.remove(ticket)
         open.value -= ticket
         return waiter
@@ -79,7 +83,7 @@ internal class AskUserInbox(private val visibleChat: () -> String, val permitted
 
     fun revokeUnavailable() {
         for (ticket in waiters.keys.toList()) if (!permitted(ticket.turn))
-            remove(ticket)?.completeExceptionally(AskUserFailure(R.string.ask_disabled))
+            remove(ticket)?.result?.completeExceptionally(AskUserFailure(R.string.ask_disabled))
     }
 
     private fun editable(ticket: AskTicket) = open.value[ticket]?.takeIf {
@@ -111,9 +115,19 @@ internal class AskUserInbox(private val visibleChat: () -> String, val permitted
 
     fun submit(ticket: AskTicket) {
         val request = editable(ticket)?.takeIf { it.ready } ?: return
-        remove(ticket)?.complete(request.result())
+        val answer = request.result()
+        // Record the redacted receipt in the owning session before waking its suspended generation.
+        val waiter = waiters.remove(ticket) ?: return
+        try {
+            waiter.submitted(answer)
+            waiter.result.complete(answer)
+        } catch (failure: Exception) {
+            waiter.result.completeExceptionally(failure)
+        } finally {
+            open.value -= ticket
+        }
     }
     fun cancel(ticket: AskTicket) {
-        if (editable(ticket) != null) remove(ticket)?.complete(null)
+        if (editable(ticket) != null) remove(ticket)?.result?.complete(null)
     }
 }

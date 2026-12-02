@@ -74,4 +74,7 @@
     <string name="ask_skipped">Skipped</string>
     <string name="ask_submit">Submit answers</string>
     <string name="ask_cancel">Cancel this turn</string>
+    <string name="ask_receipt_unconfirmed">Answer recorded · delivery unconfirmed</string>
+    <string name="ask_receipt_acknowledged">Answer recorded · follow-up acknowledged</string>
+    <string name="ask_receipt_save_failed">Could not save the answer. The follow-up was stopped.</string>
 </resources>

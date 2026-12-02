@@ -9,8 +9,8 @@ import kotlinx.coroutines.flow.flow
 import org.json.JSONObject
 
 internal fun Message.endUnanswered(final: Generation) = copy(status = final, toolCalls = toolCalls.map { call ->
-    if (call.name == ASK_USER && (call.state == ToolCallState.Requested || call.state == ToolCallState.Running))
-        call.copy(state = if (final == Generation.Error) ToolCallState.Failed else ToolCallState.Incomplete)
+    if (call.state == ToolCallState.Requested || call.state == ToolCallState.Running)
+        call.copy(state = ToolCallState.Incomplete)
     else call
 })
 
@@ -27,20 +27,31 @@ internal fun questionRounds(protocol: ChatProtocol, initial: LocalModelRequest, 
         if (!turn.inbox.permitted(turn)) throw AskUserFailure(R.string.ask_disabled)
         val wire = AskWireRound()
         val next = LocalModelRequest(initial.model, initial.headers, body, initial.parameters, initial.url, wire)
-        val base = prefix
+        var base = prefix
+        var awaitingAcknowledgment = base != null
         val firstSlot = (base?.toolCalls?.maxOfOrNull { it.slot ?: 0 } ?: -1) + 1
         val firstThought = (base?.replySteps?.filterIsInstance<ReplyStep.Thought>()?.maxOfOrNull { it.slot } ?: -1) + 1
         var terminal: Message? = null
         requests++
         stream(protocol, next, request).collect { part ->
-            val snapshot = if (base == null) part else part.copy(text = base.text + part.text, thought = base.thought + part.thought,
-                toolCalls = base.toolCalls + part.toolCalls.mapIndexed { i, call ->
-                    call.copy(slot = firstSlot + (call.slot ?: i), bodyOffset = call.bodyOffset?.plus(base.text.length))
-                }, replySteps = base.replySteps + part.replySteps.map { step ->
+            // The parsers also emit a local, empty Generating row before reading any SSE frames.
+            // Only observed content, usage or successful completion confirms the follow-up.
+            if (awaitingAcknowledgment && (part.status == Generation.Completed || part.text.isNotEmpty() ||
+                    part.thought.isNotEmpty() || part.toolCalls.isNotEmpty() || part.reportedUsage != null)) {
+                base = base?.let { prior -> prior.copy(toolCalls = prior.toolCalls.map { call ->
+                    if (call.delivery == ToolResultDelivery.Unconfirmed) call.copy(delivery = ToolResultDelivery.Acknowledged) else call
+                }) }
+                awaitingAcknowledgment = false
+            }
+            val accepted = base
+            val snapshot = if (accepted == null) part else part.copy(text = accepted.text + part.text, thought = accepted.thought + part.thought,
+                toolCalls = accepted.toolCalls + part.toolCalls.mapIndexed { i, call ->
+                    call.copy(slot = firstSlot + (call.slot ?: i), bodyOffset = call.bodyOffset?.plus(accepted.text.length))
+                }, replySteps = accepted.replySteps + part.replySteps.map { step ->
                     when (step) {
                         is ReplyStep.Tool -> step.copy(slot = firstSlot + step.slot)
-                        is ReplyStep.Thought -> step.copy(slot = firstThought + step.slot, bodyOffset = base.text.length + step.bodyOffset,
-                            start = base.thought.length + step.start, end = base.thought.length + step.end)
+                        is ReplyStep.Thought -> step.copy(slot = firstThought + step.slot, bodyOffset = accepted.text.length + step.bodyOffset,
+                            start = accepted.thought.length + step.start, end = accepted.thought.length + step.end)
                     }
                 })
             if (snapshot.status == Generation.Completed) terminal = snapshot else emit(snapshot)
@@ -65,21 +76,24 @@ internal fun questionRounds(protocol: ChatProtocol, initial: LocalModelRequest, 
         for ((index, call) in wire.calls.withIndex()) {
             val slot = firstSlot + call.slot
             if (live.toolCalls.singleOrNull { it.slot == slot }?.name != ASK_USER) throw AskUserFailure(R.string.ask_invalid)
-            fun update(state: ToolCallState, result: String? = null) = live.copy(toolCalls = live.toolCalls.map {
-                if (it.slot == slot) it.copy(state = state, result = result) else it
+            fun update(state: ToolCallState, result: String? = null, delivery: ToolResultDelivery? = null) = live.copy(toolCalls = live.toolCalls.map {
+                if (it.slot == slot) it.copy(state = state, result = result, delivery = delivery) else it
             })
             live = update(ToolCallState.Running)
             emit(live)
-            val answer = turn.inbox.await(AskTicket(turn, call.id, slot), prompts[index])
+            val answer = turn.inbox.await(AskTicket(turn, call.id, slot), prompts[index]) { submitted ->
+                live = update(ToolCallState.Completed, privacy.display(submitted), ToolResultDelivery.Unconfirmed)
+                turn.recordAnswer(live)
+            }
             if (answer == null) {
                 emit(live.endUnanswered(Generation.Stopped))
                 return@flow
             }
             if (!turn.inbox.permitted(turn)) throw AskUserFailure(R.string.ask_disabled)
             answers[call.id] = answer
-            live = update(ToolCallState.Completed, privacy.display(answer))
             emit(live)
         }
+        if (!turn.commitAnswers()) throw AskUserFailure(R.string.ask_receipt_save_failed)
         prefix = live
         body = wire.continueBody(body, answers, protocol == ChatProtocol.ChatCompletionsHttp)
     }

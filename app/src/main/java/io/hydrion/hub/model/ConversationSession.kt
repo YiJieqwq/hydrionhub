@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.coroutines.EmptyCoroutineContext
 
@@ -33,7 +34,9 @@ internal class ConversationSession(
     private val allowSearch: () -> Boolean = { true },
     private val monotonicMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val onGenerationError: (conversationId: String, detail: String) -> Unit = { _, _ -> },
-    private val describeAskFailure: (AskUserFailure) -> String = { it.message.orEmpty() }
+    private val describeAskFailure: (AskUserFailure) -> String = { it.message.orEmpty() },
+    private val checkpoint: ((String, Message) -> Unit)? = null,
+    private val commitAnswers: suspend () -> Boolean = { true },
 ) {
     private fun newChat(owner: String = LocalAssistant.Default.id) =
         Conversation(assistantId = owner, modelRoutes = newRoutes())
@@ -49,7 +52,9 @@ internal class ConversationSession(
     private val drafts = mutableMapOf<String, Draft>()
     // Present only while a dictated send is active and its cleared draft is still untouched.
     private val dictatedDrafts = mutableMapOf<String, Draft>()
-    private class GenerationAttempt(val job: Job, val startingMessages: List<Message>)
+    private class GenerationAttempt(val job: Job, val startingMessages: List<Message>) {
+        var checkpointTimer: Job? = null
+    }
     private val attempts = mutableMapOf<String, GenerationAttempt>()
     private val inputMeters = mutableMapOf<String, RequestInputMeter>()
     fun inputReading(chatId: String, row: Message?) =
@@ -475,7 +480,10 @@ internal class ConversationSession(
             try {
                 val events = if (response.remoteModel != null && profile != null && !chat.panelActionsDenied &&
                     ManualPanelTool.AskUser in profile.manualPanelTools) {
-                    repository.chatWithQuestions(response, retry, history, profile.systemPrompt, AskUserTurn(id, response.id, questions))
+                    repository.chatWithQuestions(response, retry, history, profile.systemPrompt, AskUserTurn(id, response.id, questions,
+                        recordAnswer = { receipt ->
+                            if (attempts[id]?.job === generation) replaceReply(id, response.id, receipt)
+                        }, commitAnswers = commitAnswers))
                 } else repository.generate(mode, response, retry, history, profile?.systemPrompt.orEmpty())
                 events.collect { message ->
                     if (attempts[id]?.job === generation) replaceReply(id, response.id, message, fromStream = true)
@@ -509,10 +517,14 @@ internal class ConversationSession(
         if (!reply.status.isActive) observations.remove(conversationId)
         val updated = item.copy(messages = item.messages.toMutableList().apply { set(index, reply) })
         if (reply.status.isActive) {
+            val attempt = attempts[conversationId]
+            val previous = item.messages[index]
             update(updated)
+            if (attempt != null && attempts[conversationId] === attempt && item.mode == Mode.Chat)
+                checkpointProgress(conversationId, attempt, previous, reply)
         } else {
             // Release this attempt before observers can start another one for the same reply.
-            attempts.remove(conversationId)
+            attempts.remove(conversationId)?.checkpointTimer?.cancel()
             inputMeters[conversationId]?.finished(reply)
             val restoredDraft = dictatedDrafts.remove(conversationId)?.takeIf { reply.status == Generation.Error }
             if (restoredDraft != null) drafts[conversationId] = restoredDraft
@@ -520,6 +532,35 @@ internal class ConversationSession(
             save()
             if (reply.status == Generation.Error && conversation(conversationId)?.messages?.getOrNull(index) === reply)
                 onGenerationError(conversationId, reply.error ?: "消息生成失败。")
+        }
+    }
+
+    private fun checkpointProgress(chatId: String, attempt: GenerationAttempt, previous: Message, reply: Message) {
+        val record = checkpoint ?: return
+        val toolsChanged = previous.toolCalls != reply.toolCalls
+        if (toolsChanged) {
+            // New calls, state transitions and recorded results are durable milestones.
+            // Incremental arguments on a running call can share the body checkpoint timer.
+            val milestone = previous.toolCalls.size != reply.toolCalls.size || reply.toolCalls.indices.any { index ->
+                val before = previous.toolCalls[index]
+                val after = reply.toolCalls[index]
+                before.slot != after.slot || before.state != after.state || before.delivery != after.delivery ||
+                    (before.result != after.result && (after.state == ToolCallState.Completed || after.state == ToolCallState.Failed))
+            }
+            if (milestone) {
+                attempt.checkpointTimer?.cancel()
+                attempt.checkpointTimer = null
+                record(chatId, reply)
+                return
+            }
+        }
+        if (attempt.checkpointTimer != null || (!toolsChanged && previous.text == reply.text && previous.thought == reply.thought)) return
+        val replyId = reply.id
+        attempt.checkpointTimer = scope.launch {
+            delay(1_000)
+            if (attempts[chatId] !== attempt) return@launch
+            attempt.checkpointTimer = null
+            conversation(chatId)?.messages?.find { it.id == replyId && it.status.isActive }?.let { record(chatId, it) }
         }
     }
 

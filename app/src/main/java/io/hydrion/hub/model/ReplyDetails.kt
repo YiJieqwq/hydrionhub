@@ -7,10 +7,12 @@ data class ReplyTiming(val firstTokenMs: Long?, val firstBodyMs: Long?, val elap
 }
 
 enum class ToolCallState { Requested, Running, Completed, Failed, Incomplete }
+enum class ToolResultDelivery { Unconfirmed, Acknowledged }
 /** UTF-16 offset into this revision's body, when the protocol supplied an ordering. */
 data class ReplyToolCall(
     val name: String, val state: ToolCallState, val bodyOffset: Int? = null,
-    val arguments: String? = null, val result: String? = null, val slot: Int? = null
+    val arguments: String? = null, val result: String? = null, val slot: Int? = null,
+    val delivery: ToolResultDelivery? = null
 ) {
     // A message may be included in diagnostics. Tool contents are only for the local transcript.
     override fun toString() = "ReplyToolCall(slot=$slot, state=$state)"

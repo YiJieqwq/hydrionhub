@@ -4,32 +4,108 @@ import android.content.Context
 import android.util.AtomicFile
 import java.io.File
 import java.io.FileNotFoundException
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** The local demo history is replaced atomically. The codec is used only on Dispatchers.IO. */
+/** A conflated write always carries the last full snapshot plus all progress since that snapshot. */
+internal data class HistoryWrite(val order: Long, val baseId: String, val base: SavedWorkspace,
+    val replies: Map<String, Message> = emptyMap(), val baseOrder: Long = order)
+
+private val historyOrder = AtomicLong()
+
+/** Owned by the session's main scope. A new base invalidates every previous overlay, including retries
+ * that reuse a reply ID. Queuing a checkpoint does not traverse history or encode it on the UI thread. */
+internal class HistoryChanges {
+    var latest: HistoryWrite? = null
+        private set
+
+    fun full(saved: SavedWorkspace): HistoryWrite =
+        HistoryWrite(historyOrder.incrementAndGet(), newId(), saved).also { latest = it }
+
+    fun checkpoint(chat: String, reply: Message): HistoryWrite? {
+        val base = latest ?: return null
+        return base.copy(order = historyOrder.incrementAndGet(), replies = base.replies + (chat to reply)).also { latest = it }
+    }
+}
+
+/** Both files are local. The base's on-disk nonce makes an interrupted two-file replacement safe. */
 internal class HistoryFile(context: Context) {
     val path = AppRestoreStore.current(context).history(context.filesDir)
     private val file = AtomicFile(path)
+    private val progress = AtomicFile(File(path.parentFile, path.name + ".active"))
+    private class Publication {
+        var baseOrder = 0L
+        var committed = 0L
+        var newest = 0L
+    }
+    private companion object { val publications = mutableMapOf<File, Publication>() }
+    private val publication = synchronized(publications) { publications.getOrPut(path.absoluteFile) { Publication() } }
 
-    fun load(): SavedWorkspace {
+    fun load(): SavedWorkspace = synchronized(publication) {
         val json = try {
             file.openRead().bufferedReader().use { JSONObject(it.readText()) }
-        } catch (_: FileNotFoundException) {
-            return SavedWorkspace()
+        } catch (missing: FileNotFoundException) {
+            if (Files.notExists(path.toPath())) return SavedWorkspace()
+            throw missing
         }
-        return decodeWorkspace(json)
+        val saved = decodeWorkspace(json)
+        val baseId = json.optional("checkpointBase") ?: return saved
+        val overlay = try {
+            progress.openRead().bufferedReader().use { JSONObject(it.readText()) }
+        } catch (missing: FileNotFoundException) {
+            if (Files.notExists(progress.baseFile.toPath())) return saved
+            throw missing
+        }
+        if (overlay.optional("base") != baseId) return saved
+        val replies = overlay.getJSONObject("replies")
+        return saved.copy(history = saved.history.map { chat ->
+            val data = replies.optJSONObject(chat.id) ?: return@map chat
+            val index = chat.messages.indexOfFirst { it.id == data.optString("id") && it.status.isActive }
+            if (index < 0) return@map chat
+            val reply = readMessage(data)
+            require(reply.status.isActive && reply.role == Role.Assistant)
+            chat.copy(messages = chat.messages.toMutableList().apply { set(index, reply) })
+        })
     }
 
-    fun save(saved: SavedWorkspace) {
-        val bytes = encodeWorkspace(saved).toString().toByteArray(Charsets.UTF_8)
-        val stream = file.startWrite()
+    fun save(saved: SavedWorkspace) = synchronized(publication) {
+        atomicWrite(file, encodeWorkspace(saved))
+        publication.baseOrder = historyOrder.incrementAndGet()
+        publication.committed = publication.baseOrder
+        progress.delete()
+    }
+
+    // Serialized with backup publication by the caller. A failed write can be retried at the
+    // same order. Older active work can never rewrite a later terminal commit.
+    fun write(batch: HistoryWrite): Boolean = synchronized(publication) {
+        if (batch.baseOrder < publication.baseOrder) return false
+        if (batch.order <= publication.committed) return true
+        if (batch.order < publication.newest) return false
+        publication.newest = batch.order
+        if (publication.baseOrder != batch.baseOrder) {
+            val active = batch.base.history.any { chat -> chat.messages.any { it.status.isActive } }
+            atomicWrite(file, encodeWorkspace(batch.base).put("checkpointBase", batch.baseId.takeIf { active }))
+            publication.baseOrder = batch.baseOrder
+        }
+        if (batch.replies.isEmpty()) progress.delete() else {
+            val rows = JSONObject()
+            batch.replies.forEach { (chat, row) -> rows.put(chat, writeMessage(row)) }
+            atomicWrite(progress, JSONObject().put("base", batch.baseId).put("replies", rows))
+        }
+        publication.committed = batch.order
+        return true
+    }
+
+    private fun atomicWrite(target: AtomicFile, json: JSONObject) {
+        val destination = target.baseFile
+        val staged = File(destination.parentFile, destination.name + ".pending")
         try {
-            stream.write(bytes)
-            file.finishWrite(stream)
-        } catch (failure: Exception) {
-            file.failWrite(stream)
-            throw failure
+            staged.writeSynced(json.toString().toByteArray(Charsets.UTF_8))
+            publishBackupFile(staged, destination)
+        } finally {
+            staged.delete()
         }
     }
 }
@@ -174,7 +250,7 @@ private fun writeMessage(m: Message): JSONObject = JSONObject().put("id", m.id).
     .put("requestTimeline", m.requestTimeline.takeIf { it.isNotEmpty() }?.let { JSONArray(it.map(RequestTimeline::toStoredJson)) })
     .put("toolCalls", m.toolCalls.takeIf { it.isNotEmpty() }?.let { calls ->
         JSONArray(calls.map { JSONObject().put("name", it.name).put("state", it.state.name).put("bodyOffset", it.bodyOffset)
-            .put("slot", it.slot).put("arguments", it.arguments).put("result", it.result) })
+            .put("slot", it.slot).put("arguments", it.arguments).put("result", it.result).put("delivery", it.delivery?.name) })
     })
     .put("replySteps", m.replySteps.takeIf { it.isNotEmpty() }?.let { steps -> JSONArray(steps.map { step ->
         when (step) {
@@ -205,7 +281,8 @@ private fun readMessage(j: JSONObject): Message {
         toolCalls = j.optJSONArray("toolCalls").objects().mapNotNull { call ->
             ToolCallState.entries.find { it.name == call.optString("state") }?.let { state ->
                 ReplyToolCall(call.optString("name"), state, call.optInt("bodyOffset", -1).takeIf { it >= 0 },
-                    call.optional("arguments"), call.optional("result"), call.optInt("slot", -1).takeIf { it >= 0 })
+                    call.optional("arguments"), call.optional("result"), call.optInt("slot", -1).takeIf { it >= 0 },
+                    ToolResultDelivery.entries.find { it.name == call.optional("delivery") })
             }
         },
         translation = j.optJSONObject("translation")?.let { ReplyTranslation(it.optString("language"), it.optString("text")) },

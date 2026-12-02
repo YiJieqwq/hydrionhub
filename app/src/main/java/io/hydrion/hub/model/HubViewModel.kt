@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -32,7 +33,8 @@ class HubViewModel internal constructor(app: Application, stream: ChatStream) : 
     constructor(app: Application) : this(app, ChatTransports::stream)
 
     private val historyFile = HistoryFile(app)
-    private val writes = Channel<Pair<Long, SavedWorkspace>>(Channel.CONFLATED)
+    private val changes = HistoryChanges()
+    private val writes = Channel<Pair<Long, HistoryWrite>>(Channel.CONFLATED)
     private val historyLock = Mutex()
     @Volatile private var storageEpoch = 0L
     private val load = MutableStateFlow(WorkspaceLoad.Reading)
@@ -55,10 +57,14 @@ class HubViewModel internal constructor(app: Application, stream: ChatStream) : 
     private val mutableErrors = MutableStateFlow<Map<String, String>>(emptyMap())
     internal val errors = mutableErrors.asStateFlow()
     private val session = ConversationSession(viewModelScope, generation,
-        persist = { snapshot -> if (loaded) writes.trySend(storageEpoch to snapshot) else changedDuringLoad = true },
+        persist = { snapshot -> if (loaded) writes.trySend(storageEpoch to changes.full(snapshot)) else changedDuringLoad = true },
         newRoutes = providers::newThreadRoutes, showRoutes = providers::showRoutes,
         allowSearch = { webSearch.settings.value.localEnabled }, onGenerationError = ::reportError,
-        describeAskFailure = { app.getString(it.label) })
+        describeAskFailure = { app.getString(it.label) },
+        checkpoint = { chat, reply ->
+            if (!loaded) changedDuringLoad = true
+            else changes.checkpoint(chat, reply)?.let { writes.trySend(storageEpoch to it) }
+        }, commitAnswers = ::commitAnswerHistory)
     internal val translations = ReplyTranslations(viewModelScope, session, chatGeneration)
     internal val questions get() = session.questions
     val state = session.state
@@ -93,7 +99,7 @@ class HubViewModel internal constructor(app: Application, stream: ChatStream) : 
         CoroutineScope(Dispatchers.IO).launch {
             for ((epoch, snapshot) in writes) {
                 try {
-                    historyLock.withLock { if (epoch == storageEpoch) historyFile.save(snapshot) }
+                    historyLock.withLock { if (epoch == storageEpoch) historyFile.write(snapshot) }
                 } catch (_: Exception) {
                     mutableNotice.value = "本地历史保存失败，请检查设备存储空间。"
                 }
@@ -104,8 +110,9 @@ class HubViewModel internal constructor(app: Application, stream: ChatStream) : 
                 val saved = withContext(Dispatchers.IO) { historyFile.load() }
                 val scoped = saved.withLegacyModelRoutes(previousRoutes)
                 session.restore(scoped)
+                val recovered = saved.history.any { chat -> chat.messages.any { it.status.isActive } }
+                if (changedDuringLoad || scoped != saved || recovered) writes.trySend(storageEpoch to changes.full(session.snapshot()))
                 load.value = WorkspaceLoad.Ready
-                if (changedDuringLoad || scoped != saved) writes.trySend(storageEpoch to session.snapshot())
                 val retained = saved.imageReferences() + session.snapshot().imageReferences() +
                     state.value.draft.attachments.mapNotNull { it.imageKey }
                 try {
@@ -122,6 +129,26 @@ class HubViewModel internal constructor(app: Application, stream: ChatStream) : 
                 mutableNotice.value = "本地历史加载失败，本次会话仅在内存中保留。"
             } finally { initialMediaScan.complete(Unit) }
         }
+    }
+
+    private suspend fun commitAnswerHistory(): Boolean {
+        if (workspaceLoad.first { it != WorkspaceLoad.Reading } != WorkspaceLoad.Ready) return false
+        val epoch = storageEpoch
+        var retried = false
+        while (epoch == storageEpoch) {
+            val batch = changes.latest ?: return false
+            try {
+                if (withContext(Dispatchers.IO) {
+                    historyLock.withLock { epoch == storageEpoch && historyFile.write(batch) }
+                }) return true
+                // A concurrent full save (for example a draft edit) includes the receipt too.
+                if (changes.latest === batch) return false
+            } catch (_: java.io.IOException) {
+                if (retried) return false
+                retried = true
+            }
+        }
+        return false
     }
 
     internal fun backupSnapshot(): SavedWorkspace {
