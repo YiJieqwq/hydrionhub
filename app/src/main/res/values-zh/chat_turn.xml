@@ -18,6 +18,7 @@
     <string name="turn_branch_image_unavailable">所选图片生成模型不可用，请重新选择。</string>
     <string name="turn_branch_model_changed">会话或模型已变更，请核对后再发送。</string>
     <string name="turn_save_send_model">重发模型：%1$s</string>
+    <string name="turn_retry_route_unknown">未记录可确认的原始协议或模型 ID。仍可阅读这条回复。若要重新提问，请选择模型并发送新消息。</string>
     <string name="turn_resend_unavailable">原回复的模型不可用。请恢复原供应商和模型配置，再保存并重发。</string>
     <string name="turn_retry_model">重新生成模型：%1$s</string>
     <string name="turn_save_send">保存并重发</string>

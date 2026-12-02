@@ -53,6 +53,17 @@ private fun parseObject(bytes: ByteArray): JSONObject {
     return JSONObject(text)
 }
 
+// Portable identifiers include vendor/model, fine-tuning suffixes, and display-name fallbacks.
+private val wireModelId = Regex("""[\p{L}\p{N}@_][\p{L}\p{M}\p{N} ._+@:/-]{0,511}""")
+internal fun String.isPortableChatModelId(): Boolean =
+    length in 1..512 && last() != ' ' && "//" !in this && wireModelId.matches(this) && ToolRecordText().display(this) == this
+
+private fun portableChatParameters(value: (String) -> String?): Map<String, String> = buildMap {
+    value(CHAT_PROTOCOL_PARAMETER)?.takeIf { name -> ChatProtocol.entries.any { it.name == name } }
+        ?.let { put(CHAT_PROTOCOL_PARAMETER, it) }
+    value("model")?.takeIf(String::isPortableChatModelId)?.let { put("model", it) }
+}
+
 private fun SavedWorkspace.transform(application: Boolean, attachment: (Attachment) -> Attachment, image: (String) -> String): SavedWorkspace {
     // Project explicit portable fields. New fields in the internal history format require an opt-in here.
     fun route(r: RemoteModel?) = r?.let { RemoteModel(it.providerId, it.modelId) }
@@ -61,9 +72,7 @@ private fun SavedWorkspace.transform(application: Boolean, attachment: (Attachme
         id = m.id, role = m.role, text = m.text, createdAt = m.createdAt, model = m.model,
         status = if (m.status.isActive) Generation.Stopped else m.status,
         attachments = m.attachments.map(::portableAttachment), prompt = m.prompt, thought = m.thought,
-        parameters = if (application) m.parameters.filter { (key, value) ->
-            key == CHAT_PROTOCOL_PARAMETER && ChatProtocol.entries.any { it.name == value }
-        } else emptyMap(),
+        parameters = if (m.remoteModel != null && m.imageInvocation == null) portableChatParameters(m.parameters::get) else emptyMap(),
         tool = m.tool, imageKeys = m.imageKeys.map(image), replyTo = m.replyTo, remoteModel = route(m.remoteModel),
         imageInvocation = m.imageInvocation?.let { ImageInvocation(it.model, emptyMap(), route(it.remoteModel)) },
         timing = m.timing, toolCalls = m.toolCalls, replySteps = m.replySteps, translation = m.translation, continuesAssistant = m.continuesAssistant,
@@ -271,7 +280,7 @@ internal object ChatArchive {
                     require(owner.isNull("contextLimit") || owner.getInt("contextLimit") in LocalAssistant.ContextLimits)
                 }
             }
-            val workspace = decodeWorkspace(json)
+            val workspace = decodeWorkspace(json) { fields -> portableChatParameters { fields.opt(it) as? String } }
             workspace.checkIds()
             val version = manifest.getInt("version")
             val supportsArchivedChats = if (application) version >= 2 else version >= 4

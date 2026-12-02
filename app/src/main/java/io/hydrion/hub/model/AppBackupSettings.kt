@@ -21,7 +21,9 @@ internal fun ModelCatalog.portableCatalog(): ModelCatalog {
         Provider(p.id, p.mode, p.name, protocol, url, p.models.map { m ->
             val source = m.profile
             val levels = source.levels.filter { it in portableLevels }
-            val profile = ModelProfile(type = source.type, externalId = source.externalId,
+            // An omitted private/invalid wire ID must not turn the display name into a new destination.
+            val portableId = source.externalId.takeIf { p.mode != Mode.Chat || it.isEmpty() || it.isPortableChatModelId() }
+            val profile = ModelProfile(type = source.type, externalId = portableId.orEmpty(),
                 levels = levels, defaultLevel = source.defaultLevel.takeIf { it in portableLevels }.orEmpty(),
                 allowDisabling = source.allowDisabling,
                 input = source.input.intersect(setOf("text", "image", "audio", "video", "pdf")),
@@ -32,7 +34,7 @@ internal fun ModelCatalog.portableCatalog(): ModelCatalog {
                 val choices = m.capabilities.find { it.key == preset.key }?.choices.orEmpty().filter { it in preset.choices }
                 if (choices.isEmpty()) null else preset.copy(choices = choices)
             }
-            ProviderModel(m.id, m.name, caps, profile, m.enabled)
+            ProviderModel(m.id, m.name, caps, profile, m.enabled && portableId != null)
         }, enabled = p.enabled && (local || url.isNotEmpty()))
     }
     val safeOverrides = buildMap {

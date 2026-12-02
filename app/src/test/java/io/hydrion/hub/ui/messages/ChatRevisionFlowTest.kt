@@ -71,7 +71,7 @@ class ChatRevisionFlowTest {
         condition()
     }
 
-    private fun open(protocol: ChatProtocol, raster: RichRaster? = null, stream: ((Message) -> Flow<Message>)? = null) {
+    private fun open(protocol: ChatProtocol, raster: RichRaster? = null, olderRouteKnown: Boolean = true, stream: ((Message) -> Flow<Message>)? = null) {
         val host = screen.activity
         val directory = Files.createTempDirectory(host.cacheDir.toPath(), "revision-flow-").toFile()
         val app = object : Application() {
@@ -85,7 +85,7 @@ class ChatRevisionFlowTest {
         val q = Message(id = "q", role = Role.User, text = question)
         val a = Message(id = "a", role = Role.Assistant, text = older, replyTo = q.id, model = olderModel.name,
             remoteModel = RemoteModel(provider.id, olderModel.id),
-            parameters = mapOf("model" to "earlier-wire", CHAT_PROTOCOL_PARAMETER to protocol.name))
+            parameters = if (olderRouteKnown) mapOf("model" to "earlier-wire", CHAT_PROTOCOL_PARAMETER to protocol.name) else emptyMap())
         val q2 = Message(id = "q2", role = Role.User, text = laterQ)
         val a2 = Message(id = "a2", role = Role.Assistant, text = laterA, replyTo = q2.id)
         val chat = Conversation(id = "source", title = "Garden (3)", messages = listOf(q, a, q2, a2),
@@ -130,6 +130,21 @@ class ChatRevisionFlowTest {
     private fun send(text: String) {
         screen.onNodeWithContentDescription("消息输入框").performClick().performTextReplacement(text)
         screen.onNodeWithContentDescription("发送消息").assertIsEnabled().performClick()
+    }
+
+    @Test fun retryOnAnOlderReplyWithUnknownRouteShowsTheReasonAndKeepsTheVersion() {
+        open(ChatProtocol.ResponsesHttp, olderRouteKnown = false)
+        bubble("a", R.string.turn_previous)
+        bubble("a", R.string.turn_retry)
+        screen.onNodeWithText(screen.activity.getString(R.string.turn_retry_route_unknown)).assertIsDisplayed()
+        action(R.string.turn_retry).assertIsNotEnabled()
+        action(R.string.settings_cancel).performClick()
+        screen.runOnIdle {
+            val restored = vm.state.value.current
+            assertEquals(older, restored.messages.single { it.id == "a" }.text)
+            assertEquals(0, restored.versions.getValue("a").selected)
+            assertTrue(requests.isEmpty())
+        }
     }
 
     @Test fun contextPreviewTracksLiveSelectionAndAgreesWithTheNextSerializedRequest() {

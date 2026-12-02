@@ -110,9 +110,11 @@ internal class HistoryFile(context: Context) {
     }
 }
 
-internal fun decodeWorkspace(json: JSONObject): SavedWorkspace {
-    fun readPending(item: JSONObject) = readConversation(item).also { require(!it.archived) }
-    val history = json.optJSONArray("history").objects().map(::readConversation)
+private fun readParameters(fields: JSONObject) = fields.keys().asSequence().associateWith(fields::getString)
+
+internal fun decodeWorkspace(json: JSONObject, parameters: (JSONObject) -> Map<String, String> = ::readParameters): SavedWorkspace {
+    fun readPending(item: JSONObject) = readConversation(item, parameters).also { require(!it.archived) }
+    val history = json.optJSONArray("history").objects().map { readConversation(it, parameters) }
     val drafts = json.optJSONObject("drafts") ?: JSONObject()
     val assistants = json.optJSONArray("assistants").objects().map {
         LocalAssistant(it.getString("id"), it.getString("name"), it.optional("sidebarGroup")?.takeIf(LocalAssistant::validName),
@@ -154,10 +156,10 @@ internal fun encodeWorkspace(saved: SavedWorkspace): JSONObject {
         .put("otherUnsent", JSONArray(saved.otherUnsent.map(::writeConversation)))
 }
 
-private fun readConversation(item: JSONObject) = Conversation(
+private fun readConversation(item: JSONObject, parameters: (JSONObject) -> Map<String, String>) = Conversation(
     id = item.getString("id"), title = item.getString("title"),
     mode = Mode.valueOf(item.getString("mode")), pinned = item.optBoolean("pinned"),
-    updatedAt = item.getLong("updatedAt"), messages = item.optJSONArray("messages").objects().map(::readMessage),
+    updatedAt = item.getLong("updatedAt"), messages = item.optJSONArray("messages").objects().map { readMessage(it, parameters) },
     environmentId = item.optional("environmentId"), assistantId = item.optString("assistantId", LocalAssistant.Default.id),
     archived = item.opt("archived")?.let { value -> require(value is Boolean); value } ?: false,
     panelActionsDenied = item.opt("panelActionsDenied")?.let { value -> require(value is Boolean); value } ?: false,
@@ -165,7 +167,7 @@ private fun readConversation(item: JSONObject) = Conversation(
     versions = if (item.isNull("messageVersions")) emptyMap() else item.getJSONObject("messageVersions").let { groups ->
         groups.keys().asSequence().associateWith { id ->
             val group = groups.getJSONObject(id)
-            MessageVersions(group.getInt("selected"), group.getJSONArray("others").objects().map(::readMessage))
+            MessageVersions(group.getInt("selected"), group.getJSONArray("others").objects().map { readMessage(it, parameters) })
         }
     },
     modelRoutes = item.optJSONObject("modelRoutes")?.let { json ->
@@ -265,12 +267,12 @@ private fun writeMessage(m: Message): JSONObject = JSONObject().put("id", m.id).
         JSONObject().put("model", it.model).put("parameters", JSONObject(it.parameters)).put("remoteModel", it.remoteModel?.toJson())
     })
 
-private fun readMessage(j: JSONObject): Message {
+private fun readMessage(j: JSONObject, readParams: (JSONObject) -> Map<String, String> = ::readParameters): Message {
     val keys = j.optJSONArray("imageKeys") ?: JSONArray()
     val parameters = j.optJSONObject("parameters") ?: JSONObject()
     return Message(id = j.getString("id"), role = Role.valueOf(j.getString("role")), text = j.optString("text"),
         status = Generation.valueOf(j.getString("status")), createdAt = j.getLong("createdAt"),
-        model = j.optString("model"), parameters = parameters.keys().asSequence().associateWith(parameters::getString),
+        model = j.optString("model"), parameters = readParams(parameters),
         attachments = readAttachments(j.optJSONArray("attachments")), prompt = j.optString("prompt"),
         thought = j.optString("thought"), tool = j.optional("tool"), imageKeys = (0 until keys.length()).map { keys.getString(it) },
         remoteModel = j.readRoute("remoteModel"),

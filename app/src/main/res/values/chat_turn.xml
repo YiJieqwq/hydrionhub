@@ -19,6 +19,7 @@
     <string name="turn_branch_image_unavailable">The selected image model is unavailable. Select another image model.</string>
     <string name="turn_branch_model_changed">The conversation or model changed. Check your selection and send again.</string>
     <string name="turn_save_send_model">Resend model: %1$s</string>
+    <string name="turn_retry_route_unknown">The original protocol or model ID was not recorded. You can still read this reply. To ask again, select a model and send a new message.</string>
     <string name="turn_resend_unavailable">The original reply’s model is unavailable. Restore its provider and model to save and resend.</string>
     <string name="turn_retry_model">Retry model: %1$s</string>
     <string name="turn_save_send">Save and resend</string>

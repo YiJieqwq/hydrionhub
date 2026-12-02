@@ -305,7 +305,7 @@ internal fun ChatTurnOverlay(msg: Message, chat: Conversation, vm: HubViewModel,
             val catalog = vm.providers.catalog.collectAsState().value
             val canResend = retryAllowed
             val original = if (canResend) chat.messages.find { it.replyTo == msg.id } else null
-            val retryUnavailable = canResend && chat.mode == Mode.Chat && catalog.retryChatRouteIssue(msg, original) != null
+            val routeIssue = if (canResend && chat.mode == Mode.Chat) catalog.retryChatRouteIssue(msg, original) else null
             val scope = key(chat.id, msg.id, sheet) { rememberCoroutineScope() }
             var preparing by remember(chat.id, msg.id, sheet) { mutableStateOf(false) }
             var issue by remember(chat.id, msg.id, sheet, input) { mutableStateOf<String?>(null) }
@@ -355,13 +355,14 @@ internal fun ChatTurnOverlay(msg: Message, chat: Conversation, vm: HubViewModel,
                         chat.retryModelLabel(msg, catalog)?.let { label ->
                             Text(stringResource(R.string.turn_save_send_model, label), style = MaterialTheme.typography.labelMedium)
                         }
-                        if (retryUnavailable) Text(stringResource(R.string.turn_resend_unavailable), color = MaterialTheme.colorScheme.error)
+                        if (routeIssue != null) Text(stringResource(if (routeIssue == UNKNOWN_CHAT_RETRY_ROUTE)
+                            R.string.turn_retry_route_unknown else R.string.turn_resend_unavailable), color = MaterialTheme.colorScheme.error)
                     }
                 } }, confirmButton = { Column(horizontalAlignment = Alignment.End) {
                     TextButton(enabled = valid, onClick = {
                         if (vm.state.value.current == chat && vm.editMessage(msg.id, input)) close()
                     }) { Text(stringResource(R.string.settings_save)) }
-                    if (canResend) TextButton(enabled = valid && !retryUnavailable, onClick = {
+                    if (canResend) TextButton(enabled = valid && routeIssue == null, onClick = {
                         val liveCatalog = vm.providers.catalog.value
                         if (vm.state.value.current == chat &&
                             (chat.mode != Mode.Chat || liveCatalog.retryChatRouteIssue(msg, original) == null) &&
@@ -375,9 +376,16 @@ internal fun ChatTurnOverlay(msg: Message, chat: Conversation, vm: HubViewModel,
         TurnSheet.Retry, TurnSheet.Delete, TurnSheet.DeleteOthers, TurnSheet.DeleteAll -> {
             val action = sheet
             val retry = action == TurnSheet.Retry
+            val catalog = vm.providers.catalog.collectAsState().value
+            val routeIssue = if (retry && chat.mode == Mode.Chat) {
+                val prompt = if (user) msg else chat.messages.find { it.id == msg.replyTo }
+                val reply = if (!user) msg else chat.messages.find { it.replyTo == msg.id }
+                prompt?.let { catalog.retryChatRouteIssue(it, reply) }
+            } else null
             val message = when {
+                routeIssue == UNKNOWN_CHAT_RETRY_ROUTE -> stringResource(R.string.turn_retry_route_unknown)
+                routeIssue != null -> stringResource(R.string.turn_resend_unavailable)
                 retry -> {
-                    val catalog = vm.providers.catalog.collectAsState().value
                     val explanation = stringResource(R.string.turn_retry_explanation)
                     chat.retryModelLabel(msg, catalog)?.let { label ->
                         explanation + "\n\n" + stringResource(R.string.turn_retry_model, label)
@@ -397,7 +405,7 @@ internal fun ChatTurnOverlay(msg: Message, chat: Conversation, vm: HubViewModel,
                 else -> stringResource(R.string.turn_delete_reply)
             }
             AlertDialog(onDismissRequest = close, text = { Text(message) }, confirmButton = {
-                TextButton(enabled = !busy, onClick = {
+                TextButton(enabled = !busy && routeIssue == null, onClick = {
                     when (action) {
                         TurnSheet.Retry -> if (vm.state.value.current == chat && retryAllowed) vm.regenerate(msg.id)
                         TurnSheet.Delete -> vm.deleteChatVersion(msg.id)
