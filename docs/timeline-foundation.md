@@ -23,7 +23,10 @@ are independent of this checkpoint.
 - Each input (including a steer) establishes a display boundary inside its generation.
   Chat pairs stream item beginnings with endings by response and item identity.
   Reliable source event IDs are scoped to the response. Equivalent redeliveries
-  reuse the original sequence. Conflicting identities or missing parents reject the
+  reuse the original sequence. Item begin/end and tool proposal events keep their
+  canonical response parent for replay. New provider events also record the local
+  response binding that first supplied them. Replays never change this binding,
+  and older events without it remain unknown. Conflicting identities or missing parents reject the
   whole batch. The producer can retry after recording a missing parent. An item
   ending can arrive ahead of its beginning. Startup appends nothing.
 - A recovery observation can record an interruption with an unknown end time. Wall
@@ -34,7 +37,9 @@ are independent of this checkpoint.
   stdout and stderr share an absolute chunk sequence per execution. Readers page the
   committed chunks. Unflushed tails may be lost. A chunk cannot be used as a request
   input. Only a confirmed result can be delivered; the exact model slice can differ
-  from the complete local output. Replay has no executor, transport or effect callbacks.
+  from the complete local output. Each distinct dispatch that actually included the
+  result in the same generation can have one delivery. Replaying that delivery
+  returns its original sequence. Replay has no executor, transport or effect callbacks.
 - Submitted, accepted and applied steers retain the original turn and generation.
   Application needs a matching dispatched input or explicit provider evidence tied
   to a response. An unapplied steer cannot enter a later generation's dispatch.

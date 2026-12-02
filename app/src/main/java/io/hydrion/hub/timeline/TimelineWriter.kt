@@ -17,16 +17,23 @@ internal fun json(vararg pairs: Pair<String, Any?>) = JSONObject().also { obj ->
 }
 
 internal data class Stored(val head: EventHead, val subject: String?, val data: JSONObject)
-private fun Cursor.head(data: JSONObject) = EventHead(
-    long("seq")!!, string("eid")!!, FactKind.valueOf(string("kind")!!), string("turn")!!,
-    string("gen"), string("parent"), long("ordinal"), long("observed")!!,
-    Origin.valueOf(string("origin")!!), string("clock_run"), long("elapsed"), string("subject"),
-    data.optional("outcome"), data.optional("ended")?.toLong(),
-)
+private const val FIRST_RESPONSE = "firstObservedResponse"
+
+private fun Cursor.head(data: JSONObject): EventHead {
+    val kind = FactKind.valueOf(string("kind")!!)
+    // Older deliveries put their dispatch in data only. Expose the same identity on both formats.
+    val subject = string("subject") ?: if (kind == TOOL_DELIVERY) data.getString("dispatch") else null
+    return EventHead(long("seq")!!, string("eid")!!, kind, string("turn")!!, string("gen"), string("parent"),
+        long("ordinal"), long("observed")!!, Origin.valueOf(string("origin")!!), string("clock_run"),
+        long("elapsed"), subject, data.optional("outcome"), data.optional("ended")?.toLong(), data.optional(FIRST_RESPONSE))
+}
 internal fun Cursor.head() = head(JSONObject(string("data")!!))
 internal fun Cursor.stored(): Stored {
     val data = JSONObject(string("data")!!)
-    return Stored(head(data), string("subject"), data)
+    val head = head(data)
+    // Provenance belongs to the first observation; it is not part of logical replay equality.
+    data.remove(FIRST_RESPONSE)
+    return Stored(head, head.subject, data)
 }
 internal fun SQLiteDatabase.findEvent(id: String): Stored? =
     query("SELECT * FROM evt WHERE eid=coalesce((SELECT canonical FROM evt_alias WHERE alias=?),?)", id, id)
@@ -203,7 +210,7 @@ internal class TimelineWriter(private val db: SQLiteDatabase, private val dir: T
             val result = event(f.result, TOOL_RESULT)
             val send = event(f.dispatch, DISPATCH)
             require(result.head.generation == send.head.generation && containsInput(send, f.result))
-            Fact(TOOL_DELIVERY, result, data = json("dispatch" to send.head.id), singleton = true)
+            Fact(TOOL_DELIVERY, result, send.head.id, json("dispatch" to send.head.id), singleton = true)
         }
         is F.SteerAccepted -> {
             val input = event(f.input, INPUT)
@@ -273,27 +280,40 @@ internal class TimelineWriter(private val db: SQLiteDatabase, private val dir: T
         db.findEvent(id)?.let { return reuse(it) }
         if (remoteId != null) return reuse(event(remoteId))
         if (fact.singleton) {
-            val subjectMatch = if (fact.subject == null) "subject IS NULL" else "subject=?"
+            val subjectMatch = when {
+                // At most one legacy (NULL-subject) delivery exists per result.
+                fact.kind == TOOL_DELIVERY -> "(subject=? OR subject IS NULL)"
+                fact.subject == null -> "subject IS NULL"
+                else -> "subject=?"
+            }
             val originMatch = if (fact.kind == ITEM_END) " AND origin=?" else ""
             val args = mutableListOf(fact.kind.name, owner!!.id)
             fact.subject?.let(args::add)
             if (originMatch.isNotEmpty()) args.add(origin.name)
-            db.query("SELECT * FROM evt WHERE kind=? AND parent=? AND $subjectMatch$originMatch LIMIT 1",
-                *args.toTypedArray()).use { if (it.moveToFirst()) return reuse(it.stored()) }
+            db.query("SELECT * FROM evt WHERE kind=? AND parent=? AND $subjectMatch$originMatch",
+                *args.toTypedArray()).use { rows ->
+                while (rows.moveToNext()) {
+                    val row = rows.stored()
+                    if (row.subject == fact.subject) return reuse(row)
+                }
+            }
         }
         val number = if (fact.numbered) db.query("""SELECT ordinal FROM evt WHERE kind=? AND ifnull(parent,'')=?
             AND ordinal IS NOT NULL ORDER BY ordinal DESC LIMIT 1""", fact.kind.name, owner?.id.orEmpty()).use {
             if (it.moveToFirst()) it.getLong(0) + 1 else 1L
         } else fact.sourceNumber
+        val binding = if (value is F.ResponseContent && origin == Origin.PROVIDER)
+            event(value.response, RESPONSE).head.id else null
+        val persisted = if (binding == null) encoded else JSONObject(encoded).put(FIRST_RESPONSE, binding).toString()
         db.execSQL("""INSERT INTO evt(eid, kind, turn, gen, parent, subject, ordinal, observed, origin, clock_run,
             elapsed, source_event, data) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", arrayOf(id, fact.kind.name, turn, gen,
-            owner?.id, fact.subject, number, observed, origin.name, run, elapsed, remote, encoded))
+            owner?.id, fact.subject, number, observed, origin.name, run, elapsed, remote, persisted))
         val seq = db.query("SELECT last_insert_rowid()").use { it.moveToFirst(); it.getLong(0) }
         rememberDelivery(id)
         for ((pos, slice) in fact.slices.withIndex()) db.execSQL("INSERT INTO sent_ref VALUES(?,?,?,?,?,?)",
             arrayOf(id, pos, slice.getString("event"), slice.optional("text"), slice.optional("opaque"), slice.optional("asset")))
         val head = EventHead(seq, id, fact.kind, turn, gen, owner?.id, number, observed, origin, run, elapsed, fact.subject,
-            fact.data.optional("outcome"), fact.data.optional("ended")?.toLong())
+            fact.data.optional("outcome"), fact.data.optional("ended")?.toLong(), binding)
         recent.put(id, Stored(head, fact.subject, fact.data))
         return seq
     }

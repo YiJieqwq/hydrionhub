@@ -46,14 +46,17 @@ internal sealed interface TimelineFact {
         val compatibilityContext: String? = null,
     ) : TimelineFact
     data class Response(val dispatch: String, val providerResponseId: String) : TimelineFact
+    sealed interface ResponseContent : TimelineFact {
+        val response: String
+    }
     data class ItemBegin(
-        val response: String, val itemId: String, val boundary: String, val type: ItemType,
-    ) : TimelineFact
+        override val response: String, val itemId: String, val boundary: String, val type: ItemType,
+    ) : ResponseContent
     data class ItemEnd(
-        val response: String, val itemId: String, val outcome: Outcome,
+        override val response: String, val itemId: String, val outcome: Outcome,
         val endedAtMs: Long? = null, val visibleText: String? = null,
-    ) : TimelineFact
-    data class ToolProposed(val response: String, val callId: String, val name: String) : TimelineFact
+    ) : ResponseContent
+    data class ToolProposed(override val response: String, val callId: String, val name: String) : ResponseContent
     data class ToolExecution(val proposal: String) : TimelineFact
     /** One decoded batch from an execution; both channels share the recorder's chunk numbering. */
     data class ToolOutput(val execution: String, val chunkNumber: Long, val channel: OutputChannel, val text: String) : TimelineFact
@@ -77,6 +80,8 @@ internal data class EventHead(
     val seq: Long, val id: String, val kind: FactKind, val turn: String, val generation: String?,
     val parent: String?, val number: Long?, val observedAtMs: Long, val origin: Origin,
     val clockRun: String?, val elapsedMs: Long?, val subject: String?, val outcome: String?, val endedAtMs: Long?,
+    /** Local RESPONSE binding that first supplied this fact. Unknown for legacy and inferred events. */
+    val firstObservedResponse: String? = null,
 )
 internal data class ChatPart(
     val seq: Long, val boundary: String, val input: Boolean, val type: ItemType, val text: String?,

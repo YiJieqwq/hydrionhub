@@ -75,6 +75,7 @@ class ThreadTimelineTest {
             assertNull(s.chat("gen", beforeRestart).last().text)
             assertEquals(listOf(1L, 2L), s.events("turn", h).filter { it.kind == FactKind.ATTEMPT }.map { it.number })
             val recovery = s.events("turn", h).single { it.id == "noticed" }
+            assertNull(recovery.firstObservedResponse)
             assertEquals(2_000L, recovery.observedAtMs)
             assertEquals("new-process", recovery.clockRun)
             assertEquals(10L, recovery.elapsedMs)
@@ -120,6 +121,105 @@ class ThreadTimelineTest {
                 assertNull(s.tool("c", s.watermark())!!.fullOutput)
                 assertEquals(1, fixtureEffects)
             }
+        }
+    }
+
+    @Test fun reconnectKeepsPerDispatchReceiptsAndFirstObservationsAcrossReopen() = runBlocking<Unit> {
+        val early = F.ItemBegin("response-a", "early", "user", ItemType.TEXT)
+        val oldTool = F.ToolProposed("response-a", "old-call", "old-tool")
+        val firstDelivery = F.ToolDelivery("result", "send-a")
+        val secondDelivery = F.ToolDelivery("result", "send-b")
+        val atA = create().use { s ->
+            seed(s)
+            s.append(listOf(
+                frame("proposal", F.ToolProposed("r", "ping-call", "ping")), obj("execution", F.ToolExecution("proposal")),
+                obj("result", F.ToolResult("execution", ToolOutcome.SUCCEEDED, "pong")), obj("follow", F.Request("gen")),
+                obj("send-a", F.Dispatch("follow", "attempt", s.initialSettings, listOf(InputSlice("result", "pong")))),
+                obj("receipt-a", firstDelivery), frame("response-a", F.Response("send-a", "shared")),
+                frame("early", early, "begin-1"), frame("old-tool", oldTool)))
+            val cut = s.watermark()
+            val inserted = s.append(listOf(
+                obj("attempt-b", F.Attempt("gen")),
+                obj("send-b", F.Dispatch("follow", "attempt-b", s.initialSettings, listOf(InputSlice("result", "pong")))),
+                obj("receipt-b", secondDelivery), obj("receipt-b-again", secondDelivery),
+                frame("response-b", F.Response("send-b", "shared")),
+                frame("binding-alias", F.Response("send-b", "shared")),
+                frame("early-replay", early.copy(response = "binding-alias"), "begin-1"),
+                frame("old-tool-replay", oldTool.copy(response = "response-b")),
+                frame("late-end", F.ItemEnd("response-b", "early", Outcome.COMPLETED, visibleText = "First")),
+                frame("late", F.ItemBegin("binding-alias", "late", "user", ItemType.TEXT)),
+                frame("late-text", F.ItemEnd("response-b", "late", Outcome.COMPLETED, visibleText = "Second")),
+                frame("new-tool", F.ToolProposed("response-b", "new-call", "new-tool"))))
+            assertEquals(inserted[2], inserted[3])
+            val original = s.events("turn", cut).associateBy { it.id }
+            assertEquals(original.getValue("early").seq, inserted[6])
+            assertEquals(original.getValue("old-tool").seq, inserted[7])
+            // An empty dispatch and one in another generation cannot claim delivery of this result.
+            s.append(listOf(obj("empty", F.Dispatch("follow", "attempt-b", s.initialSettings, emptyList())),
+                obj("other-gen", F.Generation("turn")), obj("other-req", F.Request("other-gen")),
+                obj("other-attempt", F.Attempt("other-gen")), obj("other-send", F.Dispatch("other-req", "other-attempt",
+                    s.initialSettings, listOf(InputSlice("result", "pong"))))))
+            for (invalid in listOf("empty", "other-send")) rejected {
+                s.append(listOf(obj("invalid-delivery", F.ToolDelivery("result", invalid))))
+            }
+            cut
+        }
+        ThreadTimeline.open(File(temp.root, "one")).use { s ->
+            val now = s.watermark()
+            val rows = s.events("turn", now)
+            assertEquals(1, rows.count { it.kind == FactKind.TOOL_EXECUTION })
+            assertEquals(listOf("send-a"), s.tool("proposal", atA)!!.deliveries)
+            assertEquals(listOf("send-a", "send-b"), s.tool("proposal", now)!!.deliveries)
+            val receipts = rows.filter { it.kind == FactKind.TOOL_DELIVERY }
+            assertEquals(listOf("receipt-a", "receipt-b"), receipts.map { it.id })
+            assertEquals(receipts.last().seq, s.append(listOf(obj("receipt-b", secondDelivery))).single())
+            assertEquals(now, s.watermark())
+            val facts = rows.filter { it.parent == "response-a" }
+            assertEquals(mapOf("early" to "response-a", "old-tool" to "response-a", "late-end" to "response-b",
+                "late" to "response-b", "late-text" to "response-b", "new-tool" to "response-b"),
+                facts.associate { it.id to it.firstObservedResponse })
+            assertEquals(listOf("early", "old-tool"), s.events("turn", atA).filter { it.parent == "response-a" }.map { it.id })
+            assertEquals(listOf("Hello", null), s.chat("gen", atA).map { it.text })
+            assertEquals(listOf("Hello", "First", "Second"), s.chat("gen", now).map { it.text })
+        }
+    }
+
+    @Test fun legacyDeliveryReplaysAndUnknownFirstObservationStaysUnknown() = runBlocking<Unit> {
+        val root = File(temp.root, "one")
+        create().use { s ->
+            seed(s)
+            s.append(listOf(frame("call", F.ToolProposed("r", "c", "ping")), obj("x", F.ToolExecution("call")),
+                obj("result", F.ToolResult("x", ToolOutcome.SUCCEEDED, "pong")),
+                obj("send-a", F.Dispatch("req", "attempt", s.initialSettings, listOf(InputSlice("result", "pong")))),
+                frame("response-a", F.Response("send-a", "shared"))))
+        }
+        // Literal rows in the old on-disk representation, independent of the current writer.
+        SQLiteDatabase.openDatabase(File(root, "timeline.db").path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            val insert = """INSERT INTO evt(eid,kind,turn,gen,parent,subject,ordinal,observed,origin,data)
+                VALUES(?,?,'turn','gen',?,?,?,1250,?,?)"""
+            db.execSQL(insert, arrayOf("old-delivery", "TOOL_DELIVERY", "result", null, null, "CLIENT",
+                """{"dispatch":"send-a"}"""))
+            db.execSQL(insert, arrayOf("old-begin", "ITEM_BEGIN", "response-a", "old", 1L, "PROVIDER",
+                """{"boundary":"user","type":"TEXT"}"""))
+        }
+        ThreadTimeline.open(root).use { s ->
+            val before = s.watermark()
+            val old = s.events("turn", before).associateBy { it.id }
+            assertNull(old.getValue("old-begin").firstObservedResponse)
+            val result = s.append(listOf(obj("attempt-b", F.Attempt("gen")),
+                obj("send-b", F.Dispatch("req", "attempt-b", s.initialSettings, listOf(InputSlice("result", "pong")))),
+                frame("response-b", F.Response("send-b", "shared")),
+                obj("old-receipt-replay", F.ToolDelivery("result", "send-a")),
+                frame("old-begin-replay", F.ItemBegin("response-b", "old", "user", ItemType.TEXT)),
+                obj("receipt-b", F.ToolDelivery("result", "send-b")),
+                frame("new-end", F.ItemEnd("response-b", "old", Outcome.COMPLETED, visibleText = "text"))))
+            assertEquals(old.getValue("old-delivery").seq, result[3])
+            assertEquals(old.getValue("old-begin").seq, result[4])
+            val rows = s.events("turn", s.watermark()).associateBy { it.id }
+            assertNull(rows.getValue("old-begin").firstObservedResponse)
+            assertEquals("response-b", rows.getValue("new-end").firstObservedResponse)
+            assertEquals(listOf("send-a"), s.tool("call", before)!!.deliveries)
+            assertEquals(listOf("send-a", "send-b"), s.tool("call", s.watermark())!!.deliveries)
         }
     }
 
