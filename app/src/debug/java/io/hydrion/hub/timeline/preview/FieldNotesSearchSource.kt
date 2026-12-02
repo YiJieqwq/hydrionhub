@@ -53,7 +53,7 @@ private class FieldNotesProjection(events: List<Observation>, private val res: R
         val call = observation("field-call").fact as Fact.ToolProposed
         rows += SearchRecord(fieldNotesThread, field.turnKey, "field-call", "event", 250, field.turn, 1, 1,
             time("field-call"), res.getString(R.string.timeline_preview_tool), call.name,
-            type = "function_call", from = "assistant", phase = "begin")
+            type = "function_call", from = "assistant", phase = "begin", toolName = call.name)
         val result = observation("field-result").fact as Fact.ToolResult
         rows += SearchRecord(fieldNotesThread, field.turnKey, "field-call", "event", 270, field.turn, 1, 1,
             time("field-result"), type = "function_call_output", from = "tool", phase = "end",
@@ -90,11 +90,12 @@ private class FieldNotesProjection(events: List<Observation>, private val res: R
         val label = listOf(res.getString(R.string.timeline_preview_turn_number, number), "#$number",
             startStamp(start.observedAtMs, start.origin, zone))
             .joinToString(" ")
+        val body = input(inputId)
         val row = SearchRecord(fieldNotesThread, id, id, "turn", number, number,
-            time = time(id), label = label, content = input(inputId), state = outcome?.name?.lowercase(Locale.ROOT))
+            time = time(id), label = label, content = body, state = outcome?.name?.lowercase(Locale.ROOT), visibleText = body)
         rows += row
         rows += SearchRecord(fieldNotesThread, id, id, "event", inputNumber, number, 1,
-            time = time(inputId), content = input(inputId), type = "input", from = "user", sourceId = inputId)
+            time = time(inputId), content = body, type = "input", from = "user", sourceId = inputId, visibleText = body)
         return row
     }
 
@@ -112,7 +113,8 @@ private class FieldNotesProjection(events: List<Observation>, private val res: R
         val fact = observation(id).fact as Fact.Input
         rows += SearchRecord(fieldNotesThread, generation.turnKey, id, "event", number, generation.turn, generation.number,
             time = time(id), label = res.getString(label), content = fact.text,
-            type = if (fact.steer) "steer" else "input", from = "user", state = if (fact.steer) "submitted" else null)
+            type = if (fact.steer) "steer" else "input", from = "user", state = if (fact.steer) "submitted" else null,
+            visibleText = fact.text)
     }
 
     private fun steerTransition(generation: SearchRecord, id: String, number: Long) {
@@ -131,9 +133,9 @@ private class FieldNotesProjection(events: List<Observation>, private val res: R
         val label = res.getString(if (type == "reasoning") R.string.turn_thinking else R.string.timeline_reply)
         val item = SearchRecord(fieldNotesThread, parent.turnKey, beginId, "item", itemNumber, parent.turn,
             parent.generation, parent.attempt, time(beginId), label, end.visibleText.orEmpty(), type, "assistant",
-            end.outcome.name.lowercase(Locale.ROOT))
+            end.outcome.name.lowercase(Locale.ROOT), visibleText = end.visibleText)
         rows += item
-        rows += item.copy(layer = "event", number = beginNumber, phase = "begin", content = "", state = null)
+        rows += item.copy(layer = "event", number = beginNumber, phase = "begin", content = "", visibleText = null, state = null)
         rows += item.copy(layer = "event", number = endNumber, phase = "end", time = time(endId), sourceId = endId)
     }
 }

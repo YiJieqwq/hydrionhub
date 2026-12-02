@@ -7,6 +7,8 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.util.Locale
 
+internal enum class KeywordField(val key: String) { TEXT("text"), TOOL_NAME("tool_name") }
+
 internal enum class Filter(val key: String, val values: List<String> = emptyList(),
     val aliases: Map<String, String> = emptyMap()) {
     OBJECT("is", listOf("turn", "generation", "attempt", "event", "item"),
@@ -18,6 +20,7 @@ internal enum class Filter(val key: String, val values: List<String> = emptyList
     STATE("state", listOf("pending", "running", "completed", "succeeded", "failed", "cancelled",
         "interrupted", "unknown", "submitted", "accepted", "applied")),
     PHASE("phase", listOf("begin", "end")),
+    IN("in", KeywordField.entries.map { it.key }),
     KEYWORD("keyword"), ID("id"), TURN("turn"), GENERATION("generation"), ATTEMPT("attempt"),
     CODE("code"), EXIT("exit"), ERROR("error"), BEFORE("before"), AFTER("after"), THREAD("thread"),
     SORT("sort", listOf("time-asc", "time-desc"));
@@ -32,7 +35,7 @@ internal enum class Filter(val key: String, val values: List<String> = emptyList
     }
 }
 
-internal enum class QueryIssue { INCOMPLETE, SYNTAX, FILTER, VALUE, SORT, LIMIT, SCOPE }
+internal enum class QueryIssue { INCOMPLETE, SYNTAX, FILTER, VALUE, FIELD, SORT, LIMIT, SCOPE }
 internal enum class TimeOrder { ASC, DESC }
 
 internal sealed interface Expression {
@@ -41,6 +44,16 @@ internal sealed interface Expression {
     data class Exclude(val term: Test) : Expression
     data class All(val terms: List<Expression>) : Expression
     data class AnyOf(val terms: List<Expression>) : Expression
+    data class InField(val field: KeywordField, val expression: Expression) : Expression
+}
+
+// A qualifier must bind a keyword on every alternative. Inner field scopes bind their own words.
+private fun Expression.requiresUnboundKeyword(): Boolean = when (this) {
+    is Expression.Test -> filter == Filter.KEYWORD
+    is Expression.Exclude -> term.filter == Filter.KEYWORD
+    is Expression.All -> terms.any { it.requiresUnboundKeyword() }
+    is Expression.AnyOf -> terms.all { it.requiresUnboundKeyword() }
+    is Expression.InField -> false
 }
 internal data class TimelineQuery(val expression: Expression, val order: TimeOrder?, val zone: ZoneId)
 internal sealed interface ParsedQuery {
@@ -163,18 +176,33 @@ private class Parser(private val words: List<Lexeme>, private val end: Int) {
     }
 
     private fun alternatives(depth: Int): Expression {
-        val terms = mutableListOf(conjunction(depth))
-        while (next == Symbol.OR) { at++; terms += conjunction(depth) }
-        return if (terms.size == 1) terms.first() else Expression.AnyOf(terms)
-    }
+        var field: KeywordField? = null
+        var fieldPosition = 0
 
-    private fun conjunction(depth: Int): Expression {
-        val terms = mutableListOf(operand(depth))
-        while (next != null && next != Symbol.CLOSE && next != Symbol.OR) {
-            if (next == Symbol.AND) at++
-            terms += operand(depth)
+        fun conjunction(): Expression {
+            val terms = mutableListOf<Expression>()
+            while (true) {
+                val word = words.getOrNull(at)
+                if (word != null && word.name.equals(Filter.IN.key, ignoreCase = true)) {
+                    if (field != null) throw QueryFailure(QueryIssue.FIELD, word.start)
+                    val value = test(word).value
+                    field = KeywordField.entries.first { it.key == value }
+                    fieldPosition = word.start
+                    at++
+                } else terms += operand(depth)
+                if (next == null || next == Symbol.CLOSE || next == Symbol.OR) break
+                if (next == Symbol.AND) at++
+            }
+            if (terms.isEmpty()) throw QueryFailure(QueryIssue.FIELD, fieldPosition)
+            return if (terms.size == 1) terms.first() else Expression.All(terms)
         }
-        return if (terms.size == 1) terms.first() else Expression.All(terms)
+
+        val terms = mutableListOf(conjunction())
+        while (next == Symbol.OR) { at++; terms += conjunction() }
+        val expression = if (terms.size == 1) terms.first() else Expression.AnyOf(terms)
+        val selected = field ?: return expression
+        if (!expression.requiresUnboundKeyword()) throw QueryFailure(QueryIssue.FIELD, fieldPosition)
+        return Expression.InField(selected, expression)
     }
 
     private fun operand(depth: Int): Expression {
@@ -185,6 +213,7 @@ private class Parser(private val words: List<Lexeme>, private val end: Int) {
                 at++
                 if (next == null) fail(QueryIssue.INCOMPLETE)
                 if (next != Symbol.TERM) fail(QueryIssue.SYNTAX)
+                if (words[at].name.equals(Filter.IN.key, ignoreCase = true)) fail(QueryIssue.FIELD)
                 Expression.Exclude(test(words[at++]))
             }
             Symbol.OPEN -> {

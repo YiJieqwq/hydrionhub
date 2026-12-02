@@ -58,6 +58,11 @@ internal fun timelineCompletions(input: String, caret: Int, scope: TimelineReadS
         val example = input.replaceRange(start, end, "sort:time-asc")
         (parseTimelineQuery(example, ZoneOffset.UTC) as? ParsedQuery.Invalid)?.issue != QueryIssue.SORT
     }
-    return candidates.filter { it != current && (!it.startsWith("sort:") || sortAllowed) }
+    val fieldAllowed by lazy {
+        // The next keyword may still be unwritten. Check the placement of the qualifier itself.
+        val example = input.replaceRange(start, end, "in:text keyword:sample")
+        (parseTimelineQuery(example, ZoneOffset.UTC) as? ParsedQuery.Invalid)?.issue != QueryIssue.FIELD
+    }
+    return candidates.filter { it != current && (!it.startsWith("sort:") || sortAllowed) && (!it.startsWith("in:") || fieldAllowed) }
         .map { QueryCompletion(start, end, it) }
 }

@@ -13,6 +13,8 @@ internal data class SearchRecord(
     val httpCode: Int? = null, val exitCode: Int? = null, val error: RecordedError? = null,
     // Set when the observed fact is presented on another object's row.
     val sourceId: String? = null,
+    // Opt in from a known display field of this fact. Labels and generic summaries are not field data.
+    val visibleText: String? = null, val toolName: String? = null,
 )
 
 internal data class RecordedError(val source: Source, val identifier: String?) {
@@ -46,6 +48,7 @@ private fun Expression.mayMatchThread(thread: UUID): Boolean = when (this) {
     is Expression.Exclude -> term.filter != Filter.THREAD || !term.onThread(thread)
     is Expression.All -> terms.all { it.mayMatchThread(thread) }
     is Expression.AnyOf -> terms.any { it.mayMatchThread(thread) }
+    is Expression.InField -> expression.mayMatchThread(thread)
 }
 
 private fun Expression.collectRequestedThreads(values: MutableSet<String>) {
@@ -54,6 +57,7 @@ private fun Expression.collectRequestedThreads(values: MutableSet<String>) {
         is Expression.Exclude -> Unit
         is Expression.All -> terms.forEach { it.collectRequestedThreads(values) }
         is Expression.AnyOf -> terms.forEach { it.collectRequestedThreads(values) }
+        is Expression.InField -> expression.collectRequestedThreads(values)
     }
 }
 
@@ -74,14 +78,17 @@ private fun TimelineReadScope.resolve(expression: Expression): List<UUID>? {
     return candidates.filter(expression::mayMatchThread).sortedBy(UUID::toString)
 }
 
-private fun Expression.Test.matches(row: SearchRecord, zone: ZoneId): Boolean = when (filter) {
+private fun Expression.Test.matches(row: SearchRecord, zone: ZoneId, fieldText: String?): Boolean = when (filter) {
     Filter.OBJECT -> row.layer == value
     Filter.TYPE -> row.type == value
     Filter.FROM -> row.from == value
     Filter.STATE -> row.state == value
     Filter.PHASE -> row.phase == value
-    Filter.KEYWORD -> if (value.all(Char::isDigit)) row.content.contains(value)
-        else (row.label + " " + row.content).contains(value, ignoreCase = true)
+    Filter.KEYWORD -> when {
+        fieldText != null -> fieldText.contains(value, ignoreCase = true)
+        value.all(Char::isDigit) -> row.content.contains(value)
+        else -> (row.label + " " + row.content).contains(value, ignoreCase = true)
+    }
     Filter.ID -> row.number == number
     Filter.TURN -> row.turn == number
     Filter.GENERATION -> row.generation == number
@@ -94,14 +101,21 @@ private fun Expression.Test.matches(row: SearchRecord, zone: ZoneId): Boolean = 
         val comparison = if (day != null) time.atZone(zone).toLocalDate().compareTo(day) else time.compareTo(instant!!)
         if (filter == Filter.BEFORE) comparison < 0 else comparison > 0
     } == true
-    Filter.SORT -> error("Sort is not a predicate")
+    Filter.SORT, Filter.IN -> error("Query modifiers are not predicates")
 }
 
-private fun Expression.matches(row: SearchRecord, zone: ZoneId): Boolean = when (this) {
-    is Expression.Test -> this.matches(row, zone)
-    is Expression.Exclude -> !term.matches(row, zone)
-    is Expression.All -> terms.all { it.matches(row, zone) }
-    is Expression.AnyOf -> terms.any { it.matches(row, zone) }
+private fun Expression.matches(row: SearchRecord, zone: ZoneId, fieldText: String? = null): Boolean = when (this) {
+    is Expression.Test -> this.matches(row, zone, fieldText)
+    is Expression.Exclude -> !term.matches(row, zone, fieldText)
+    is Expression.All -> terms.all { it.matches(row, zone, fieldText) }
+    is Expression.AnyOf -> terms.any { it.matches(row, zone, fieldText) }
+    is Expression.InField -> {
+        val text = when (field) {
+            KeywordField.TEXT -> row.visibleText
+            KeywordField.TOOL_NAME -> row.toolName
+        }
+        !text.isNullOrBlank() && expression.matches(row, zone, text)
+    }
 }
 
 internal class TimelineSearch(private val scope: TimelineReadScope, private val source: TimelineSearchSource, private val zone: ZoneId) {

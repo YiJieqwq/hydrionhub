@@ -68,6 +68,32 @@ class TimelineQueryTest {
         assertEquals(listOf("note"), hits("from:dev type:edit"))
     }
 
+    @Test fun fieldScopesMatchOnlyTheirWordsOnTheSameFact() {
+        val body = survey.copy(label = "Observed", content = "Depth marker 250", visibleText = "Depth marker 250")
+        val tool = proposal.copy(content = "read_depth", toolName = "read_depth")
+        val metadata = result.copy(sourceId = "depth-result", label = "Completed step")
+        val other = old.copy(content = "Shoreline", visibleText = "Shoreline")
+        val search = TimelineSearch(scope, { listOf(body, tool, metadata, other) }, zone)
+        fun numbers(raw: String): List<Long> {
+            val parsed = parseTimelineQuery(raw, zone)
+            assertTrue(raw, parsed is ParsedQuery.Valid)
+            return search.facts((parsed as ParsedQuery.Valid).query).hits.map { it.number }
+        }
+        assertEquals(listOf(body.number, tool.number), numbers("depth"))
+        assertEquals(listOf(body.number), numbers("in:text AND keyword:\"depth marker\" (from:dev OR from:asst)"))
+        assertEquals(listOf(body.number), numbers("depth OR read in:text"))
+        assertEquals(listOf(body.number), numbers("in:text (250 OR keyword:read)"))
+        assertEquals(listOf(tool.number), numbers("(in:tool_name (DEPTH AND -skip)) type:fc"))
+        assertEquals(listOf(other.number), numbers("-depth in:text"))
+        assertEquals(listOf(body.number, tool.number), numbers("(depth in:text) OR (depth in:tool_name)"))
+        assertEquals(listOf(body.number), numbers("keyword:\"Observed Depth\""))
+        assertTrue(numbers("in:text keyword:\"Observed Depth\"").isEmpty())
+        assertTrue(numbers("(depth in:tool_name) AND (marker in:text)").isEmpty())
+        assertTrue(numbers("type:fco in:tool_name depth").isEmpty())
+        assertTrue(numbers("id:253 (depth in:text OR completed)").isEmpty())
+        assertTrue(numbers("in:tool_name 250").isEmpty())
+    }
+
     @Test fun transportStatusProcessExitAndRecordedErrorsUseSeparateFields() {
         assertEquals(listOf("provider"), hits("code:429 error:api"))
         assertEquals(listOf("provider"), hits("error:quota"))
@@ -102,6 +128,9 @@ class TimelineQueryTest {
             "exit:OK", "exit:2147483648", "thread:1-2-3-4-5", "thread:current", "thread:*", "before:2025-02-30",
             "sort:", "-sort:time-desc", "(sort:time-asc type:edit)", "sort:time-desc OR type:edit",
             "type:edit OR sort:time-desc", "sort:time-asc sort:time-desc", "sort:newest",
+            "depth in:", "depth in:output", "depth in:text,tool_name", "in:text", "type:edit in:text",
+            "-in:tool_name depth", "depth in:text in:tool_name", "in:text OR depth", "depth OR in:text",
+            "in:text depth OR type:edit", "in:text (in:tool_name depth)",
             "(".repeat(13) + "text" + ")".repeat(13), "a ".repeat(130), "x".repeat(2049))
         for (raw in invalid) {
             val found = guarded.find(raw)
@@ -161,6 +190,13 @@ class TimelineQueryTest {
         assertFalse("thread:all" in options("thread:"))
         assertFalse("is:action" in options("is:"))
         assertTrue(options("keyword:\"still typing").isEmpty())
+        assertTrue("in:" in options("depth i"))
+        assertEquals(listOf("in:text", "in:tool_name"), options("in:"))
+        assertTrue(options("depth -in:").isEmpty())
+        assertTrue(options("depth in:text in:").isEmpty())
+        val fields = "(depth in:to) OR (depth in:text)"
+        val field = timelineCompletions(fields, fields.indexOf(')'), scope).single { it.text == "in:tool_name" }
+        assertEquals("(depth in:tool_name) OR (depth in:text)", field.applyTo(fields))
         val raw = "turn:12 (-is:evx OR type:fc)"
         val caret = raw.indexOf("evx") + 2
         val choice = timelineCompletions(raw, caret, scope).single { it.text == "is:event" }

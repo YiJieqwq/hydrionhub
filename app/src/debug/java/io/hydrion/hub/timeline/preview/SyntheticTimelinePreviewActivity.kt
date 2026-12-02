@@ -129,7 +129,7 @@ internal fun fieldNotesObservations(revision: String): List<Observation> {
         event("field-steer", 67_000, Fact.Input("field-v1", "Include the north inlet.", steer = true)),
         event("field-accepted", 67_000, Fact.SteerAccepted("field-steer")),
         event("field-applied", 67_000, Fact.SteerAppliedToResponse("field-steer", "field-response"), Origin.PROVIDER),
-        event("field-result", 75_000, Fact.ToolResult("field-execution", ToolOutcome.SUCCEEDED, "fixture-only raw result")),
+        event("field-result", 75_000, Fact.ToolResult("field-execution", ToolOutcome.SUCCEEDED, "fixture-only raw depth result")),
         event("field-reply", 75_000, Fact.ItemBegin("field-resumed", "reply", "field-steer", ItemType.TEXT), Origin.PROVIDER),
         event("field-reply-end", 77_000, Fact.ItemEnd("field-resumed", "reply", Outcome.COMPLETED,
             base + 77_000, "Both pools are shallow. The eastern pool holds water longer."), Origin.PROVIDER),

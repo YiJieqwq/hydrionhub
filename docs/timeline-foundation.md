@@ -110,8 +110,14 @@ The debug search reads display facts from the same immutable field-notes fixture
 | `is:event id:250` | The recorded tool proposal. Public event numbers are unique in this fixture thread. |
 | `turn:2 is:generation id:2` | The second version of turn 2. Generation and attempt numbers belong to their parents. |
 | `(type:fc OR type:fco) -state:failed sort:time-desc` | Visit matching tool steps in descending observed time. A proposal and its result can share one visual target. |
+| `in:text (depth OR "survey marker")` | Search the displayed body for either term. |
+| `(depth in:text) OR (depth in:tool_name)` | Visit the thinking step and the `read_sample_depths` proposal. The raw tool result also mentions depth and yields no match. |
 
 Spaces and `AND` join conditions, `OR` joins alternatives, parentheses group them, and a leading minus excludes one term. Exclusion binds first, then conjunction, then alternatives. All conditions in a conjunction apply to one fact before matching visual targets are deduplicated. One top-level `sort:time-asc` or `sort:time-desc` changes navigation order only. Unknown times sort last in either direction. Dates in `before:` and `after:` compare calendar days exclusively in the display time zone. ISO timestamps with offsets compare instants.
+
+One `in:` at the root or inside parentheses scopes all bare words, quoted phrases and `keyword:` terms at that level, including across `OR` and inside unqualified subgroups. `red OR blue in:text` means `in:text (red OR blue)`. Parenthesize branches to use different fields. Conditions such as `is:event` and `id:250` still test the same fact. Each alternative in a scoped expression must require a keyword bound by that scope. A shared keyword joined by `AND` also satisfies this rule. A missing or empty field cannot match even a negated keyword. An isolated, repeated or negated `in:`, unsupported field names and comma-separated field lists yield a query error.
+
+`in:text` reads user input, steers, replies and reasoning text actually displayed in the preview. `in:tool_name` reads the name recorded on the tool proposal. A begin event has no later body and a result on the same visual row does not inherit the proposal's name. Both scopes read only their explicitly projected field. Queries without `in:` retain the existing label and content matching.
 
 Suggestions display full names. Choosing one replaces the token at the cursor. Manually entered aliases remain intact. An incomplete or invalid expression displays a hint and yields zero matches. `code:` matches recorded HTTP status, `exit:` matches a recorded process exit code, and `error:` matches a recorded API or internal error source or identifier. Their positive cases use synthetic diagnostic records in the matcher tests. The field-notes cards expose no raw provider bytes or tool output.
 

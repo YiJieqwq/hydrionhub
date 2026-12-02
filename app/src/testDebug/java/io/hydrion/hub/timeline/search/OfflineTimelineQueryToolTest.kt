@@ -266,6 +266,45 @@ class OfflineTimelineQueryToolTest {
         assertFalse(item.has("exit_code") || item.has("http_code"))
     }
 
+    @Test fun fieldQualifiedSearchReturnsRecordedFactsAndGetRechecksTheirOwner() {
+        val source = FieldNotesSearchSource(fieldNotesObservations("fixture-settings"),
+            RuntimeEnvironment.getApplication().resources, ZoneOffset.UTC)
+        val store = SyntheticTimelineSnapshot(mapOf(a to TimelineSearchSource { emptyList() }, fieldNotesThread to source))
+        val reader = object : TimelineToolData by store {
+            override fun read(thread: UUID) = store.read(thread).also { reads += thread }
+            override fun detail(thread: UUID, id: String) = store.detail(thread, id).also { details += thread }
+        }
+        val endpoint = OfflineTimelineQueryTool(a, reader, ZoneOffset.UTC) { policy }
+        fun lookup(raw: String) = invoke(JSONObject().put("op", "search").put("query", raw), endpoint)
+        fun detail(id: String) = invoke(JSONObject().put("op", "get").put("thread_id", fieldNotesThread.toString())
+            .put("id", id), endpoint)
+        val owner = "thread:$fieldNotesThread"
+        val either = "(depth in:text) OR (in:tool_name depth AND $owner)"
+        error(lookup(either), "unavailable")
+        error(lookup("depth in:unsupported"), "invalid_query")
+        assertTrue(reads.isEmpty())
+
+        policy = TimelineReadScope.granted(setOf(a), setOf(a, fieldNotesThread))
+        val textId = lookup("$owner is:event in:text depth").hits().single().getString("id")
+        val toolId = lookup("$owner is:event in:tool_name depth").hits().single().getString("id")
+        assertEquals(241, detail(textId).getJSONObject("item").getInt("ordinal"))
+        assertEquals(250, detail(toolId).getJSONObject("item").getInt("ordinal"))
+        assertEquals(setOf(textId, toolId), lookup("$owner is:event ((depth in:text) OR (depth in:tool_name))")
+            .hits().map { it.getString("id") }.toSet())
+        // 240 is the opening event. 270 is the raw result, on the same UI row as the proposal.
+        for (field in listOf("text", "tool_name")) {
+            assertTrue(lookup("$owner is:event (id:240 OR id:270) depth in:$field").hits().isEmpty())
+        }
+
+        reads.clear()
+        details.clear()
+        policy = TimelineReadScope.current(a)
+        error(lookup(either), "unavailable")
+        error(detail(toolId), "unavailable")
+        assertTrue(reads.isEmpty())
+        assertTrue(details.isEmpty())
+    }
+
     @Test fun aRevocationDuringReadingWithholdsPartialCountsAndDetails() {
         grantBoth()
         afterRead = { policy = TimelineReadScope.current(a) }

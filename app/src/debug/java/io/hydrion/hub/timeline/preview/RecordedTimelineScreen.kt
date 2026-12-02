@@ -168,6 +168,7 @@ private fun QueryIssue.messageResource() = when (this) {
     QueryIssue.SYNTAX -> R.string.timeline_query_syntax
     QueryIssue.FILTER -> R.string.timeline_query_filter
     QueryIssue.VALUE -> R.string.timeline_query_value
+    QueryIssue.FIELD -> R.string.timeline_query_field
     QueryIssue.SORT -> R.string.timeline_query_sort
     QueryIssue.LIMIT -> R.string.timeline_query_limit
     QueryIssue.SCOPE -> R.string.timeline_query_scope

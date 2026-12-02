@@ -28,6 +28,7 @@
     <string name="timeline_query_syntax">请检查运算符和括号。</string>
     <string name="timeline_query_filter">无法识别这个搜索限定词。</string>
     <string name="timeline_query_value">请检查限定词的值。</string>
+    <string name="timeline_query_field">每组只用一个 in:，各个 OR 分支都要有搜索词。</string>
     <string name="timeline_query_sort">整条查询仅可使用一次顶层 sort:time-asc 或 sort:time-desc。</string>
     <string name="timeline_query_limit">请缩短查询或减少括号嵌套。</string>
     <string name="timeline_query_scope">此处仅可搜索当前线程。</string>

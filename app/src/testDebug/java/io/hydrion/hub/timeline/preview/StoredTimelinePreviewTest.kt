@@ -365,6 +365,32 @@ class StoredTimelinePreviewTest {
         tag("page-search-count").assertTextEquals("19")
     }
 
+    @Test fun fieldCompletionMovesBetweenBodyAndToolWithoutMatchingTheRawResult() {
+        awaitTag("preview-card:field")
+        val editor = tag("page-search-editor").performClick()
+        editor.performTextReplacement("depth in:tool_n")
+        tag("timeline-query-issue").assertIsDisplayed()
+        tag("timeline-complete:in:tool_name").performClick()
+        editor.assert(hasText("depth in:tool_name"))
+        awaitTag("page-match:field-call")
+        tag("page-match:field-call").assertIsSelected().assertIsDisplayed()
+        tag("page-search-count").assertTextEquals("1/1")
+
+        editor.performTextReplacement("depth in:text")
+        awaitTag("page-match:field-thought")
+        tag("page-match:field-thought").assertIsSelected().assertIsDisplayed()
+        tag("page-search-count").assertTextEquals("1/1")
+        editor.performTextReplacement("(depth in:text) OR (depth in:tool_name)")
+        tag("page-search-count").assertTextEquals("1/2")
+        screen.onNodeWithContentDescription("Next match").performClick()
+        awaitTag("page-match:field-call")
+        tag("page-match:field-call").assertIsSelected().assertIsDisplayed()
+        editor.performTextReplacement("id:270 in:text depth")
+        tag("timeline-query-issue").assertDoesNotExist()
+        tag("page-search-count").assertTextEquals("0/0")
+        tag("page-match:field-call").assertDoesNotExist()
+    }
+
     private fun saveComparison(output: File) {
         for (id in listOf("atlas", "field")) {
             val toggle = tag("preview-toggle:$id").performScrollTo()
