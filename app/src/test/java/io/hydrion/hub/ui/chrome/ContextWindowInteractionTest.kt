@@ -5,6 +5,7 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Looper
+import android.view.KeyEvent
 import android.view.View
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
@@ -216,6 +217,85 @@ class ContextWindowInteractionTest {
     private fun tapChip() = chip().performTouchInput { click() }
     private fun back() = screen.runOnIdle { screen.activity.onBackPressedDispatcher.onBackPressed() }
     private fun model() = ViewModelProvider(fixtureOwner)[HubViewModel::class.java]
+
+    @Test @Config(qualifiers = "zh-rCN-w393dp-h851dp-mdpi")
+    fun sidePageBackDismissesOnlyTheImeThenReturnsDirectlyHome() {
+        openFixture("Reading")
+        val field = tag("page-search-editor")
+        val query = "字".repeat(240)
+        screen.openConversationInfo()
+        field.performTouchInput { click() }
+        keyboard(250)
+        field.performTextReplacement("310")
+
+        // Legacy key path: offer Back to the view tree before simulating the IME consuming it.
+        screen.runOnIdle {
+            val decor = screen.activity.window.decorView
+            for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                assertFalse(decor.dispatchKeyEventPreIme(KeyEvent(action, KeyEvent.KEYCODE_BACK)))
+            }
+        }
+        keyboard(0)
+        tag("thread-info").assertIsDisplayed()
+        field.assertIsNotFocused().assertTextContains("310")
+        // Focus can be gone a frame before the IME. The activity must still stay on this page.
+        keyboard(180)
+        back()
+        tag("thread-info").assertIsDisplayed()
+        keyboard(0)
+        tag("header-next-page").performTouchInput { click() }
+        field.performTouchInput { click() }
+        keyboard(250)
+        field.performTextReplacement("一\n二\n三\n四\n五")
+        val fiveLines = field.fetchSemanticsNode().boundsInWindow.height
+        field.performTextReplacement(query)
+        field.assertIsFocused()
+        // The field scrolls all 240 characters within the same five visible lines.
+        assertEquals(fiveLines, field.fetchSemanticsNode().boundsInWindow.height, 1f)
+        val raised = tag("composer-capsule").fetchSemanticsNode().boundsInWindow
+
+        // Activity fallback while the platform still reports a visible keyboard.
+        back()
+        tag("thread-timeline").assertIsDisplayed()
+        field.assertTextContains(query)
+        keyboard(0)
+        field.assertIsNotFocused().assertTextContains(query)
+        val parked = tag("composer-capsule").fetchSemanticsNode().boundsInWindow
+        assertTrue("Search docks after IME dismissal: $raised to $parked",
+            parked.bottom > raised.bottom && parked.width < raised.width && parked.height < raised.height)
+        screen.mainClock.autoAdvance = false
+        try {
+            back()
+            repeat(4) {
+                screen.mainClock.advanceTimeByFrame()
+                tag("thread-info").assertDoesNotExist()
+            }
+        } finally { screen.mainClock.autoAdvance = true }
+        tag("header-drawer-capsule").assertIsDisplayed()
+        val draft = screen.onNode(hasSetTextAction() and hasContentDescription("消息输入框"))
+        draft.assertIsNotFocused().assertTextContains("Existing draft")
+
+        // Both searches survive navigation. A header arrow still moves back just one page.
+        screen.openConversationInfo()
+        field.assertTextContains("310")
+        tag("header-next-page").performTouchInput { click() }
+        field.assertTextContains(query)
+        tag("header-previous-page").performTouchInput { click() }
+        tag("thread-info").assertIsDisplayed()
+        field.assertIsNotFocused().assertTextContains("310")
+        back()
+        tag("header-drawer-capsule").assertIsDisplayed()
+        screen.openConversationInfo()
+        tag("header-next-page").performTouchInput { click() }
+        back()
+        tag("header-drawer-capsule").assertIsDisplayed()
+        draft.performClick().assertIsFocused()
+        keyboard(250)
+        back()
+        keyboard(0)
+        tag("header-drawer-capsule").assertIsDisplayed()
+        draft.assertIsNotFocused().assertTextContains("Existing draft")
+    }
 
     @Test fun sideSearchFindsOriginalRowsAndRevealsOffscreenToolsInTheirOwnTurns() {
         openFixture("search-thread")
@@ -713,9 +793,8 @@ class ContextWindowInteractionTest {
         back()
         tag("thread-timeline").assertIsDisplayed()
         back()
-        tag("thread-info").assertIsDisplayed()
-        back()
         tag("thread-info").assertDoesNotExist()
+        tag("header-drawer-capsule").assertIsDisplayed()
         tag("conversation-pages").performTouchInput { swipeRight() }
         tag("drawer-conversation-list").assertIsDisplayed()
     }

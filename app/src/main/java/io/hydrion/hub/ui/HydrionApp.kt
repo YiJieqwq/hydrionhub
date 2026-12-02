@@ -39,7 +39,6 @@ import io.hydrion.hub.model.HubViewModel
 import io.hydrion.hub.model.Mode
 import io.hydrion.hub.provider.ChatModelPicker
 import io.hydrion.hub.provider.ChatModelBrowsePage
-import io.hydrion.hub.provider.chatModelPickerPreImeBack
 import io.hydrion.hub.provider.ChatModelPickerBack
 import io.hydrion.hub.provider.ChatModelPickerState
 import io.hydrion.hub.provider.ChatPickerEasing
@@ -288,14 +287,8 @@ private fun Workspace(vm: HubViewModel) {
                 2 -> timelineSearch
                 else -> null
             }
-            fun detailBack() {
-                if (search?.focused == true) {
-                    focus.clearFocus()
-                    keyboard?.hide()
-                } else pageBack()
-            }
             Box(
-                Modifier.fillMaxSize().then(workspaceInput).chatModelPickerPreImeBack(detailBackActive, ::detailBack)
+                Modifier.fillMaxSize().then(workspaceInput)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .contextWindowInput(contextWindow),
                 contentAlignment = Alignment.TopCenter
@@ -495,7 +488,17 @@ private fun Workspace(vm: HubViewModel) {
                         }
                     }
                 }
-                if (detailBackActive) ChatModelPickerBack(::detailBack)
+                // Side pages leave the first Back to the IME. If Back reaches the activity
+                // while the IME is still visible, finish dismissing it without navigating.
+                val imeVisible = WindowInsets.isImeVisible
+                BackHandler(enabled = detailBackActive) {
+                    if (imeVisible || ime.getBottom(density) > navigation.getBottom(density)) {
+                        keyboard?.hide()
+                        focus.clearFocus()
+                    } else if (pager.currentPage == 2) {
+                        drawerScope.launch { pager.scrollToPage(0) }
+                    } else pageBack()
+                }
             }
         }
     }

@@ -86,10 +86,11 @@ internal fun PageSearchComposer(search: ThreadPageSearch, @StringRes hintRes: In
     val target = WindowInsets.imeAnimationTarget
     val visible = WindowInsets.isImeVisible
     val height = ime.getBottom(density) - nav
+    val keyboardShown = visible || height > 0
     var sawIme by remember(search) { mutableStateOf(false) }
-    LaunchedEffect(search.focused, height > 0) {
+    LaunchedEffect(search.focused, keyboardShown) {
         if (!search.focused) sawIme = false
-        else if (height > 0) sawIme = true
+        else if (keyboardShown) sawIme = true
         else if (sawIme) focus.clearFocus()
     }
     DisposableEffect(search) { onDispose {
