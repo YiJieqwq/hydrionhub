@@ -96,19 +96,18 @@ private fun Expression.Test.matches(row: SearchRecord, zone: ZoneId, fieldText: 
         else -> (row.label + " " + row.content).contains(value, ignoreCase = true)
     }
     Filter.ID -> row.number == number
-    Filter.TURN -> row.turn == number
-    Filter.GENERATION -> row.generation == number
-    Filter.ATTEMPT -> row.attempt == number
+    Filter.TURN -> row.turn in ordinals
+    Filter.GENERATION -> row.generation != null && row.generation in ordinals
+    Filter.ATTEMPT -> row.attempt != null && row.attempt in ordinals
     Filter.CODE -> row.httpCode?.toLong() == number
     Filter.EXIT -> row.exitCode?.toLong() == number
     Filter.ERROR -> row.error?.let { it.source.name.equals(value, true) || it.identifier.equals(value, true) } == true
     Filter.HAS -> recordedFieldChecks.getValue(value).invoke(row)
     Filter.NO -> !recordedFieldChecks.getValue(value).invoke(row)
     Filter.THREAD -> onThread(row.thread)
-    Filter.BEFORE, Filter.AFTER -> row.time?.let { time ->
-        val comparison = if (day != null) time.atZone(zone).toLocalDate().compareTo(day) else time.compareTo(instant!!)
-        if (filter == Filter.BEFORE) comparison < 0 else comparison > 0
-    } == true
+    Filter.BEFORE -> row.time?.let { timeBound!!.compareObservation(it, zone) < 0 } == true
+    Filter.AFTER -> row.time?.let { timeBound!!.compareObservation(it, zone) > 0 } == true
+    Filter.DATE -> row.time?.let { timeBound!!.compareObservation(it, zone) >= 0 && through!!.compareObservation(it, zone) <= 0 } == true
     Filter.SORT, Filter.IN -> error("Query modifiers are not predicates")
 }
 

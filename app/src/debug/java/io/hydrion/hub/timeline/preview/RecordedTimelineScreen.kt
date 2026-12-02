@@ -183,6 +183,14 @@ private fun QueryHints(search: ThreadPageSearch, scope: TimelineReadScope) {
     val input = search.input
     if (!search.focused || !input.selection.collapsed || input.text.isEmpty()) return
     val options = remember(input.text, input.selection, scope) { timelineCompletions(input.text, input.selection.start, scope) }
+    options.firstNotNullOfOrNull { it.rangeHint }?.let { kind ->
+        val hint = when (kind) {
+            RangeKind.ORDINAL -> R.string.timeline_query_ordinal_range_hint
+            RangeKind.DATE -> R.string.timeline_query_date_range_hint
+        }
+        Text(stringResource(hint), Modifier.padding(horizontal = 16.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    }
     if (options.isNotEmpty()) LazyRow(Modifier.fillMaxWidth().testTag("timeline-completions"),
         contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         items(options, key = { it.text }) { option ->

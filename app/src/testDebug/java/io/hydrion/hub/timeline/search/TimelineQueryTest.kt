@@ -144,6 +144,45 @@ class TimelineQueryTest {
         assertEquals(emptyList<String>(), hits("is:event id:255 before:2026-01-01"))
     }
 
+    @Test fun ordinalRangesIncludeBothEndpointsWithinTheRecordedParent() {
+        fun record(turn: Long, generation: Long?, attempt: Long?) = SearchRecord(local, "t$turn", "t$turn", "event", 1, turn,
+            generation = generation, attempt = attempt)
+        val sample = listOf(record(11, 2, 1), record(12, 1, 1), record(16, 2, 2), record(20, 2, 1),
+            record(21, null, null), record(Long.MAX_VALUE, 3, 1))
+        val search = TimelineSearch(scope, { sample }, zone)
+        assertEquals(listOf("t12", "t16", "t20"), hits("turn:12..20", search))
+        assertEquals(hits("turn:20", search), hits("turn:20..20", search))
+        assertEquals(listOf("t11", "t12", "t16", "t20"), hits("gen:1..2", search))
+        assertEquals(listOf("t16"), hits("turn:12..20 gen:1..2 attempt:2..3", search))
+        assertEquals(listOf("t12"), hits("turn:12..20 (generation:1 OR attempt:1..1) -turn:20..21", search))
+        assertTrue(hits("turn:21 (gen:1..3 OR attempt:1..3)", search).isEmpty())
+        assertEquals(listOf("t${Long.MAX_VALUE}"), hits("turn:${Long.MAX_VALUE}..${Long.MAX_VALUE}", search))
+    }
+
+    @Test fun dateRangesUseWholeLocalDaysAndInclusiveRecordedInstantsAcrossTheClockChange() {
+        fun entry(id: String, at: String?) = survey.copy(target = id, time = at?.let(Instant::parse))
+        val sample = listOf(entry("previous", "2025-11-02T03:59:59.999999999Z"), entry("midnight", "2025-11-02T04:00:00Z"),
+            entry("first", "2025-11-02T05:30:00Z"), entry("second", "2025-11-02T06:30:00Z"),
+            entry("last", "2025-11-03T04:59:59.999999999Z"), entry("tomorrow", "2025-11-03T05:00:00Z"), entry("missing", null))
+        val ny = TimelineSearch(scope, { sample }, zone)
+        val utc = TimelineSearch(scope, { sample }, ZoneId.of("UTC"))
+        val day = "2025-11-02"
+        val first = "2025-11-02T01:30:00-04:00"
+        val second = "2025-11-02T01:30:00-05:00"
+        assertEquals(listOf("midnight", "first", "second", "last"), hits("date:$day..$day", ny))
+        assertEquals(listOf("previous", "midnight", "first", "second"), hits("date:$day..$day", utc))
+        assertEquals(listOf("first", "second"), hits("date:$first..$second", ny))
+        assertEquals(hits("date:$first..$second", ny), hits("date:$first..$second", utc))
+        assertEquals(listOf("first"), hits("date:$first..2025-11-02T07:30:00+02:00", ny))
+        assertEquals(listOf("midnight", "first"), hits("date:$day..$first", ny))
+        assertEquals(listOf("second", "last"), hits("date:$second..$day", ny))
+        assertEquals(listOf("last"), hits("date:$day..$day after:$second", ny))
+        assertEquals(listOf("previous"), hits("before:$day", ny))
+        assertEquals(listOf("tomorrow"), hits("after:$day", ny))
+        assertTrue(hits("date:$first..$first before:$first", ny).isEmpty())
+        assertTrue(hits("date:2024-02-29..2024-02-29", ny).isEmpty())
+    }
+
     @Test fun invalidOrUnfinishedQueriesNeverReadOrCountContent() {
         val reads = mutableListOf<UUID>()
         val guarded = TimelineSearch(scope, { reads += it; rows }, zone)
@@ -156,6 +195,12 @@ class TimelineQueryTest {
             "-in:tool_name depth", "depth in:text in:tool_name", "in:text OR depth", "depth OR in:text",
             "in:text depth OR type:edit", "in:text (in:tool_name depth)",
             "has:", "no:co", "has:unknown", "no:exit,code", "type:fc OR -no:output",
+            "turn:20..12", "turn:12..", "turn:..20", "turn:1..2..3", "turn:1...2", "gen:0..2", "id:1..2",
+            "attempt:1..9223372036854775808", "turn:9223372036854775808..9223372036854775808",
+            "date:2025-02-29..2025-03-01", "date:2024-02-29..2024-02-30", "date:2025-11-02", "date:2025-11-02..",
+            "date:2025-11-02..2025-11-01", "is:turn OR -date:2025-11-02T12:00:00..2025-11-03",
+            "date:2025-11-02..2025-11-03T00:00:00+25:00", "date:2025-11-02T01:30:00-05:00..2025-11-02T01:30:00-04:00",
+            "date:2025-11-03..2025-11-03T04:59:59Z", "date:2025-11-03T05:00Z..2025-11-02",
             "(".repeat(13) + "text" + ")".repeat(13), "a ".repeat(130), "x".repeat(2049))
         for (raw in invalid) {
             val found = guarded.find(raw)
@@ -208,6 +253,16 @@ class TimelineQueryTest {
         assertTrue("type:function_call_output" in options("type:fco"))
         assertTrue("generation:" in options("gen"))
         assertTrue("generation:2" in options("gen:2"))
+        assertTrue("date:" in options("dat"))
+        assertTrue("turn:1..2" in options("turn:"))
+        assertTrue("generation:2..2" in options("gen:2.."))
+        assertTrue(options("gen:3..1").isEmpty())
+        assertTrue(options("id:").none { ".." in it })
+        assertTrue(options("date:2025-02-30..").isEmpty())
+        val dates = "(is:event OR -date:2024-02-29..)"
+        val range = timelineCompletions(dates, dates.lastIndex, scope).single()
+        assertEquals(RangeKind.DATE, range.rangeHint)
+        assertEquals("(is:event OR -date:2024-02-29..2024-02-29)", range.applyTo(dates))
         assertTrue("type:function_call_output" in options("type:fc"))
         assertFalse("sort:" in options("text sort:time-asc so"))
         assertTrue(options("(-sort:").isEmpty())

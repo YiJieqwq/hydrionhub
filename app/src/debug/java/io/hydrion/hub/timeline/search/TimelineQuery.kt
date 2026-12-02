@@ -8,9 +8,10 @@ import java.time.ZoneId
 import java.util.Locale
 
 internal enum class KeywordField(val key: String) { TEXT("text"), TOOL_NAME("tool_name") }
+internal enum class RangeKind { ORDINAL, DATE }
 
 internal enum class Filter(val key: String, val values: List<String> = emptyList(),
-    val aliases: Map<String, String> = emptyMap()) {
+    val aliases: Map<String, String> = emptyMap(), val rangeKind: RangeKind? = null) {
     OBJECT("is", listOf("turn", "generation", "attempt", "event", "item"),
         mapOf("evt" to "event", "gen" to "generation")),
     TYPE("type", listOf("text", "reasoning", "function_call", "function_call_output", "input", "steer",
@@ -22,8 +23,10 @@ internal enum class Filter(val key: String, val values: List<String> = emptyList
     PHASE("phase", listOf("begin", "end")),
     IN("in", KeywordField.entries.map { it.key }),
     HAS("has", recordedFieldChecks.keys.toList()), NO("no", recordedFieldChecks.keys.toList()),
-    KEYWORD("keyword"), ID("id"), TURN("turn"), GENERATION("generation"), ATTEMPT("attempt"),
-    CODE("code"), EXIT("exit"), ERROR("error"), BEFORE("before"), AFTER("after"), THREAD("thread"),
+    KEYWORD("keyword"), ID("id"), TURN("turn", rangeKind = RangeKind.ORDINAL),
+    GENERATION("generation", rangeKind = RangeKind.ORDINAL), ATTEMPT("attempt", rangeKind = RangeKind.ORDINAL),
+    CODE("code"), EXIT("exit"), ERROR("error"), BEFORE("before"), AFTER("after"),
+    DATE("date", rangeKind = RangeKind.DATE), THREAD("thread"),
     SORT("sort", listOf("time-asc", "time-desc"));
 
     fun canonical(value: String): String {
@@ -39,9 +42,33 @@ internal enum class Filter(val key: String, val values: List<String> = emptyList
 internal enum class QueryIssue { INCOMPLETE, SYNTAX, FILTER, VALUE, FIELD, SORT, LIMIT, SCOPE }
 internal enum class TimeOrder { ASC, DESC }
 
+internal sealed interface TimeBound {
+    data class Day(val date: LocalDate) : TimeBound
+    data class Moment(val instant: Instant) : TimeBound
+
+    fun compareObservation(time: Instant, zone: ZoneId): Int = when (this) {
+        is Day -> time.atZone(zone).toLocalDate().compareTo(date)
+        is Moment -> time.compareTo(instant)
+    }
+
+    fun isAfter(end: TimeBound, zone: ZoneId): Boolean = when (this) {
+        is Moment -> end.compareObservation(instant, zone) > 0
+        is Day -> when (end) {
+            is Day -> date > end.date
+            is Moment -> compareObservation(end.instant, zone) < 0
+        }
+    }
+
+    companion object {
+        fun parse(raw: String): TimeBound? = try {
+            if (raw.length == 10) Day(LocalDate.parse(raw)) else Moment(OffsetDateTime.parse(raw).toInstant())
+        } catch (_: DateTimeException) { null }
+    }
+}
+
 internal sealed interface Expression {
     data class Test(val filter: Filter, val value: String, val number: Long? = null,
-        val instant: Instant? = null, val day: LocalDate? = null) : Expression
+        val ordinals: LongRange = LongRange.EMPTY, val timeBound: TimeBound? = null, val through: TimeBound? = null) : Expression
     data class Exclude(val term: Test) : Expression
     data class All(val terms: List<Expression>) : Expression
     data class AnyOf(val terms: List<Expression>) : Expression
@@ -64,11 +91,13 @@ internal sealed interface ParsedQuery {
 
 private class QueryFailure(val issue: QueryIssue, val position: Int) : RuntimeException()
 private enum class Symbol { TERM, OPEN, CLOSE, MINUS, AND, OR }
-private data class Lexeme(val symbol: Symbol, val start: Int, val name: String? = null, val value: String = "")
+private data class Lexeme(val symbol: Symbol, val start: Int, val name: String? = null, val value: String = "",
+    val quotedValue: Boolean = false)
 internal const val maxQueryLength = 2048
 private val identifier = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 internal fun isTimelineThreadId(value: String) = identifier.matches(value)
 private val ordinal = Regex("[0-9]+")
+internal fun positiveOrdinal(raw: String): Long? = raw.takeIf(ordinal::matches)?.toLongOrNull()?.takeIf { it > 0 }
 private val signedInteger = Regex("-?[0-9]+")
 private val legacyTurn = Regex("""(?:#([1-9][0-9]*)|Turn\s+([1-9][0-9]*)|第\s*([1-9][0-9]*)\s*轮)""", RegexOption.IGNORE_CASE)
 
@@ -106,7 +135,7 @@ private class Lexer(private val input: String) {
         if (at < input.length && input[at] == ':') {
             at++
             if (at == input.length || boundary(input[at])) fail(QueryIssue.INCOMPLETE)
-            if (input[at] == '"') return Lexeme(Symbol.TERM, start, word, quoted())
+            if (input[at] == '"') return Lexeme(Symbol.TERM, start, word, quoted(), quotedValue = true)
             val valueStart = at
             while (at < input.length && !boundary(input[at]) && input[at] != '"') at++
             if (at < input.length && input[at] == '"') fail(QueryIssue.SYNTAX)
@@ -135,20 +164,51 @@ private class Lexer(private val input: String) {
     }
 }
 
-private fun test(token: Lexeme): Expression.Test {
+private fun rangeTest(token: Lexeme, key: Filter, kind: RangeKind, zone: ZoneId): Expression.Test {
+    val raw = token.value
+    val separator = raw.indexOf("..")
+    val lower = if (separator < 0) raw else raw.substring(0, separator)
+    val upperStart = if (separator < 0) raw.length else separator + 2
+    fun fail(offset: Int, issue: QueryIssue = QueryIssue.VALUE): Nothing {
+        val valueStart = token.start + token.name!!.length + 1 + (if (token.quotedValue) 1 else 0)
+        throw QueryFailure(issue, valueStart + offset)
+    }
+    fun upper(): String {
+        if (upperStart == raw.length) fail(upperStart, QueryIssue.INCOMPLETE)
+        return raw.substring(upperStart)
+    }
+    return when (kind) {
+        RangeKind.ORDINAL -> {
+            val first = positiveOrdinal(lower) ?: fail(0)
+            val last = if (separator < 0) first else positiveOrdinal(upper()) ?: fail(upperStart)
+            if (last < first) fail(upperStart)
+            Expression.Test(key, raw, ordinals = first..last)
+        }
+        RangeKind.DATE -> {
+            val first = TimeBound.parse(lower) ?: fail(0)
+            val last = TimeBound.parse(upper()) ?: fail(upperStart)
+            try {
+                if (first.isAfter(last, zone)) fail(upperStart)
+            } catch (_: DateTimeException) { fail(upperStart) }
+            Expression.Test(key, raw, timeBound = first, through = last)
+        }
+    }
+}
+
+private fun test(token: Lexeme, zone: ZoneId): Expression.Test {
     fun fail(issue: QueryIssue): Nothing {
         val offset = if (issue == QueryIssue.FILTER || token.name == null) 0 else token.name.length + 1
         throw QueryFailure(issue, token.start + offset)
     }
     val key = token.name?.let { Filter.named(it) ?: fail(QueryIssue.FILTER) } ?: Filter.KEYWORD
+    key.rangeKind?.let { return rangeTest(token, key, it, zone) }
     val value = if (key == Filter.KEYWORD) token.value else key.canonical(token.value)
     if (key.values.isNotEmpty() && value !in key.values) {
         if (key.values.any { it.startsWith(value) }) fail(QueryIssue.INCOMPLETE)
         fail(QueryIssue.VALUE)
     }
     val number = when (key) {
-        Filter.ID, Filter.TURN, Filter.GENERATION, Filter.ATTEMPT -> value.takeIf(ordinal::matches)
-            ?.toLongOrNull()?.takeIf { it > 0 } ?: fail(QueryIssue.VALUE)
+        Filter.ID -> positiveOrdinal(value) ?: fail(QueryIssue.VALUE)
         Filter.CODE -> value.takeIf { it.length == 3 && ordinal.matches(it) }?.toLongOrNull()
             ?.takeIf { it in 100..599 } ?: fail(QueryIssue.VALUE)
         Filter.EXIT -> value.takeIf(signedInteger::matches)?.toIntOrNull()?.toLong() ?: fail(QueryIssue.VALUE)
@@ -156,15 +216,12 @@ private fun test(token: Lexeme): Expression.Test {
     }
     if (key == Filter.THREAD && value != "all" && !isTimelineThreadId(value)) fail(QueryIssue.VALUE)
     if (key == Filter.BEFORE || key == Filter.AFTER) {
-        try {
-            if (token.value.length == 10) return Expression.Test(key, value, day = LocalDate.parse(token.value))
-            return Expression.Test(key, value, instant = OffsetDateTime.parse(token.value).toInstant())
-        } catch (_: DateTimeException) { fail(QueryIssue.VALUE) }
+        return Expression.Test(key, value, timeBound = TimeBound.parse(token.value) ?: fail(QueryIssue.VALUE))
     }
     return Expression.Test(key, value, number)
 }
 
-private class Parser(private val words: List<Lexeme>, private val end: Int) {
+private class Parser(private val words: List<Lexeme>, private val end: Int, private val zone: ZoneId) {
     private var at = 0
     private val next get() = words.getOrNull(at)?.symbol
     private fun fail(issue: QueryIssue): Nothing = throw QueryFailure(issue, words.getOrNull(at)?.start ?: end)
@@ -186,7 +243,7 @@ private class Parser(private val words: List<Lexeme>, private val end: Int) {
                 val word = words.getOrNull(at)
                 if (word != null && word.name.equals(Filter.IN.key, ignoreCase = true)) {
                     if (field != null) throw QueryFailure(QueryIssue.FIELD, word.start)
-                    val value = test(word).value
+                    val value = test(word, zone).value
                     field = KeywordField.entries.first { it.key == value }
                     fieldPosition = word.start
                     at++
@@ -209,13 +266,13 @@ private class Parser(private val words: List<Lexeme>, private val end: Int) {
     private fun operand(depth: Int): Expression {
         return when (next) {
             null -> fail(QueryIssue.INCOMPLETE)
-            Symbol.TERM -> test(words[at++])
+            Symbol.TERM -> test(words[at++], zone)
             Symbol.MINUS -> {
                 at++
                 if (next == null) fail(QueryIssue.INCOMPLETE)
                 if (next != Symbol.TERM) fail(QueryIssue.SYNTAX)
                 if (words[at].name.equals(Filter.IN.key, ignoreCase = true)) fail(QueryIssue.FIELD)
-                Expression.Exclude(test(words[at++]))
+                Expression.Exclude(test(words[at++], zone))
             }
             Symbol.OPEN -> {
                 if (depth >= 12) fail(QueryIssue.LIMIT)
@@ -257,6 +314,6 @@ internal fun parseTimelineQuery(raw: String, zone: ZoneId): ParsedQuery {
             }
             false
         }
-        ParsedQuery.Valid(TimelineQuery(Parser(expression, raw.length).expression(), order, zone))
+        ParsedQuery.Valid(TimelineQuery(Parser(expression, raw.length, zone).expression(), order, zone))
     } catch (failure: QueryFailure) { ParsedQuery.Invalid(failure.issue, failure.position) }
 }

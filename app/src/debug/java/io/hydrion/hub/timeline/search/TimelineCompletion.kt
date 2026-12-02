@@ -2,8 +2,19 @@ package io.hydrion.hub.timeline.search
 
 import java.time.ZoneOffset
 
-internal data class QueryCompletion(val start: Int, val end: Int, val text: String) {
+internal data class QueryCompletion(val start: Int, val end: Int, val text: String, val rangeHint: RangeKind? = null) {
     fun applyTo(input: String) = input.replaceRange(start, end, text)
+}
+
+private fun RangeKind.example(fragment: String): String? {
+    if (fragment.isEmpty()) return if (this == RangeKind.ORDINAL) "1..2" else "2025-11-29..2025-11-30"
+    val lower = fragment.removeSuffix("..")
+    if (".." in lower) return null
+    val valid = when (this) {
+        RangeKind.ORDINAL -> fragment.endsWith("..") && positiveOrdinal(lower) != null
+        RangeKind.DATE -> TimeBound.parse(lower) != null
+    }
+    return if (valid) "$lower..$lower" else null
 }
 
 /** Only an explicit choice edits the token underneath the caret. Quotes and surrounding syntax are preserved. */
@@ -32,6 +43,7 @@ internal fun timelineCompletions(input: String, caret: Int, scope: TimelineReadS
     if (caret < start || '"' in input.substring(start, end)) return emptyList()
     val prefix = input.substring(start, caret)
     val colon = prefix.indexOf(':')
+    val qualifier = if (colon >= 0) Filter.named(prefix.substring(0, colon)) else null
     val candidates = if (colon < 0) {
         val named = Filter.named(prefix)
         val keys = Filter.entries.filter { it.key.startsWith(prefix, true) || it == named }.map { it.key + ":" }
@@ -39,19 +51,23 @@ internal fun timelineCompletions(input: String, caret: Int, scope: TimelineReadS
         else keys
     } else {
         val spelling = prefix.substring(0, colon)
-        val field = Filter.named(spelling) ?: return emptyList()
+        val field = qualifier ?: return emptyList()
         val fragment = prefix.substring(colon + 1)
         val values = when (field) {
             Filter.ERROR -> listOf("api", "internal")
             Filter.THREAD -> scope.defaults.map { it.toString() }.sorted() + if (scope.crossThreadRequests) listOf("all") else emptyList()
             else -> field.values
         }
-        if (values.isEmpty() && !spelling.equals(field.key, true)) {
-            listOf(field.key + input.substring(start + colon, end))
+        val names = if (values.isEmpty() && !spelling.equals(field.key, true)) {
+            val canonical = field.key + input.substring(start + colon, end)
+            if (field.rangeKind != null && ".." in canonical && parseTimelineQuery(canonical, ZoneOffset.UTC) is ParsedQuery.Invalid)
+                emptyList() else listOf(canonical)
         } else {
             val aliases = field.aliases.filterKeys { it.startsWith(fragment, true) }.values
             values.filter { it.startsWith(fragment, true) || it in aliases }.map { field.key + ":" + it }
         }
+        val example = if (caret == end) field.rangeKind?.example(fragment) else null
+        if (example == null) names else names + (field.key + ":" + example)
     }
     val current = input.substring(start, end)
     val sortAllowed by lazy {
@@ -64,5 +80,5 @@ internal fun timelineCompletions(input: String, caret: Int, scope: TimelineReadS
         (parseTimelineQuery(example, ZoneOffset.UTC) as? ParsedQuery.Invalid)?.issue != QueryIssue.FIELD
     }
     return candidates.filter { it != current && (!it.startsWith("sort:") || sortAllowed) && (!it.startsWith("in:") || fieldAllowed) }
-        .map { QueryCompletion(start, end, it) }
+        .map { QueryCompletion(start, end, it, if (".." in it) qualifier?.rangeKind else null) }
 }

@@ -109,11 +109,17 @@ The debug search reads display facts from the same immutable field-notes fixture
 | `250` or `keyword:"survey marker 250"` | The earlier reply mentioning marker 250. |
 | `is:event id:250` | The recorded tool proposal. Public event numbers are unique in this fixture thread. |
 | `turn:2 is:generation id:2` | The second version of turn 2. Generation and attempt numbers belong to their parents. |
+| `turn:1..2 gen:1..2 attempt:1` | Facts from the first attempt of either version in turns 1 and 2. |
+| `date:2025-11-29..2025-11-30` | Observations on either calendar day in the display time zone, including the entire last day. |
 | `(type:fc OR type:fco) -state:failed sort:time-desc` | Visit matching tool steps in descending observed time. A proposal and its result can share one visual target. |
 | `in:text (depth OR "survey marker")` | Search the displayed body for either term. |
 | `(depth in:text) OR (depth in:tool_name)` | Visit the thinking step and the `read_sample_depths` proposal. The raw tool result also mentions depth and yields no match. |
 
 Spaces and `AND` join conditions, `OR` joins alternatives, parentheses group them, and a leading minus excludes one term. Exclusion binds first, then conjunction, then alternatives. All conditions in a conjunction apply to one fact before matching visual targets are deduplicated. One top-level `sort:time-asc` or `sort:time-desc` changes navigation order only. Unknown times sort last in either direction. Dates in `before:` and `after:` compare calendar days exclusively in the display time zone. ISO timestamps with offsets compare instants.
+
+`turn:12..20` includes both 12 and 20. The same closed range works for `generation:` (alias `gen:`) and `attempt:` within their existing parents. Both endpoints must be positive 64-bit integers in ascending or equal order. A single number retains its exact meaning. `id:` still accepts only an exact public ordinal.
+
+`date:start..end` requires both endpoints and compares the recorded observation time. A `YYYY-MM-DD` endpoint includes that whole local day, including daylight-saving transitions. An ISO timestamp must have `Z` or a UTC offset and includes that precise instant. The bounds can mix these forms. For example, `date:2025-11-02T01:30:00-04:00..2025-11-02T01:30:00-05:00` includes the hour between two readings of the same New York clock time. A positive range skips facts missing its field. Reversed bounds, overflow and invalid dates produce a query error before any source is read.
 
 One `in:` at the root or inside parentheses scopes all bare words, quoted phrases and `keyword:` terms at that level, including across `OR` and inside unqualified subgroups. `red OR blue in:text` means `in:text (red OR blue)`. Parenthesize branches to use different fields. Conditions such as `is:event` and `id:250` still test the same fact. Each alternative in a scoped expression must require a keyword bound by that scope. A shared keyword joined by `AND` also satisfies this rule. A missing or empty field cannot match even a negated keyword. An isolated, repeated or negated `in:`, unsupported field names and comma-separated field lists yield a query error.
 

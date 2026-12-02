@@ -235,6 +235,44 @@ class OfflineTimelineQueryToolTest {
         assertEquals("function_call_output", literal.getString("type"))
     }
 
+    @Test fun rangesPageBothEndpointFactsInStableOrderAndRecheckGrants() {
+        val raw = "thread:all turn:12..20 date:2026-11-29T10:10:28+01:00..2026-11-29T04:10:30-05:00 " +
+            "(type:fc OR type:fco) sort:time-asc"
+        error(search(raw), "unavailable")
+        error(search("turn:12..20 OR (thread:$b date:2026-11-01..2026-11-30)"), "unavailable")
+        val badRanges = listOf(
+            "天气 OR turn:20..12" to "12", "-gen:1..9223372036854775808" to "9223372036854775808",
+            "is:turn OR date:\"2025-11-01..2025-11-31\"" to "2025-11-31",
+        )
+        for ((query, badEnd) in badRanges) {
+            val response = search(query)
+            error(response, "invalid_query")
+            assertEquals(query.indexOf(badEnd), response.getJSONObject("error").getInt("position"))
+        }
+        assertTrue(reads.isEmpty())
+        assertTrue(loads.isEmpty())
+
+        grantBoth()
+        val expected = listOf(begin.reference, begin.copy(thread = b).reference, end.reference, end.copy(thread = b).reference)
+        var page = search(raw, 1)
+        val cursor = page.getString("next_cursor")
+        for ((index, id) in expected.withIndex()) {
+            assertEquals(4, page.getInt("total"))
+            assertEquals(id, page.hits().single().getString("id"))
+            if (index < expected.lastIndex) page = search(raw, cursor = page.getString("next_cursor"))
+        }
+        assertFalse(page.has("next_cursor"))
+        assertEquals(expected[1], search(raw, cursor = cursor).hits().single().getString("id"))
+        assertTrue(search("turn:13..20 date:2026-11-29..2026-11-30").hits().isEmpty())
+        reads.clear()
+        error(search(raw.replace("12..20", "12..19"), cursor = cursor), "invalid_cursor")
+        policy = TimelineReadScope.current(a)
+        error(search(raw, cursor = cursor), "invalid_cursor")
+        error(get(expected[1], b), "unavailable")
+        assertTrue(reads.isEmpty())
+        assertTrue(details.isEmpty())
+    }
+
     @Test fun fieldNotesProposalAndResultHaveTwoAddressablePagesAndOneUiDestination() {
         val source = FieldNotesSearchSource(fieldNotesObservations("fixture-settings"),
             RuntimeEnvironment.getApplication().resources, ZoneOffset.UTC)

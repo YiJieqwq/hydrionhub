@@ -27,7 +27,7 @@ internal class OfflineTimelineQueryTool(
              "description":"Read visible Timeline facts. Search with a Timeline expression, or get a hit by its returned id and thread_id. The default scope is the current thread. Repeat the same query with next_cursor to continue.",
              "parameters":{"type":"object","additionalProperties":false,"required":["op"],"properties":{
                "op":{"type":"string","enum":["search","get"]},
-               "query":{"type":"string","description":"Required for search, including subsequent pages. Use in:text or in:tool_name to limit a group's keywords to visible text or the recorded tool name. Use has: or no: with exit, code or error to test whether that fact records the field."},
+               "query":{"type":"string","description":"Required for search, including subsequent pages. Use in:text or in:tool_name to limit a group's keywords to visible text or the recorded tool name. Use has: or no: with exit, code or error to test whether that fact records the field. turn, generation (gen), attempt and date accept inclusive start..end ranges. Dates use the display time zone. Timestamps use their UTC offsets."},
                "limit":{"type":"integer","minimum":1,"maximum":20},
                "cursor":{"type":"string"},
                "thread_id":{"type":"string","description":"Thread UUID for get. Omit for the current thread."},

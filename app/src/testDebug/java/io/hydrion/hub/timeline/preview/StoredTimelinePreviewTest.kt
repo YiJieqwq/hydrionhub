@@ -338,7 +338,7 @@ class StoredTimelinePreviewTest {
         tag("page-search-count").assertTextEquals("0/0")
         editor.performTextReplacement("is:evt id:2500")
         tag("page-search-count").assertTextEquals("0/0")
-        editor.performTextReplacement("is:event id:250 OR (id:296 gen:2) sort:time-desc")
+        editor.performTextReplacement("turn:2..3 (is:event id:250 OR (id:296 gen:2)) sort:time-desc")
         awaitTag("page-match:field-v2-reply")
         assertFieldVersion(2)
         tag("page-search-count").assertTextEquals("1/2")
@@ -361,6 +361,7 @@ class StoredTimelinePreviewTest {
         tag("page-search-count").assertTextEquals("0/0")
         tag("page-match:field-units").assertDoesNotExist()
         assertPresenceSearch(editor)
+        assertRangeSearch(editor)
         screen.onNodeWithContentDescription("Clear search").performClick()
         tag("timeline-query-issue").assertDoesNotExist()
         tag("page-search-count").assertTextEquals("19")
@@ -410,6 +411,33 @@ class StoredTimelinePreviewTest {
         editor.performTextReplacement("is:turn OR has:output")
         tag("timeline-query-issue").assertTextEquals(screen.activity.getString(R.string.timeline_query_value))
         tag("page-search-count").assertTextEquals("0/0")
+    }
+
+    private fun assertRangeSearch(editor: SemanticsNodeInteraction) {
+        editor.performTextReplacement("is:turn turn:")
+        screen.onNodeWithText(screen.activity.getString(R.string.timeline_query_ordinal_range_hint)).assertIsDisplayed()
+        tag("timeline-complete:turn:1..2").performClick()
+        editor.assert(hasText("is:turn turn:1..2"))
+        awaitTag("page-match:atlas")
+        tag("page-search-count").assertTextEquals("1/2")
+        screen.onNodeWithContentDescription("Next match").performClick()
+        awaitTag("page-match:field")
+        tag("page-search-count").assertTextEquals("2/2")
+
+        editor.performTextReplacement("is:turn date:")
+        screen.onNodeWithText(screen.activity.getString(R.string.timeline_query_date_range_hint)).assertIsDisplayed()
+        tag("timeline-complete:date:2025-11-29..2025-11-30").assertIsDisplayed()
+        editor.performTextReplacement("is:turn (turn:1..2 OR turn:3) date:2025-11-29T20:23:47+01:00..2025-11-29T19:24:47Z")
+        awaitTag("page-match:atlas")
+        tag("page-search-count").assertTextEquals("1/2")
+        screen.onNodeWithContentDescription("Next match").performClick()
+        awaitTag("page-match:field")
+        tag("page-match:field").assertIsSelected().assertIsDisplayed()
+        editor.performTextReplacement("is:turn OR turn:2..1")
+        tag("timeline-query-issue").assertTextEquals(screen.activity.getString(R.string.timeline_query_value))
+        tag("page-search-count").assertTextEquals("0/0")
+        editor.performTextReplacement("thread:all OR turn:1..2")
+        tag("timeline-query-issue").assertTextEquals(screen.activity.getString(R.string.timeline_query_scope))
     }
 
     private fun saveComparison(output: File) {
