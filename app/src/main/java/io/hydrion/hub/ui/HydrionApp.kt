@@ -377,7 +377,9 @@ private fun Workspace(vm: HubViewModel) {
                                         })
                                         else -> null
                                     },
-                                    pageSearch = search, onSidePage = awayFromChat, returnToChat = { draft ->
+                                    pageSearch = search,
+                                    pageSearchHint = if (search === infoSearch) R.string.thread_info_search_hint else R.string.timeline_search_hint,
+                                    onSidePage = awayFromChat, returnToChat = { draft ->
                                         drawerScope.launch {
                                             if (threadViewport.returningToInput) return@launch
                                             threadViewport.returningToInput = true

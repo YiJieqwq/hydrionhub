@@ -1,5 +1,6 @@
 package io.hydrion.hub.ui.composer
 
+import androidx.annotation.StringRes
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -74,7 +75,7 @@ internal fun AdaptiveComposerField(value: TextFieldValue, style: TextStyle, mult
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PageSearchComposer(search: ThreadPageSearch, totalItems: Int = search.items.size) {
+internal fun PageSearchComposer(search: ThreadPageSearch, @StringRes hintRes: Int, totalItems: Int = search.items.size) {
     val density = LocalDensity.current
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -103,7 +104,7 @@ internal fun PageSearchComposer(search: ThreadPageSearch, totalItems: Int = sear
     val side = lerp(rest, HubStyle.ExpandedChatComposerInset, opened)
     val gap = lerp(ChatFieldMetrics.dockGap(rest, with(density) { nav.toDp() }), 12.25.dp, opened)
     val colors = MaterialTheme.colorScheme
-    val hint = stringResource(R.string.page_search_hint)
+    val hint = stringResource(hintRes)
     val style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, letterSpacing = .1.sp, color = colors.onSurface)
     Box(Modifier.fillMaxWidth().padding(start = side, end = side, bottom = gap)) {
         Surface(Modifier.fillMaxWidth().testTag("composer-capsule").border(.66.dp, HubStyle.ComposerBorder, HubShapes.Large),

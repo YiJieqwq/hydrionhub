@@ -223,6 +223,8 @@ class ContextWindowInteractionTest {
         screen.openConversationInfo()
         val field = tag("page-search-editor")
         val count = tag("page-search-count")
+        screen.onNode(hasText("Search objects") and hasAnyAncestor(hasTestTag("page-search-editor")),
+            useUnmergedTree = true).assertIsDisplayed()
         val parts = screen.onAllNodes(SemanticsMatcher("context categories") {
             it.config.getOrElseNullable(SemanticsProperties.TestTag) { null }?.startsWith("context-part-") == true
         }, useUnmergedTree = true).fetchSemanticsNodes().size
@@ -273,7 +275,7 @@ class ContextWindowInteractionTest {
         screen.onNodeWithContentDescription("Clear search").performTouchInput { click() }
         count.assertTextEquals("54")
         assertEquals("", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
-        screen.onNode(hasText("Search tools/items") and hasAnyAncestor(hasTestTag("page-search-editor")),
+        screen.onNode(hasText("Search items") and hasAnyAncestor(hasTestTag("page-search-editor")),
             useUnmergedTree = true).assertIsDisplayed()
         tag("thread-timeline-list").performScrollToIndex(3)
         screen.onNodeWithText("Journal day 4", useUnmergedTree = true).assertIsDisplayed()

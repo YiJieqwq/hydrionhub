@@ -1,6 +1,8 @@
 <resources>
     <string name="timeline_preview_turn_number">Turn %1$d</string>
-    <string name="timeline_preview_elapsed_time">%1$dh %2$dm %3$d.%4$02ds</string>
+    <string name="timeline_preview_elapsed_seconds">%1$d.%2$02ds</string>
+    <string name="timeline_preview_elapsed_minutes">%1$dm %2$s</string>
+    <string name="timeline_preview_elapsed_hours">%1$dh %2$dm %3$s</string>
     <plurals name="timeline_preview_steps">
         <item quantity="one">%d step</item>
         <item quantity="other">%d steps</item>
@@ -16,6 +18,7 @@
     <string name="timeline_preview_attempt">Connection attempt %1$d</string>
     <string name="timeline_preview_steer">Additional input</string>
     <string name="timeline_preview_input">User input</string>
+    <string name="timeline_preview_shared_input">Shared input</string>
     <string name="timeline_preview_tool">Tool call</string>
     <string name="timeline_preview_other">Recorded item</string>
     <string name="timeline_preview_untitled">Untitled turn</string>

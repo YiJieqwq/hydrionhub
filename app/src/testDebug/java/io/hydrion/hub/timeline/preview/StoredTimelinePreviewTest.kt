@@ -24,6 +24,7 @@ import org.robolectric.annotation.SQLiteMode
 import java.io.File
 import java.text.SimpleDateFormat
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.Date
 import java.util.Locale
@@ -87,16 +88,33 @@ class StoredTimelinePreviewTest {
 
     private fun fieldHeader(): List<Int> {
         val header = hasAnyAncestor(hasTestTag("preview-toggle:field"))
-        val date = SimpleDateFormat("yy-MM-dd HH:mm:ss", Locale.US).format(Date.from(Instant.parse("2025-11-29T19:24:47Z")))
+        val date = SimpleDateFormat("yy-MM-dd HH:mm:ss 'UTC'XXX", Locale.US)
+            .format(Date.from(Instant.parse("2025-11-29T19:24:47Z"))).replace("UTCZ", "UTC+00:00")
         fun textBounds(text: String) = screen.onNode(header and hasText(text), useUnmergedTree = true)
             .assertIsDisplayed().fetchSemanticsNode().boundsInWindow.roundToIntRect()
         val number = textBounds("Turn 2")
         val stamp = textBounds(date)
         val prompt = textBounds("Survey the tidal pools")
-        val facts = textBounds("Elapsed 0h 0m 20.00s 4 steps — tokens")
+        val facts = textBounds("Elapsed 20.00s 4 steps — tokens")
+        val selector = textBounds("1/2")
         assertEquals(number.top, stamp.top)
         assertTrue(number.right <= stamp.left && number.bottom < prompt.top && prompt.bottom < facts.top)
+        assertTrue(facts.right <= selector.left && facts.bottom > selector.top && selector.bottom > facts.top)
         return listOf(stamp.left, prompt.top - number.top, facts.top - number.top)
+    }
+
+    private fun assertFieldVersion(selected: Int) {
+        val field = hasAnyAncestor(hasTestTag("preview-card:field"))
+        screen.onNode(field and hasText("$selected/2"), useUnmergedTree = true).assertIsDisplayed()
+        val previous = screen.onNodeWithContentDescription(screen.activity.getString(R.string.turn_previous))
+        val next = screen.onNodeWithContentDescription(screen.activity.getString(R.string.turn_next))
+        if (selected == 1) {
+            previous.assertIsNotEnabled()
+            next.assertIsEnabled()
+        } else {
+            previous.assertIsEnabled()
+            next.assertIsNotEnabled()
+        }
     }
 
     @Test fun storedTurnsKeepTheirKeysSearchTargetsAndMeasuredRailsAcrossPages() {
@@ -104,15 +122,29 @@ class StoredTimelinePreviewTest {
         tag("preview-card:atlas").assertDoesNotExist()
         tag("preview-opening:field").assertDoesNotExist()
         tag("preview-opening:sketch").assertDoesNotExist()
-        tag("page-search-count").assertTextEquals("18")
+        tag("page-search-count").assertTextEquals("19")
+        screen.onNode(hasText("Search items") and hasAnyAncestor(hasTestTag("page-search-editor")),
+            useUnmergedTree = true).assertIsDisplayed()
+        screen.onNode(hasText("1/1") and hasAnyAncestor(hasTestTag("preview-card:sketch")), useUnmergedTree = true).assertDoesNotExist()
         val foldedHeader = fieldHeader()
+        val previous = screen.onNodeWithContentDescription(screen.activity.getString(R.string.turn_previous))
+        val next = screen.onNodeWithContentDescription(screen.activity.getString(R.string.turn_next))
+        assertFieldVersion(1)
+        next.performTouchInput { click() }
+        assertFieldVersion(2)
+        tag("preview-toggle:field").assert(hasStateDescription(screen.activity.getString(R.string.turn_collapsed)))
+        previous.performTouchInput { click() }
+        assertFieldVersion(1)
         screen.onNodeWithText("Both pools are shallow.", substring = true).assertDoesNotExist()
         screen.onNodeWithText("The western pool drains first.").assertDoesNotExist()
         tag("preview-metrics:sketch").assertTextEquals("Elapsed — — steps — tokens")
         val res = screen.activity.resources
-        assertEquals("1h 2m 3.45s", res.elapsedTime(3_723_450))
-        assertEquals("1h 0m 0.00s", res.elapsedTime(3_599_995))
-        assertEquals("0h 0m 0.00s", res.elapsedTime(0))
+        for ((ms, expected) in mapOf(0L to "0.00s", 8_250L to "8.25s", 59_994L to "59.99s",
+            59_995L to "1m 0.00s", 60_000L to "1m 0.00s", 68_250L to "1m 8.25s",
+            3_599_994L to "59m 59.99s", 3_599_995L to "1h 0m 0.00s", 3_600_000L to "1h 0m 0.00s",
+            3_608_250L to "1h 0m 8.25s", 3_723_450L to "1h 2m 3.45s")) {
+            assertEquals("Elapsed $ms ms", expected, res.elapsedTime(ms))
+        }
         val zero = RailTime("same", 10)
         assertEquals(0L, recordedMillis(zero, zero))
         assertNull(recordedMillis(zero, null))
@@ -124,16 +156,22 @@ class StoredTimelinePreviewTest {
             val zh = screen.activity.createConfigurationContext(config).resources
             StoredTurnPreview.open(directory).use { recorded ->
                 val turn = recorded.windowAt("field", 1, zh, ZoneOffset.UTC).single()
-                assertEquals("25-11-29 19:24:47", turn.labels.stamp)
+                assertEquals("25-11-29 19:24:47 UTC+00:00", turn.labels.stamp)
+                fun stamp(iso: String, zone: String) =
+                    turn.turn.copy(observedAtMs = Instant.parse(iso).toEpochMilli()).startStamp(ZoneId.of(zone))
+                assertEquals("26-12-02 09:10:28 UTC+08:00", stamp("2026-12-02T01:10:28Z", "Asia/Shanghai"))
+                // Both instants have the same wall time on the fall-back morning.
+                assertEquals("25-11-02 01:10:28 UTC-04:00", stamp("2025-11-02T05:10:28Z", "America/New_York"))
+                assertEquals("25-11-02 01:10:28 UTC-05:00", stamp("2025-11-02T06:10:28Z", "America/New_York"))
+                assertEquals("—", turn.turn.copy(origin = Origin.RECOVERY).startStamp(ZoneOffset.UTC))
+                assertEquals("—", turn.turn.copy(observedAtMs = -1).startStamp(ZoneOffset.UTC))
+                assertEquals("70-01-01 00:00:00 UTC+00:00", turn.turn.copy(observedAtMs = 0).startStamp(ZoneOffset.UTC))
                 assertEquals("第 2 轮", turn.title(zh))
-                assertEquals("用时 0时 0分 20.00秒 4 步 — 词元", turn.metrics(zh))
-            }
-            ThreadTimeline.open(directory).use { recorder ->
-                recorder.append(listOf(
-                    Observation("late-turn", TimelineFact.Turn, 900_000),
-                    Observation("late-version", TimelineFact.Generation("field"), 900_000),
-                    Observation("late-input", TimelineFact.Input("late-version", "After the watermark"), 900_000),
-                ))
+                assertEquals("用时 20.00秒 4 步 — 词元", turn.metrics(zh))
+                assertEquals("1分 8.25秒", zh.elapsedTime(68_250))
+                assertEquals("1时 0分 8.25秒", zh.elapsedTime(3_608_250))
+                assertEquals("搜索对象", zh.getString(R.string.thread_info_search_hint))
+                assertEquals("搜索条目", zh.getString(R.string.timeline_search_hint))
             }
         }
         val folded = capture()
@@ -167,19 +205,44 @@ class StoredTimelinePreviewTest {
         assertTick("preview-end:field", false, opened)
         assertJoin(opened, "field", "sketch")
         assertEquals(foldedHeader, fieldHeader())
-        val steps = listOf("field-thought", "field-call", "field-reply", "field-v2-reply").map { bounds("preview-step:$it") }
+        val steps = listOf("field-thought", "field-call", "field-reply").map { bounds("preview-step:$it") }
         assertTrue(steps.zipWithNext().all { (a, b) -> a.bottom <= b.top })
+        tag("preview-step:field-v2-reply").assertDoesNotExist()
         tag("preview-step:field-function").assertDoesNotExist()
         tag("preview-step:field-execution").assertDoesNotExist()
         val steer = screen.onNodeWithText("Include the north inlet.", useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
         val reconnect = screen.onNodeWithText("Connection attempt 2", useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
         assertTrue("Late-written steer is displayed at its observed time", steer.bottom <= reconnect.top)
-        for (label in listOf("Selected version 1", "Version 2", "Connection attempt 2",
-            "The western pool drains first.", "Include the north inlet.", "read_sample_depths")) {
+        for (label in listOf("Connection attempt 2", "Shared input", "Use metric units.", "Include the north inlet.", "read_sample_depths")) {
             screen.onNode(hasAnyAncestor(hasTestTag("preview-card:field")) and hasText(label), useUnmergedTree = true).assertIsDisplayed()
         }
+        screen.onNodeWithText("The western pool drains first.").assertDoesNotExist()
         screen.onAllNodes(hasAnyAncestor(hasTestTag("preview-card:field")) and hasText("Connection attempt 1"),
-            useUnmergedTree = true).assertCountEquals(2)
+            useUnmergedTree = true).assertCountEquals(1)
+        next.performTouchInput { click() }
+        assertFieldVersion(2)
+        tag("preview-step:field-v2-reply").assertIsDisplayed()
+        for (other in listOf("field-call", "field-thought", "field-reply")) tag("preview-step:$other").assertDoesNotExist()
+        for (other in listOf("Include the north inlet.", "Connection attempt 2", "Version 2")) {
+            screen.onNodeWithText(other, useUnmergedTree = true).assertDoesNotExist()
+        }
+        for (visible in listOf("Survey the tidal pools", "Shared input", "Use metric units.", "Compare the two sites in one sentence.",
+            "The western pool drains first.")) {
+            screen.onNode(hasAnyAncestor(hasTestTag("preview-card:field")) and hasText(visible), useUnmergedTree = true).assertIsDisplayed()
+        }
+        // Browsing does not change the saved version. A later commit does not enter this screen's read horizon.
+        runBlocking {
+            StoredTurnPreview.open(directory).use { reopened ->
+                assertEquals("field-v1", reopened.windowAt("field", 1, res, ZoneOffset.UTC).single().recordedGeneration)
+            }
+            ThreadTimeline.open(directory).use { recorder ->
+                recorder.append(listOf(
+                    Observation("late-turn", TimelineFact.Turn, 900_000),
+                    Observation("late-version", TimelineFact.Generation("field"), 900_000),
+                    Observation("late-input", TimelineFact.Input("late-version", "After the watermark"), 900_000),
+                ))
+            }
+        }
         folded.recycle()
         opened.recycle()
         tag("preview-toggle:field").performClick()
@@ -189,17 +252,31 @@ class StoredTimelinePreviewTest {
         awaitTag("page-match:atlas")
         tag("page-match:atlas").assertIsDisplayed()
         tag("preview-newer").assertIsDisplayed()
+        tag("preview-card:field").assertDoesNotExist()
+        editor.performTextReplacement("Turn 2")
+        awaitTag("page-match:field")
+        assertFieldVersion(2)
         editor.performTextReplacement("Turn 3")
         awaitTag("page-match:sketch")
         tag("page-match:sketch").assertIsDisplayed()
-        tag("preview-older").assertIsDisplayed()
         editor.performTextReplacement("sample_depths")
         awaitTag("page-match:field-call")
         tag("page-match:field-call").assertIsDisplayed()
+        assertFieldVersion(1)
         tag("page-search-count").assertTextEquals("1/1")
         tag("preview-older").performClick()
         awaitTag("preview-opening:atlas")
         tag("page-match:field-call").assertIsSelected().assertIsDisplayed()
+        assertFieldVersion(1)
+        editor.performTextReplacement("western pool drains")
+        awaitTag("page-match:field-v2-reply")
+        tag("page-match:field-v2-reply").assertIsSelected().assertIsDisplayed()
+        assertFieldVersion(2)
+        editor.performTextReplacement("Use metric units")
+        awaitTag("page-match:field-units")
+        tag("page-match:field-units").assertIsSelected().assertIsDisplayed()
+        tag("page-search-count").assertTextEquals("1/1")
+        assertFieldVersion(2)
         screen.onNode(hasAnyAncestor(hasTestTag("preview-card:field")) and hasText("Turn 2"),
             useUnmergedTree = true).assertIsDisplayed()
         tag("preview-card:late-turn").assertDoesNotExist()
@@ -225,10 +302,16 @@ class StoredTimelinePreviewTest {
         screen.onNodeWithContentDescription("Next match").performClick()
         awaitTag("page-match:field-v1")
         tag("page-search-count").assertTextEquals("2/4")
+        assertFieldVersion(1)
+        screen.onNodeWithContentDescription("Next match").performClick()
+        awaitTag("page-match:field-v2")
+        assertFieldVersion(2)
+        screen.onNodeWithContentDescription("Previous match").performClick()
+        awaitTag("page-match:field-v1")
         screen.onNodeWithContentDescription("Previous match").performClick()
         awaitTag("page-match:atlas-v1")
         screen.onNodeWithContentDescription("Clear search").performClick()
-        tag("page-search-count").assertTextEquals("18")
+        tag("page-search-count").assertTextEquals("19")
         System.getenv("HYDRION_TIMELINE_PREVIEW_DIR")?.let { saveComparison(File(it)) }
     }
 
@@ -239,19 +322,21 @@ class StoredTimelinePreviewTest {
                 toggle.performClick()
         }
         tag("preview-turn-list").performScrollToIndex(0)
+        assertFieldVersion(1)
         val folded = capture()
         tag("preview-toggle:field").performClick()
         val opened = capture()
-        val comparison = Bitmap.createBitmap(folded.width + opened.width, opened.height, Bitmap.Config.ARGB_8888)
-        Canvas(comparison).apply {
-            drawBitmap(folded, 0f, 0f, null)
-            drawBitmap(opened, folded.width.toFloat(), 0f, null)
-        }
+        screen.onNodeWithContentDescription(screen.activity.getString(R.string.turn_next)).performTouchInput { click() }
+        assertFieldVersion(2)
+        tag("preview-step:field-v2-reply").assertIsDisplayed()
+        val frames = listOf(folded, opened, capture())
+        val comparison = Bitmap.createBitmap(folded.width * frames.size, folded.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(comparison)
+        frames.forEachIndexed { index, frame -> canvas.drawBitmap(frame, (index * frame.width).toFloat(), 0f, null) }
         File(output, "hydrion-timeline-sqlite-preview.png").outputStream().use {
             check(comparison.compress(Bitmap.CompressFormat.PNG, 100, it))
         }
-        folded.recycle()
-        opened.recycle()
+        frames.forEach { it.recycle() }
         comparison.recycle()
     }
 }

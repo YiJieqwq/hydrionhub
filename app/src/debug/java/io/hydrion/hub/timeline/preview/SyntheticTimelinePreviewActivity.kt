@@ -77,6 +77,7 @@ internal suspend fun seedPreviewTimeline(parent: File): File {
     ThreadTimeline.create(parent, "tidal-notes", settings).use { store ->
         val firstInput = "Choose a site for the survey"
         val fieldInput = "Survey the tidal pools"
+        val units = "Use metric units."
         val secondInput = "Compare the two sites in one sentence."
         val revision = store.initialSettings
         store.append(listOf(
@@ -108,6 +109,8 @@ internal suspend fun seedPreviewTimeline(parent: File): File {
                 base + 63_000), Origin.PROVIDER),
             event("field-call", 63_000, Fact.ToolProposed("field-response", "sample", "read_sample_depths"), Origin.PROVIDER),
             event("field-execution", 63_000, Fact.ToolExecution("field-call")),
+            event("field-units", 64_000, Fact.Input("field-v1", units, steer = true)),
+            event("field-units-applied", 64_000, Fact.SteerAppliedToResponse("field-units", "field-response"), Origin.PROVIDER),
             event("field-attempt2", 70_000, Fact.Attempt("field-v1")),
             event("field-resend", 70_000, Fact.Dispatch("field-request", "field-attempt2", revision, listOf(InputSlice("field-input", fieldInput)))),
             event("field-resumed", 70_000, Fact.Response("field-resend", "survey-response"), Origin.PROVIDER),
@@ -124,7 +127,8 @@ internal suspend fun seedPreviewTimeline(parent: File): File {
             event("field-v2-request", 77_000, Fact.Request("field-v2")),
             event("field-v2-attempt", 77_000, Fact.Attempt("field-v2")),
             event("field-v2-send", 77_000, Fact.Dispatch("field-v2-request", "field-v2-attempt",
-                revision, listOf(InputSlice("field-v2-input", secondInput)))),
+                revision, listOf(InputSlice("field-input", fieldInput), InputSlice("field-units", units),
+                    InputSlice("field-v2-input", secondInput)))),
             event("field-v2-response", 77_000, Fact.Response("field-v2-send", "alternate-response"), Origin.PROVIDER),
             event("field-v2-reply", 77_000, Fact.ItemBegin("field-v2-response", "reply", "field-v2-input", ItemType.TEXT), Origin.PROVIDER),
             event("field-v2-end", 80_000, Fact.ItemEnd("field-v2-response", "reply", Outcome.COMPLETED,

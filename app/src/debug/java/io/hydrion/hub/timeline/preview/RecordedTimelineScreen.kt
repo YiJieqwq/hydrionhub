@@ -41,6 +41,7 @@ import io.hydrion.hub.ui.PageSearchItem
 import io.hydrion.hub.ui.composer.PageSearchComposer
 import io.hydrion.hub.ui.pageSearchTarget
 import io.hydrion.hub.ui.rememberThreadPageSearch
+import io.hydrion.hub.ui.messages.ReplyVersionSwitcher
 import io.hydrion.hub.ui.messages.replyToolIcon
 import io.hydrion.hub.ui.theme.HubShapes
 import kotlinx.coroutines.CancellationException
@@ -52,7 +53,7 @@ private sealed interface WindowRequest {
     data object Latest : WindowRequest
     data object Idle : WindowRequest
     data class Page(val edge: Long, val older: Boolean) : WindowRequest
-    data class Match(val item: PageSearchItem, val visit: Int) : WindowRequest
+    data class Match(val item: PageSearchItem, val visit: Int, val needle: String) : WindowRequest
 }
 
 @Composable
@@ -62,6 +63,8 @@ internal fun RecordedTimelineScreen(snapshot: StoredTurnPreview) = key(snapshot,
     val search = rememberThreadPageSearch()
     val list = rememberLazyListState()
     var cards by remember { mutableStateOf(emptyList<StoredTurnCard>()) }
+    // Keep browsing choices outside lazy items and replacement page windows. The snapshot stays read-only.
+    val versionByTurn = remember { mutableStateMapOf<String, String>() }
     var request by remember { mutableStateOf<WindowRequest>(WindowRequest.Latest) }
     var failed by remember { mutableStateOf(false) }
     var indexed by remember { mutableStateOf(false) }
@@ -76,8 +79,8 @@ internal fun RecordedTimelineScreen(snapshot: StoredTurnPreview) = key(snapshot,
         }
     }
     val match = search.current
-    LaunchedEffect(match?.id, search.visit) {
-        if (match != null) request = WindowRequest.Match(match, search.visit)
+    LaunchedEffect(match?.id, search.visit, search.needle) {
+        if (match != null) request = WindowRequest.Match(match, search.visit, search.needle)
         else if (request is WindowRequest.Match)
             request = if (cards.isEmpty()) WindowRequest.Latest else WindowRequest.Idle
     }
@@ -95,8 +98,11 @@ internal fun RecordedTimelineScreen(snapshot: StoredTurnPreview) = key(snapshot,
                     val id = action.item.turn ?: return@LaunchedEffect
                     if (cards.none { it.turn.id == id }) cards = snapshot.windowAt(id, pageSize, resources, zone)
                     val index = cards.indexOfFirst { it.turn.id == id }
+                    val card = cards.getOrNull(index) ?: return@LaunchedEffect
+                    val current = versionByTurn[id] ?: card.recordedGeneration
+                    card.generationForMatch(action.item.id, current)?.let { versionByTurn[id] = it }
                     // Position on the layout that consumes the new keys, even when replacing the whole window.
-                    if (index >= 0 && list.layoutInfo.visibleItemsInfo.none { it.key == id }) list.requestScrollToItem(index)
+                    if (list.layoutInfo.visibleItemsInfo.none { it.key == id }) list.requestScrollToItem(index)
                 }
             }
         } catch (cancel: CancellationException) { throw cancel }
@@ -132,17 +138,19 @@ internal fun RecordedTimelineScreen(snapshot: StoredTurnPreview) = key(snapshot,
                 items(cards, key = { it.turn.id }) { card ->
                     val id = card.turn.id
                     var expanded by rememberSaveable(id) { mutableStateOf(false) }
-                    val target = match?.takeIf { it.turn == id && it.id != id }
-                    if (target != null) LaunchedEffect(target.id, search.visit) { expanded = true }
+                    val version = versionByTurn[id] ?: card.recordedGeneration
+                    val target = match?.takeIf { it.turn == id && it.id != id && it.id !in card.generations }
+                    if (target != null) LaunchedEffect(target.id, search.visit, search.needle) { expanded = true }
                     val dividers = turnDividers(id == snapshot.firstId, card.outcome)
                     Column(Modifier.fillMaxWidth().railSpine(dividers.opening != null, id == snapshot.lastId)) {
                         dividers.opening?.let { DividerTick(it, "preview-opening:$id") }
-                        PreviewTurnCard(card, expanded) { expanded = !expanded }
+                        PreviewTurnCard(card, expanded, version,
+                            onSelect = { versionByTurn[id] = card.generations[it] }, toggle = { expanded = !expanded })
                         DividerTick(dividers.closing, "preview-end:$id")
                     }
                 }
             }
-            PageSearchComposer(search, totalItems = snapshot.searchCount)
+            PageSearchComposer(search, R.string.timeline_search_hint, totalItems = snapshot.searchCount)
         }
     }
 }
@@ -198,12 +206,14 @@ private fun DividerTick(stroke: DividerStroke, tag: String) {
 }
 
 @Composable
-private fun PreviewTurnCard(card: StoredTurnCard, expanded: Boolean, toggle: () -> Unit) {
+private fun PreviewTurnCard(card: StoredTurnCard, expanded: Boolean, version: String?, onSelect: (Int) -> Unit, toggle: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val style = MaterialTheme.typography
     val id = card.turn.id
     val status = stringResource(if (expanded) R.string.turn_expanded else R.string.turn_collapsed)
     val resources = LocalContext.current.resources
+    val multipleVersions = card.generations.size > 1
+    val versionTarget = if (version != null) Modifier.pageSearchTarget(version) else Modifier
     val missingTokens = stringResource(R.string.timeline_preview_unreported_tokens)
     val timeStatus = remember(card) { turnRail(card.start, card.end, card.phases, 1.0) as? TurnRail.Unavailable }
     val timingDescription = if (timeStatus != null) stringResource(if (timeStatus == TurnRail.Unavailable.OVERLAP)
@@ -214,7 +224,7 @@ private fun PreviewTurnCard(card: StoredTurnCard, expanded: Boolean, toggle: () 
             Box(Modifier.fillMaxWidth().testTag("preview-toggle:$id").clickable(role = Role.Button, onClick = toggle)
                 .semantics { stateDescription = status }.padding(horizontal = 14.dp, vertical = 12.dp)) {
                 Column(Modifier.fillMaxWidth().pageSearchTarget(id), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    Row(Modifier.fillMaxWidth().then(if (multipleVersions) Modifier else versionTarget), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(card.title(resources), Modifier.weight(1f).semantics { heading() },
                             color = colors.onSurfaceVariant, style = style.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -225,16 +235,23 @@ private fun PreviewTurnCard(card: StoredTurnCard, expanded: Boolean, toggle: () 
                     Text(card.labels.heading, color = colors.onSurface, style = style.bodyLarge, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
                     val metrics = card.metrics(resources)
-                    Text(metrics, Modifier.testTag("preview-metrics:$id").semantics {
-                        contentDescription = listOfNotNull(metrics, missingTokens, timingDescription).joinToString(". ")
-                    }, color = colors.onSurfaceVariant, style = style.bodySmall.copy(fontFeatureSettings = "tnum"))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(metrics, Modifier.weight(1f).testTag("preview-metrics:$id").semantics {
+                            contentDescription = listOfNotNull(metrics, missingTokens, timingDescription).joinToString(". ")
+                        }, color = colors.onSurfaceVariant, style = style.bodySmall.copy(fontFeatureSettings = "tnum"))
+                        if (multipleVersions && version != null) {
+                            ReplyVersionSwitcher(card.generations.indexOf(version), card.generations.size, versionTarget, onSelect = onSelect)
+                        }
+                    }
                 }
             }
             if (expanded) Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 HorizontalDivider(color = colors.outlineVariant)
-                for (line in card.labels.lines) key(line.id) {
-                    StepLine(card, line)
+                for (line in card.labels.lines) {
+                    // Generation records are represented by the summary's version control.
+                    if (line.id != version && line.visibleIn(version)) key(line.id) { StepLine(card, line) }
                 }
             }
         }

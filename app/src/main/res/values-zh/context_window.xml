@@ -1,5 +1,6 @@
 <resources>
-    <string name="page_search_hint">搜索工具/条目</string>
+    <string name="thread_info_search_hint">搜索对象</string>
+    <string name="timeline_search_hint">搜索条目</string>
     <string name="page_search_previous">上一个匹配项</string>
     <string name="page_search_next">下一个匹配项</string>
     <string name="page_search_clear">清空搜索</string>

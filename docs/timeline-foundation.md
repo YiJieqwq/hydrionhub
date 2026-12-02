@@ -70,19 +70,26 @@ Markers have no duration.
 
 The private debug activity `SyntheticTimelinePreviewActivity` creates three synthetic
 turns in a temporary cache directory and opens a read-only connection at one committed
-sequence. Both card states show the absolute turn number, local start date and time,
-original input and summary. Elapsed time uses comparable monotonic turn endpoints.
+sequence. Both card states show the absolute turn number, local start date and time
+with the UTC offset at that instant, original input and turn summary. Elapsed time
+uses comparable monotonic turn endpoints and displays hundredths of a second,
+adding minutes and hours as needed after rounding.
 The count covers recorded reasoning, tool and reply steps, plus other recorded stream items.
 In a response with named tool proposals the argument stream adds no extra step. Versions,
-reconnects and later user inputs are searchable annotations. The detail rows use observation
-time with sequence as the tie-breaker. Format 1 does not record a token receipt, so the
+reconnects and later user inputs remain searchable. The chat reply version switcher
+appears on multi-generation turns. Opening a turn shows the selected generation's
+steps in observation order, with sequence as the tie-breaker. A later input also
+appears on another generation when a recorded dispatch in the same turn explicitly
+references it. Search can reveal any recorded version. Paging retains the local
+selection, and browsing leaves the recorded selection intact. The summary and rail
+continue to describe the whole turn. Format 1 does not record a token receipt, so the
 preview shows an em dash. Paging, search and card expansion share the same snapshot.
 The activity accepts no external thread or path. The regular conversation
-screen continues to use its existing history. To view the two rendered states offline,
+screen continues to use its existing history. To view the rendering offline,
 set `HYDRION_TIMELINE_PREVIEW_DIR` to an existing directory and run
 `:app:testDebugUnitTest --tests '*StoredTimelinePreviewTest'`. The test saves the
-two native frames in `hydrion-timeline-sqlite-preview.png`. The saved comparison
-shows the same middle turn collapsed on the left and expanded on the right.
+three native frames in `hydrion-timeline-sqlite-preview.png`. They show the same
+middle turn folded, expanded on its first version and expanded on its second version.
 [Open the native Android test frames](previews/hydrion-timeline-sqlite-preview.png).
 
 The preview independently follows the persistent three-row header and the step list

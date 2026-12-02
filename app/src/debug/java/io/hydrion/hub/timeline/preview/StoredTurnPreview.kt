@@ -18,23 +18,30 @@ import java.util.Locale
 
 internal enum class PhaseInk { REASONING, TOOL, TEXT, OTHER }
 internal data class CardLine(
-    val id: String, val label: String, val body: String = "",
+    val id: String, val generation: String?, val label: String, val body: String = "",
     val stepInk: PhaseInk? = null, val phase: RecordedPhase? = null,
+    val inputAlsoUsedBy: Set<String> = emptySet(),
 ) {
     fun searchableText() = if (body.isEmpty()) label else "$label $body"
+    fun visibleIn(version: String?) = generation == null || generation == version || version in inputAlsoUsedBy
 }
 internal data class TurnLabels(
     val heading: String, val stamp: String, val lines: List<CardLine>,
 )
 internal data class StoredTurnCard(
     val turn: EventHead, val labels: TurnLabels, val start: RailTime?, val end: RailTime?,
-    val outcome: Outcome?,
+    val outcome: Outcome?, val generations: List<String>, val recordedGeneration: String?,
 ) {
     val phases = labels.lines.mapNotNull { it.phase }
     val inks = labels.lines.associate { it.id to it.stepInk }
     private val stepCount = labels.lines.count { it.stepInk != null }
 
     fun title(resources: Resources) = resources.getString(R.string.timeline_preview_turn_number, turn.number)
+
+    fun generationForMatch(event: String, current: String?): String? {
+        val line = labels.lines.firstOrNull { it.id == event } ?: return current
+        return if (line.visibleIn(current)) current else line.generation
+    }
 
     fun metrics(resources: Resources): String {
         val elapsed = recordedMillis(start, end)?.let { resources.elapsedTime(it) } ?: "—"
@@ -55,11 +62,19 @@ internal fun recordedMillis(start: RailTime?, end: RailTime?): Long? {
 internal fun Resources.elapsedTime(millis: Long): String {
     require(millis >= 0)
     val hundredths = millis / 10 + if (millis % 10 >= 5) 1 else 0
-    return getString(R.string.timeline_preview_elapsed_time, hundredths / 360_000, hundredths / 6_000 % 60,
-        hundredths / 100 % 60, hundredths % 100)
+    val seconds = getString(R.string.timeline_preview_elapsed_seconds, hundredths / 100 % 60, hundredths % 100)
+    val minutes = hundredths / 6_000
+    return when {
+        minutes >= 60 -> getString(R.string.timeline_preview_elapsed_hours, minutes / 60, minutes % 60, seconds)
+        minutes > 0 -> getString(R.string.timeline_preview_elapsed_minutes, minutes, seconds)
+        else -> seconds
+    }
 }
 private const val visibleKinds = "'INPUT','GENERATION','ATTEMPT','ITEM_BEGIN','TOOL_PROPOSED'"
-private val stampFormat = DateTimeFormatter.ofPattern("yy-MM-dd HH:mm:ss", Locale.ROOT)
+private val stampFormat = DateTimeFormatter.ofPattern("yy-MM-dd HH:mm:ss 'UTC'xxxxx", Locale.ROOT)
+
+internal fun EventHead.startStamp(zone: ZoneId): String =
+    if (origin == Origin.RECOVERY || observedAtMs < 0) "—" else stampFormat.withZone(zone).format(Instant.ofEpochMilli(observedAtMs))
 
 /** Debug-only view of one immutable read horizon. There is no writer, transport or tool in this API. */
 internal class StoredTurnPreview private constructor(
@@ -119,6 +134,18 @@ internal class StoredTurnPreview private constructor(
             buildList { while (rows.moveToNext()) add(rows.stored()) }
         }
 
+    // A reused input can also appear in another version only when a recorded dispatch
+    // in this turn explicitly references it. No provider payloads or input bodies are read here.
+    private fun reusedInputs(turn: String): Map<String, Set<String>> {
+        val versions = mutableMapOf<String, MutableSet<String>>()
+        db.query("""SELECT DISTINCT i.eid, d.gen FROM evt d JOIN sent_ref r ON r.dispatch=d.eid
+            JOIN evt i ON i.eid=r.event_id WHERE d.turn=? AND d.kind='DISPATCH' AND d.seq<=?
+            AND i.kind='INPUT' AND i.turn=d.turn AND i.gen<>d.gen AND i.seq<=?""", turn, at, at).use { rows ->
+            while (rows.moveToNext()) versions.getOrPut(rows.getString(0)) { mutableSetOf() }.add(rows.getString(1))
+        }
+        return versions
+    }
+
     private fun itemEnd(begin: Stored) = db.query("""SELECT * FROM evt WHERE kind='ITEM_END'
         AND parent=? AND subject=? AND seq<=? ORDER BY CASE origin WHEN 'PROVIDER' THEN 0 WHEN 'CLIENT' THEN 1 ELSE 2 END,
         seq DESC LIMIT 1""", begin.head.parent!!, begin.subject!!, at).use { if (it.moveToFirst()) it.stored() else null }
@@ -128,7 +155,9 @@ internal class StoredTurnPreview private constructor(
         val firstInput = rows.firstOrNull { it.head.kind == FactKind.INPUT && !it.data.getBoolean("steer") }
             ?: rows.firstOrNull { it.head.kind == FactKind.INPUT }
         val title = displayText(firstInput?.data?.optional("text")).ifBlank { resources.getString(R.string.timeline_preview_untitled) }
-        val stamp = stampFormat.withZone(zone).format(Instant.ofEpochMilli(head.observedAtMs))
+        val stamp = head.startStamp(zone)
+        val generations = rows.filter { it.head.kind == FactKind.GENERATION }.map { it.head.id }
+        val sharedInputs = if (generations.size > 1) reusedInputs(head.id) else emptyMap()
         val selected = db.query("""SELECT gen FROM evt WHERE turn=? AND kind IN ('GENERATION','GENERATION_SELECTED')
             AND seq<=? ORDER BY seq DESC LIMIT 1""", head.id, at).use { if (it.moveToFirst()) it.getString(0) else null }
         val calls = rows.filter { it.head.kind == FactKind.TOOL_PROPOSED }.map { it.head.parent }.toSet()
@@ -137,15 +166,21 @@ internal class StoredTurnPreview private constructor(
                 val e = row.head
                 when (e.kind) {
                     FactKind.INPUT -> if (e.id != firstInput?.head?.id) {
-                        val label = if (row.data.getBoolean("steer")) R.string.timeline_preview_steer else R.string.timeline_preview_input
-                        add(CardLine(e.id, resources.getString(label), displayText(row.data.getString("text"))))
+                        val reusedBy = sharedInputs[e.id].orEmpty()
+                        val label = when {
+                            reusedBy.isNotEmpty() -> R.string.timeline_preview_shared_input
+                            row.data.getBoolean("steer") -> R.string.timeline_preview_steer
+                            else -> R.string.timeline_preview_input
+                        }
+                        add(CardLine(e.id, e.generation, resources.getString(label), displayText(row.data.getString("text")),
+                            inputAlsoUsedBy = reusedBy))
                     }
                     FactKind.GENERATION -> {
                         val label = if (e.id == selected) R.string.timeline_preview_selected else R.string.timeline_preview_generation
-                        add(CardLine(e.id, resources.getString(label, e.number)))
+                        add(CardLine(e.id, e.generation, resources.getString(label, e.number)))
                     }
-                    FactKind.ATTEMPT -> add(CardLine(e.id, resources.getString(R.string.timeline_preview_attempt, e.number)))
-                    FactKind.TOOL_PROPOSED -> add(CardLine(e.id, resources.getString(R.string.timeline_preview_tool),
+                    FactKind.ATTEMPT -> add(CardLine(e.id, e.generation, resources.getString(R.string.timeline_preview_attempt, e.number)))
+                    FactKind.TOOL_PROPOSED -> add(CardLine(e.id, e.generation, resources.getString(R.string.timeline_preview_tool),
                         row.data.getString("name"), PhaseInk.TOOL, if (withTiming) toolPhase(e.id) else null))
                     FactKind.ITEM_BEGIN -> {
                         val type = ItemType.valueOf(row.data.getString("type"))
@@ -160,7 +195,7 @@ internal class StoredTurnPreview private constructor(
                             ItemType.OTHER -> R.string.timeline_preview_other to PhaseInk.OTHER
                         }
                         val body = if (type == ItemType.TEXT || type == ItemType.REASONING) displayText(end?.data?.optional("text")) else ""
-                        add(CardLine(e.id, resources.getString(label), body, ink,
+                        add(CardLine(e.id, e.generation, resources.getString(label), body, ink,
                             if (withTiming) RecordedPhase(e.id, e.measured(), end?.head?.measured()) else null))
                     }
                     else -> Unit
@@ -170,7 +205,8 @@ internal class StoredTurnPreview private constructor(
         val labels = TurnLabels(title, stamp, lines)
         val end = heads("""SELECT * FROM evt WHERE kind='ENTITY_END' AND parent=? AND seq<=?
             ORDER BY CASE origin WHEN 'PROVIDER' THEN 0 WHEN 'CLIENT' THEN 1 ELSE 2 END,seq DESC LIMIT 1""", head.id, at).firstOrNull()
-        return StoredTurnCard(head, labels, head.measured(), end?.measured(), end?.outcome?.let(Outcome::valueOf))
+        return StoredTurnCard(head, labels, head.measured(), end?.measured(), end?.outcome?.let(Outcome::valueOf),
+            generations, selected)
     }
 
     private fun toolPhase(proposal: String): RecordedPhase {

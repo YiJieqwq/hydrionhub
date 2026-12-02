@@ -47,6 +47,23 @@ private fun TurnIcon(@DrawableRes icon: Int, label: Int, enabled: Boolean = true
     }
 }
 
+@Composable
+internal fun ReplyVersionSwitcher(
+    selected: Int, total: Int, modifier: Modifier = Modifier, enabled: Boolean = true, onSelect: (Int) -> Unit,
+) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        TurnIcon(R.drawable.lucide_chevron_left, R.string.turn_previous, enabled && selected > 0) {
+            onSelect(selected - 1)
+        }
+        Text("${selected + 1}/$total", Modifier.widthIn(min = 28.dp),
+            textAlign = TextAlign.Center, fontSize = 12.sp, letterSpacing = 0.sp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = .8f))
+        TurnIcon(R.drawable.lucide_chevron_right, R.string.turn_next, enabled && selected < total - 1) {
+            onSelect(selected + 1)
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TurnActionSheet(close: () -> Unit, containerColor: Color = MaterialTheme.colorScheme.surface,
@@ -116,16 +133,8 @@ internal fun ChatTurnActions(msg: Message, chat: Conversation, vm: HubViewModel,
                 open(msg, TurnSheet.More)
             }
             chat.versions[msg.id]?.let { group ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TurnIcon(R.drawable.lucide_chevron_left, R.string.turn_previous, !busy && group.selected > 0) {
-                        vm.chooseMessageVersion(msg.id, group.selected - 1)
-                    }
-                    Text("${group.selected + 1}/${group.others.size + 1}", Modifier.widthIn(min = 28.dp),
-                        textAlign = TextAlign.Center, fontSize = 12.sp, letterSpacing = 0.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = .8f))
-                    TurnIcon(R.drawable.lucide_chevron_right, R.string.turn_next, !busy && group.selected < group.others.size) {
-                        vm.chooseMessageVersion(msg.id, group.selected + 1)
-                    }
+                ReplyVersionSwitcher(group.selected, group.others.size + 1, enabled = !busy) { index ->
+                    vm.chooseMessageVersion(msg.id, index)
                 }
             }
         }
