@@ -20,11 +20,51 @@ import java.io.File
 class TimelinePagingScaleTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun emptyAndExtremeBoundsPreserveTheExclusiveCursorAndInclusiveWatermark() = runBlocking<Unit> {
+        val root = File(temp.root, "edges")
+        ThreadTimeline.create(temp.root, "edges", TimelineSettings("assistant", "fixture", "model")).use { store ->
+            store.append(listOf(Observation("first", F.Turn, 0), Observation("second", F.Turn, 0)))
+        }
+        // Seed valid but impractical sequence numbers without appending billions of events.
+        SQLiteDatabase.openDatabase(File(root, "timeline.db").path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            for (seq in listOf(Long.MAX_VALUE - 1, Long.MAX_VALUE)) {
+                val id = "turn-$seq"
+                db.execSQL("""INSERT INTO evt(seq,eid,kind,turn,ordinal,observed,origin,data)
+                    VALUES(?,?,'TURN',?,?,0,'CLIENT','{}')""", arrayOf(seq, id, id, seq))
+            }
+        }
+        ThreadTimeline.open(root).use { store ->
+            for (watermark in listOf(Long.MIN_VALUE, -1L, 0L)) assertTrue(store.turns(watermark).isEmpty())
+            for (cursor in listOf(Long.MIN_VALUE, -1L, 0L, 1L)) assertTrue(store.turns(Long.MAX_VALUE, cursor).isEmpty())
+            assertEquals(listOf(1L), store.turns(at = 1, beforeSeq = 3).map { it.seq })
+            assertEquals(listOf(1L), store.turns(at = 2, beforeSeq = 2).map { it.seq })
+            assertEquals(listOf(2L, 1L), store.turns(at = Long.MAX_VALUE, beforeSeq = Long.MAX_VALUE - 1).map { it.seq })
+            assertEquals(Long.MAX_VALUE - 1, store.turns(Long.MAX_VALUE, limit = 1).single().seq)
+        }
+    }
+
+    // Android's query API does not expose VM-step counts. This optional host probe uses the same
+    // committed native SQLite fixture, SQL, string bindings and expected rows as the store reader.
+    private fun measureFrozenPage(dbFile: File, at: Long, expected: List<EventHead>): Long? {
+        val python = System.getenv("HYDRION_TIMELINE_PYTHON") ?: return null
+        val script = requireNotNull(javaClass.getResourceAsStream("/timeline/turn_page_work.py")).bufferedReader().use { it.readText() }
+        val process = ProcessBuilder(python, "-c", script, dbFile.absolutePath, TURN_PAGE_SQL, at.toString(),
+            expected.joinToString(",") { it.seq.toString() }).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().use { it.readText().trim() }
+        assertEquals(output, 0, process.waitFor())
+        println(output)
+        return output.substringAfter("current_steps=").toLong()
+    }
+
     @Test fun coldPageAndEarlierAnchorOnFiftyThousandMessages() = runBlocking<Unit> {
         assumeTrue("Opt-in native SQLite scale fixture", System.getenv("HYDRION_TIMELINE_SCALE") == "true")
         val root = temp.root
         val config = TimelineSettings("assistant", "fixture", "model")
+        val dir = File(root, "scale")
+        val dbFile = File(dir, "timeline.db")
         var early = 0L
+        lateinit var frozen: List<EventHead>
+        var initialSteps: Long? = null
         ThreadTimeline.create(root, "scale", config).use { store ->
             for (batch in 0 until 100) {
                 val rows = buildList {
@@ -43,13 +83,26 @@ class TimelinePagingScaleTest {
                     }
                 }
                 store.append(rows)
-                if (batch == 0) early = store.watermark()
+                if (batch == 0) {
+                    early = store.watermark()
+                    frozen = store.turns(early, limit = 23)
+                    assertEquals((250L downTo 228L).toList(), frozen.map { it.number })
+                    initialSteps = measureFrozenPage(dbFile, early, frozen)
+                }
             }
         }
-        val dir = File(root, "scale")
         ThreadTimeline.open(dir).use { reopened ->
             val end = reopened.watermark()
             assertEquals(225_000L, end)
+            val oldPage = reopened.turns(early, limit = 23)
+            assertEquals(frozen, oldPage)
+            val next = reopened.turns(early, beforeSeq = oldPage.last().seq, limit = 23)
+            assertEquals((227L downTo 205L).toList(), next.map { it.number })
+            assertTrue((oldPage + next).all { it.seq <= early })
+            initialSteps?.let { before ->
+                val after = requireNotNull(measureFrozenPage(dbFile, early, oldPage))
+                assertEquals("Frozen-page VM work changed after appending 24,750 turns", before, after)
+            }
             val first = reopened.turns(end, limit = 23)
             assertEquals((25_000L downTo 24_978L).toList(), first.map { it.number })
             val anchor = first.last().seq
@@ -67,8 +120,9 @@ class TimelinePagingScaleTest {
             fun plan(sql: String, vararg args: Any) = db.query("EXPLAIN QUERY PLAN $sql", *args).use { rows ->
                 buildString { while (rows.moveToNext()) appendLine(rows.getString(3)) }
             }
-            for (detail in listOf(plan(TURN_PAGE_SQL, Long.MAX_VALUE, early, 23),
-                plan(CHAT_PAGE_SQL, "g24978", 0, 225_000, 23))) {
+            val turnPlan = plan(TURN_PAGE_SQL, early, 23)
+            assertTrue(turnPlan, turnPlan.contains("settings_changes") && turnPlan.contains("seq<"))
+            for (detail in listOf(turnPlan, plan(CHAT_PAGE_SQL, "g24978", 0, 225_000, 23))) {
                 assertTrue(detail, detail.contains("SEARCH") && detail.contains("INDEX"))
                 assertFalse(detail, detail.contains("SCAN evt") || detail.contains("TEMP B-TREE"))
             }

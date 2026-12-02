@@ -113,7 +113,9 @@ and [trajectory rows](https://github.com/ccch1mneyyy/dsh-go/blob/a02c179e6372327
 
 Run the Timeline unit tests with `:app:testDebugUnitTest --tests 'io.hydrion.hub.timeline.*'`.
 Set `HYDRION_TIMELINE_SCALE=true` to include the 25,000-turn / 50,000-message
-native SQLite fixture.
+native SQLite fixture. Also set `HYDRION_TIMELINE_PYTHON=python3` to count host
+SQLite VM instructions for the old and current frozen-page queries, before and
+after the fixture grows. The test prints both counts and the host SQLite version.
 
 ## Searching the synthetic preview
 

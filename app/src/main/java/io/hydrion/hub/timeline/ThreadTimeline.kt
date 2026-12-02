@@ -66,10 +66,7 @@ internal class ThreadTimeline private constructor(
     }
 
     suspend fun turns(at: Long, beforeSeq: Long = Long.MAX_VALUE, limit: Int = 32): List<EventHead> =
-        withContext(Dispatchers.IO) {
-            require(limit in 1..128)
-            db.query(TURN_PAGE_SQL, beforeSeq, at, limit).use { it.mapRows(Cursor::head) }
-        }
+        withContext(Dispatchers.IO) { db.olderTurns(at, beforeSeq, limit) }
 
     suspend fun events(turn: String, at: Long, after: Long = 0, limit: Int = 64): List<EventHead> =
         withContext(Dispatchers.IO) {
@@ -221,7 +218,15 @@ private inline fun <T> Cursor.mapRows(read: (Cursor) -> T): List<T> = buildList 
     while (moveToNext()) add(read(this@mapRows))
 }
 
+internal fun SQLiteDatabase.olderTurns(at: Long, beforeSeq: Long, limit: Int): List<EventHead> {
+    require(limit in 1..128)
+    // Event sequences start at one. Check before subtracting so even Long.MIN_VALUE is an empty page.
+    if (at < 1 || beforeSeq <= 1) return emptyList()
+    val upper = minOf(at, beforeSeq - 1)
+    return query(TURN_PAGE_SQL, upper, limit).use { it.mapRows(Cursor::head) }
+}
+
 internal const val TURN_PAGE_SQL =
-    "SELECT * FROM evt WHERE kind='TURN' AND seq<? AND seq<=? ORDER BY seq DESC LIMIT ?"
+    "SELECT * FROM evt WHERE kind='TURN' AND seq<=? ORDER BY seq DESC LIMIT ?"
 internal const val CHAT_PAGE_SQL =
     "SELECT * FROM evt WHERE gen=? AND kind IN ('INPUT','ITEM_BEGIN') AND seq>? AND seq<=? ORDER BY seq LIMIT ?"

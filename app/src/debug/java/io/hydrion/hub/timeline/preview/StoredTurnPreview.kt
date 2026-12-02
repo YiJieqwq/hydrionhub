@@ -242,7 +242,7 @@ internal class StoredTurnPreview private constructor(
     suspend fun page(edge: Long, older: Boolean, limit: Int, resources: Resources, zone: ZoneId): List<StoredTurnCard> =
         withContext(Dispatchers.IO) {
             require(limit in 1..128)
-            val window = if (older) heads(TURN_PAGE_SQL, edge, at, limit).asReversed()
+            val window = if (older) db.olderTurns(at, edge, limit).asReversed()
                 else heads("SELECT * FROM evt WHERE kind='TURN' AND seq>? AND seq<=? ORDER BY seq LIMIT ?", edge, at, limit)
             window.map { project(it, resources, zone) }
         }
@@ -252,7 +252,7 @@ internal class StoredTurnPreview private constructor(
             require(limit in 1..128)
             val found = heads("SELECT * FROM evt WHERE eid=? AND kind='TURN' AND seq<=?", turnId, at).singleOrNull()
                 ?: return@withContext emptyList()
-            heads("SELECT * FROM evt WHERE kind='TURN' AND seq<=? ORDER BY seq DESC LIMIT ?", found.seq, limit)
+            heads(TURN_PAGE_SQL, found.seq, limit)
                 .asReversed().map { project(it, resources, zone) }
         }
 }
