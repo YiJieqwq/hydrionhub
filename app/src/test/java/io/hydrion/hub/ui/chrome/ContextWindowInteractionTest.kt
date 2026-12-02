@@ -1,6 +1,10 @@
 package io.hydrion.hub.ui.chrome
 
 import android.animation.ValueAnimator
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -339,7 +343,7 @@ class ContextWindowInteractionTest {
             count.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
             return layout.single().layoutInput.style.fontSize.value
         }
-        val emptyCountSize = countSp()
+        assertEquals(12f, countSp(), 0f)
         screen.onNode(hasText("Search objects") and hasAnyAncestor(hasTestTag("page-search-editor")),
             useUnmergedTree = true).assertIsDisplayed()
         val parts = screen.onAllNodes(SemanticsMatcher("context categories") {
@@ -352,7 +356,7 @@ class ContextWindowInteractionTest {
         val files = screen.activity.getString(io.hydrion.hub.R.string.panel_files)
         field.performTextReplacement(files)
         count.assertTextEquals("1/1")
-        println("Search count size: empty=${emptyCountSize}sp, matches=${countSp()}sp")
+        assertEquals(14f, countSp(), 0f)
         tag("page-match:env:Files").assertIsDisplayed()
         tag("thread-info").assertIsDisplayed()
         back()
@@ -363,12 +367,14 @@ class ContextWindowInteractionTest {
         tag("thread-timeline").assertIsDisplayed()
         // 22 prompts, 24 body blocks and eight calls, including calls in uncomposed cards.
         count.assertTextEquals("54")
+        assertEquals(12f, countSp(), 0f)
         tag("timeline-turn-find-q18").assertDoesNotExist()
         field.performClick()
         keyboard(240)
         field.performTextReplacement("PETAL_LOOKUP")
         fun verify(n: Int, position: Int) {
             count.assertTextEquals("$position/2")
+            assertEquals(14f, countSp(), 0f)
             val hit = tag("page-match:find-a$n:tool:0").assertIsDisplayed()
             hit.assert(hasAnyDescendant(hasText("petal_lookup_petal_lookup")))
             val bounds = hit.fetchSemanticsNode().boundsInWindow
@@ -401,6 +407,131 @@ class ContextWindowInteractionTest {
         field.assertTextContains(files)
         count.assertTextEquals("1/1")
         screen.runOnIdle { assertEquals(original, model().state.value.current.messages) }
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w407dp-h915dp-night-mdpi")
+    fun homeActionsOpenInfoAndSearchTheCurrentChatFromItsAttachmentPanel() {
+        openFixture("Reading")
+        val draft = screen.onNode(hasContentDescription("消息输入框") and hasSetTextAction())
+        val plus = tag("chat-composer-attach")
+        val panel = tag("chat-attachments-page")
+        screen.onNodeWithContentDescription("更多会话操作").assertDoesNotExist()
+        screen.onNodeWithContentDescription("New conversation").assertHasClickAction()
+        tag("header-action-divider").assertIsDisplayed()
+        navigationFrame("home-actions")
+        screen.onNodeWithContentDescription(screen.activity.getString(R.string.thread_information)).performTouchInput { click() }
+        tag("thread-info").assertIsDisplayed()
+        navigationFrame("info-actions")
+        tag("header-previous-page").performTouchInput { click() }
+        draft.performClick()
+        keyboard(240)
+        draft.performTextInputSelection(TextRange(2, 7))
+        plus.performTouchInput { click() }
+        keyboard(0)
+        panel.assertIsDisplayed()
+        back()
+        draft.assertIsFocused().assertTextContains("Existing draft")
+        assertEquals(TextRange(2, 7), draft.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+        keyboard(240)
+        back()
+        keyboard(0)
+        plus.performTouchInput { click() }
+        panel.assertIsDisplayed()
+        val actions = listOf("Camera", "Images", "Upload file")
+        val labels = screen.onAllNodes(hasAnyAncestor(hasTestTag("chat-attachments-page")) and
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes()
+            .flatMap { node -> node.config[SemanticsProperties.Text].map { it.text } }
+        assertEquals(actions + "Find in page", labels)
+        val tiles = actions.map { label -> screen.onNode(hasText(label) and hasClickAction())
+            .assertIsDisplayed().fetchSemanticsNode().boundsInWindow }
+        assertTrue(tiles.zipWithNext().all { (a, b) -> a.right <= b.left + 1 && a.top == b.top && abs(a.width - b.width) <= 1 })
+        navigationFrame("attachment-actions")
+        val grip = tag("chat-attachments-grip").fetchSemanticsNode().boundsInRoot.center
+        val height = tag("composer-capsule").fetchSemanticsNode().boundsInRoot.height
+        screen.onRoot().performTouchInput { swipe(grip, grip + Offset(0f, height * .65f), 400) }
+        panel.assertDoesNotExist()
+        draft.assertIsNotFocused().assertTextContains("Existing draft")
+        plus.performTouchInput { click() }
+        screen.onNodeWithText("Find in page").performTouchInput { click() }
+        panel.assertDoesNotExist()
+        val search = tag("chat-find-editor")
+        search.performClick().performTextInput("fixture")
+        screen.onNodeWithText("1/2").assertIsDisplayed()
+        screen.onNodeWithContentDescription("下一处").performTouchInput { click() }
+        screen.onNodeWithText("2/2").assertIsDisplayed()
+        tag("page-search-editor").assertDoesNotExist()
+        screen.onNodeWithContentDescription("关闭查找").performTouchInput { click() }
+        draft.assertTextContains("Existing draft")
+    }
+
+    @Test fun attachmentChoicesUseTheirRealActivityContractsAndPreserveTheDraft() {
+        openFixture("Reading")
+        val activity = screen.activity
+        val host = shadowOf(activity)
+        fun launch(label: String): Intent {
+            tag("chat-composer-attach").performTouchInput { click() }
+            screen.onNodeWithText(label).performTouchInput { click() }
+            return requireNotNull(host.nextStartedActivityForResult).intent
+        }
+        for ((label, mime) in listOf("Images" to "image/*", "Upload file" to "*/*")) {
+            val intent = launch(label)
+            assertEquals(Intent.ACTION_OPEN_DOCUMENT, intent.action)
+            assertArrayEquals(arrayOf(mime), intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES))
+            assertTrue(intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
+            screen.runOnIdle { host.receiveResult(intent, Activity.RESULT_CANCELED, null) }
+        }
+        val capture = launch("Camera")
+        assertEquals(MediaStore.ACTION_IMAGE_CAPTURE, capture.action)
+        @Suppress("DEPRECATION")
+        val output = requireNotNull(capture.getParcelableExtra<Uri>(MediaStore.EXTRA_OUTPUT))
+        assertEquals(activity.packageName + ".images", output.authority)
+        assertEquals("camera", output.pathSegments.first())
+        screen.runOnIdle {
+            val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+            try {
+                activity.contentResolver.openOutputStream(output)!!.use { assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it)) }
+            } finally { bitmap.recycle() }
+            host.receiveResult(capture, Activity.RESULT_OK, Intent())
+        }
+        screen.runOnIdle {
+            val draft = model().state.value.draft
+            assertEquals("Existing draft", draft.text)
+            assertEquals(output.toString(), draft.attachments.single().uri)
+        }
+        val cancelled = launch("Camera")
+        screen.runOnIdle { host.receiveResult(cancelled, Activity.RESULT_CANCELED, Intent()) }
+        screen.runOnIdle {
+            assertEquals(1, java.io.File(activity.filesDir, "camera-attachments").listFiles()!!.size)
+            assertEquals(1, model().state.value.draft.attachments.size)
+        }
+        val galleryFile = java.io.File(activity.cacheDir, "copies/gallery.jpg").apply {
+            parentFile!!.mkdirs()
+            activity.contentResolver.openInputStream(output)!!.use { input -> outputStream().use { input.copyTo(it) } }
+        }
+        val galleryUri = androidx.core.content.FileProvider.getUriForFile(activity, activity.packageName + ".images", galleryFile)
+        // Robolectric starts with an empty MIME registry. Supply the type advertised by this fixture.
+        shadowOf(android.webkit.MimeTypeMap.getSingleton()).addExtensionMimeTypeMapping("jpg", "image/jpeg")
+        assertEquals("image/jpeg", activity.contentResolver.getType(galleryUri))
+        val gallery = launch("Images")
+        screen.runOnIdle { host.receiveResult(gallery, Activity.RESULT_OK, Intent().setData(galleryUri)) }
+        screen.waitUntil(10_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            model().state.value.draft.attachments.any { it.uri == galleryUri.toString() }
+        }
+        val importedImage = model().state.value.draft.attachments.single { it.uri == galleryUri.toString() }
+        assertEquals("image/jpeg", importedImage.mimeType)
+        assertEquals("gallery.jpg", importedImage.name)
+        val sample = java.io.File(activity.cacheDir, "copies/note.txt").apply {
+            parentFile!!.mkdirs()
+            writeText("Local attachment fixture")
+        }
+        val uri = androidx.core.content.FileProvider.getUriForFile(activity, activity.packageName + ".images", sample)
+        val upload = launch("Upload file")
+        screen.runOnIdle { host.receiveResult(upload, Activity.RESULT_OK, Intent().setData(uri)) }
+        screen.waitUntil(10_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            model().state.value.draft.attachments.any { it.uri == uri.toString() && it.name == "note.txt" }
+        }
     }
 
     @Test fun drawerLongPressOffersRenamePinAndDeleteForTheOpenChat() {
@@ -479,9 +610,8 @@ class ContextWindowInteractionTest {
             assertEquals("Existing draft with edits", model().state.value.draft.text)
         }
         tapChip()
-        // An adjacent capsule takes the original outside press and retains access to rename.
-        screen.onNodeWithContentDescription("更多会话操作").performTouchInput { click() }
-        awaitText("Rename conversation")
+        screen.onNodeWithContentDescription(screen.activity.getString(R.string.thread_information)).performTouchInput { click() }
+        tag("thread-info").assertIsDisplayed()
         tag("context-window").assertDoesNotExist()
     }
 

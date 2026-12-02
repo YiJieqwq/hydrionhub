@@ -352,7 +352,7 @@ private fun Modifier.panelHandleDrag(id: String, pull: PanelPull, onDismiss: () 
 }
 
 @Composable
-private fun PanelGrip(id: String, onDismiss: () -> Unit) {
+internal fun PanelGrip(id: String, onDismiss: () -> Unit) {
     val pull = LocalPanelPull.current
     val label = stringResource(R.string.chat_panel_drag_dismiss)
     val fallback = if (pull == null) Modifier.semantics { contentDescription = label; dismiss { onDismiss(); true } } else Modifier

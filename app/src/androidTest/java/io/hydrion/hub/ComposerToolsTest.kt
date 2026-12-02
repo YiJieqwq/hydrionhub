@@ -170,6 +170,7 @@ class ComposerToolsTest {
                 open()
                 tap(screen.onNodeWithTag("chat-composer-attach"))
                 card.assertDoesNotExist()
+                tap(screen.onNodeWithText(screen.activity.getString(R.string.chat_upload_file)))
                 screen.runOnIdle { assertEquals(n + 1, monitor.hits) }
             }
             editor.performTextReplacement("")

@@ -116,7 +116,7 @@ internal fun Header(
                 }
                 Spacer(Modifier.width(6.dp))
                 ConversationActions(pinned, compactActions, onNew, onPin, onFind, onDelete,
-                    onRename.takeIf { mode == Mode.Chat }, beforeMenu = { contextWindow.open = false })
+                    onThreadInfo = if (mode == Mode.Chat) ({ onPage(1) }) else null, beforeMenu = { contextWindow.open = false })
             }
         } else {
             DrawerButton(onDrawer)
@@ -249,17 +249,20 @@ private fun ConversationChip(
 @Composable
 private fun ConversationActions(
     pinned: Boolean, compact: Boolean, onNew: () -> Unit, onPin: () -> Unit, onFind: () -> Unit, onDelete: () -> Unit,
-    onRename: (() -> Unit)?, beforeMenu: () -> Unit
+    onThreadInfo: (() -> Unit)?, beforeMenu: () -> Unit
 ) {
     var more by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     Surface(modifier = Modifier.testTag("header-actions-capsule").headerEdge(colors), shape = CircleShape,
         color = colors.capsuleFill(colors.surfaceContainerHigh), contentColor = colors.onSurface) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (!compact) IconButton(onClick = onNew, modifier = Modifier.size(ChatHeaderLayout.ActionSize)) {
-                Icon(painterResource(R.drawable.ic_compose), "新建会话", Modifier.size(22.dp), tint = headerInk())
+            if (onThreadInfo != null || !compact) IconButton(onClick = onNew, modifier = Modifier.size(ChatHeaderLayout.ActionSize)) {
+                Icon(painterResource(R.drawable.ic_compose), stringResource(R.string.drawer_new), Modifier.size(22.dp), tint = headerInk())
             }
-            Box {
+            if (onThreadInfo != null) {
+                Spacer(Modifier.size(1.dp, 16.dp).background(headerInk(colors.onSurface).copy(alpha = .36f)).testTag("header-action-divider"))
+                PageAction(stringResource(R.string.thread_information), R.drawable.ic_thread_explore, true, onThreadInfo)
+            } else Box {
                 val moreWidth = if (compact) 40.dp else ChatHeaderLayout.ActionSize
                 IconButton(onClick = { beforeMenu(); more = true }, modifier = Modifier.size(moreWidth, ChatHeaderLayout.ActionSize)) {
                     Icon(Icons.Outlined.MoreVert, "更多会话操作", Modifier.size(23.dp), tint = headerInk())
@@ -267,8 +270,6 @@ private fun ConversationActions(
                 DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
                     if (compact) DropdownMenuItem(text = { Text("新建会话") },
                         onClick = { more = false; onNew() })
-                    if (onRename != null) DropdownMenuItem(text = { Text(stringResource(R.string.header_rename_chat)) },
-                        onClick = { more = false; onRename() })
                     DropdownMenuItem(text = { Text(if (pinned) "取消置顶" else "置顶") },
                         onClick = { more = false; onPin() })
                     DropdownMenuItem(text = { Text("查找聊天内容") },

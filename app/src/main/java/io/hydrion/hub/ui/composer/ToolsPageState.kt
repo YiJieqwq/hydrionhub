@@ -123,16 +123,23 @@ internal class PanelTravelClock {
     fun snapOpen() { timeline = 1f }
 }
 
+internal enum class ComposerActionsPage { Tools, Attachments }
+
 @Stable
 internal class ToolsPageState {
     val clock = PanelTravelClock()
+    var page by mutableStateOf(ComposerActionsPage.Tools)
+        private set
     var targetOpen by mutableStateOf(false)
         private set
     val progress: Float get() = clock.progress
     val active by derivedStateOf { targetOpen || !clock.atStart }
     val interactive by derivedStateOf { targetOpen && clock.atEnd }
 
-    fun open() { targetOpen = true }
+    fun open(page: ComposerActionsPage = ComposerActionsPage.Tools) {
+        this.page = page
+        targetOpen = true
+    }
     fun close() {
         targetOpen = false
         clock.release()

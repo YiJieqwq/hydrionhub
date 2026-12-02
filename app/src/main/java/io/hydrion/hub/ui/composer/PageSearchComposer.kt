@@ -119,7 +119,8 @@ internal fun PageSearchComposer(search: ThreadPageSearch, @StringRes hintRes: In
                     }
                 }, trailing = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (search.needle.isEmpty()) Text(totalItems.toString(), Modifier.padding(horizontal = 8.dp).testTag("page-search-count"))
+                        if (search.needle.isEmpty()) Text(totalItems.toString(), Modifier.padding(horizontal = 8.dp).testTag("page-search-count"),
+                            fontSize = 12.sp)
                         else {
                             IconButton({ search.step(-1) }, Modifier.width(36.dp), enabled = search.matches.isNotEmpty()) {
                                 Icon(Icons.Outlined.KeyboardArrowUp, stringResource(R.string.page_search_previous))

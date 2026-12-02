@@ -67,6 +67,7 @@ import io.hydrion.hub.ui.chrome.contextTurnIndex
 import io.hydrion.hub.ui.chrome.visibleHistoryEstimate
 import io.hydrion.hub.model.isActive
 import io.hydrion.hub.ui.composer.ChatToolsPage
+import io.hydrion.hub.ui.composer.ComposerActionsPage
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import io.hydrion.hub.ui.composer.composerAssistantName
@@ -360,9 +361,10 @@ private fun Workspace(vm: HubViewModel) {
                                     chatPicker = chatPicker.takeIf { current.mode == Mode.Chat },
                                     modelEditorBridge = composerBridge,
                                     chatTools = toolsPage,
+                                    onFindInPage = { find = find.copy(open = true) },
                                     modelClock = modelBrowse.clock,
                                     panelContent = when {
-                                        toolsPage != null && toolsActive -> ({
+                                        toolsPage != null && toolsActive && toolsPage.page == ComposerActionsPage.Tools -> ({
                                             ChatToolsPage(state.draft.search, state.draft.imageTool, vm::setSearch, vm::setImageTool, vm,
                                                 selectedEntry?.second?.chatProtocol() == null,
                                                 modifier = Modifier.testTag("chat-tools-surface"), onBack = toolsPage::close)
@@ -637,7 +639,8 @@ private fun FindBar(query: String, onQuery: (String) -> Unit, index: Int, count:
             .padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        OutlinedTextField(query, onQuery, Modifier.weight(1f), placeholder = { Text("查找聊天内容") }, singleLine = true)
+        OutlinedTextField(query, onQuery, Modifier.weight(1f).testTag("chat-find-editor"),
+            placeholder = { Text(stringResource(R.string.chat_find_in_page)) }, singleLine = true)
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (query.isNotBlank()) Text(if (count == 0) "0/0" else "${index + 1}/$count",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -217,6 +217,7 @@ internal fun HubComposer(
     chatPicker: ChatModelPickerState? = null,
     modelEditorBridge: ModelEditorComposerBridge? = null,
     chatTools: ToolsPageState? = null,
+    onFindInPage: (() -> Unit)? = null,
     modelClock: PanelTravelClock? = null,
     panelContent: (@Composable () -> Unit)? = null,
 ) {
@@ -246,7 +247,8 @@ internal fun HubComposer(
     }
     val tools = chatTools?.takeIf { state.current.mode == Mode.Chat }
     val browsing = chatPicker?.modelListNavigation == true
-    val morphingEditor = panelContent != null
+    val attachmentsPanel = tools?.takeIf { it.active && it.page == ComposerActionsPage.Attachments }
+    val morphingEditor = panelContent != null || attachmentsPanel != null
     val panelRequested = browsing || tools?.targetOpen == true
     val modelPanel = morphingEditor && tools?.active != true
     val panelClock = if (modelPanel) modelClock else tools?.clock
@@ -270,10 +272,18 @@ internal fun HubComposer(
     }
     var importError by remember(state.current.id) { mutableStateOf<String?>(null) }
     val launchPicker = rememberAttachmentPicker(vm) { importError = it }
-    fun pick() {
+    val capturePhoto = rememberAttachmentCamera(vm) { importError = it }
+    fun pick(mime: String = if (state.current.mode == Mode.Image) "image/*" else "*/*") {
         cancelPendingTools()
         imeReturn.cancel()
-        launchPicker()
+        launchPicker(mime)
+    }
+
+    fun openActions(page: ComposerActionsPage) {
+        if (tools == null || tools.active) return
+        imeReturn.cancel()
+        chatPicker?.dismiss()
+        tools.open(page)
     }
 
     fun collapse() {
@@ -557,8 +567,16 @@ internal fun HubComposer(
         ) {
             ComposerPanelBody(panelClock, panelRequested, returningToEditor, sideInset, expandedSide, bottomGap,
                 if (entryImeHeight > 0) 0.dp else lastEditorGap - panelGap, 34.dp,
-                handleId = if (modelPanel) "model" else "tools",
-                dismiss = { if (modelPanel) chatPicker?.systemBack() else tools?.close() }, panel = panelContent) {
+                handleId = if (modelPanel) "model" else if (attachmentsPanel != null) "attachments" else "tools",
+                dismiss = { if (modelPanel) chatPicker?.systemBack() else tools?.close() },
+                panel = if (attachmentsPanel != null && onFindInPage != null) ({
+                    AttachmentActionsPanel(attachmentsPanel.interactive, attachmentsPanel::close,
+                        onCamera = { attachmentsPanel.close(); imeReturn.cancel(); capturePhoto() },
+                        onImages = { attachmentsPanel.close(); pick("image/*") },
+                        onUpload = { attachmentsPanel.close(); pick() },
+                        onFind = { attachmentsPanel.close(); onFindInPage() },
+                    )
+                }) else panelContent) {
                 Column {
                     if (!dictating && !onSidePage && draft.attachments.isNotEmpty()) {
                         val imageAndText = draft.text.isNotEmpty() && draft.attachments.any { it.hasImagePreview }
@@ -676,7 +694,11 @@ internal fun HubComposer(
                         } else ToolsToolbarMorph(
                             progress = 0f, toolsOpen = false, trackModel = chatPicker != null,
                             hasClearableTools = false, generating = active, canSend = canSend, chat = chat,
-                            onAttach = { if (acceptsDraftInput()) pick() }, onSend = onAction, onClear = {}, onBack = {},
+                            onAttach = {
+                                if (acceptsDraftInput()) {
+                                    if (tools != null && onFindInPage != null) openActions(ComposerActionsPage.Attachments) else pick()
+                                }
+                            }, onSend = onAction, onClear = {}, onBack = {},
                             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                                 .height(lerp(editorMinHeight, controlRowHeight, actionRow))
                                 .graphicsLayer {
@@ -696,11 +718,7 @@ internal fun HubComposer(
                                 Row(leading.then(reveal), verticalAlignment = Alignment.CenterVertically) {
                                     ComposerIconButton("打开工具箱", onClick = {
                                         if (tools != null) {
-                                            if (toolsAvailable && !tools.active) {
-                                                imeReturn.cancel()
-                                                chatPicker?.dismiss()
-                                                tools.open()
-                                            }
+                                            if (toolsAvailable) openActions(ComposerActionsPage.Tools)
                                         } else if (state.current.mode == Mode.Image) {
                                             if (toolsPanel == ToolsPanel.WaitingForIme) cancelPendingTools()
                                             else {

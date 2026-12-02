@@ -25,6 +25,9 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -143,6 +146,49 @@ internal fun ChatToolsPage(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun AttachmentActionsPanel(
+    enabled: Boolean, onBack: () -> Unit, onCamera: () -> Unit, onImages: () -> Unit,
+    onUpload: () -> Unit, onFind: () -> Unit,
+) {
+    val scroll = rememberScrollState()
+    Column(Modifier.fillMaxWidth().testTag("chat-attachments-page")) {
+        PanelGrip("attachments", onBack)
+        Column(Modifier.weight(1f, fill = false).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 4.dp)) {
+            PanelStep {
+                Row(Modifier.fillMaxWidth()) {
+                    AttachmentTile(stringResource(R.string.chat_attach_camera), Icons.Outlined.PhotoCamera, enabled, onCamera, Modifier.weight(1f))
+                    AttachmentTile(stringResource(R.string.chat_attach_images), Icons.Outlined.AddPhotoAlternate, enabled, onImages, Modifier.weight(1f))
+                    AttachmentTile(stringResource(R.string.chat_upload_file), Icons.Outlined.AttachFile, enabled, onUpload, Modifier.weight(1f))
+                }
+            }
+            AttachmentAction(stringResource(R.string.chat_find_in_page), Icons.Outlined.Search, enabled, onFind)
+        }
+    }
+}
+
+@Composable
+private fun AttachmentTile(label: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit, modifier: Modifier) {
+    Column(modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        .heightIn(min = 64.dp).padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
+        Icon(icon, null, Modifier.size(22.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+private fun AttachmentAction(label: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
+    PanelStep {
+        Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(icon, null, Modifier.size(20.dp))
+            Text(label, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }

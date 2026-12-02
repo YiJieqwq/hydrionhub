@@ -48,7 +48,7 @@ class WorkspaceSmokeTest {
             .performSemanticsAction(SemanticsActions.OnClick)
     }
 
-    private fun deleteCurrentConversation() {
+    private fun deleteCurrentImageConversation() {
         screen.onNodeWithContentDescription("更多会话操作").performClick()
         screen.onNodeWithText("删除会话").performClick()
         screen.onNodeWithText("删除").performClick()
@@ -79,7 +79,12 @@ class WorkspaceSmokeTest {
         // Now switch from the fresh draft back into the pinned, mode-locked conversation.
         screen.onNode(hasText(prompt) and hasContentDescription("Chat") and hasClickAction()).performClick()
         screen.onAllNodes(modeTab("Image")).assertCountEquals(0)
-        deleteCurrentConversation()
+        screen.onNodeWithContentDescription("打开侧栏").performClick()
+        screen.onNode(hasText(prompt) and hasContentDescription("Chat") and hasClickAction()).performTouchInput { longClick() }
+        val delete = hasText(screen.activity.getString(R.string.drawer_delete)) and hasClickAction()
+        screen.onNode(delete).performClick()
+        screen.onNode(delete).performClick()
+        screen.onNodeWithText(prompt).assertDoesNotExist()
     }
 
     @Test
@@ -100,6 +105,6 @@ class WorkspaceSmokeTest {
         screen.onNodeWithTag("drawer-new-chat").performClick()
         screen.onNode(modeTab("Image")).performClick()
         screen.onNode(hasText(prompt) and hasClickAction()).assertIsDisplayed().performClick()
-        deleteCurrentConversation()
+        deleteCurrentImageConversation()
     }
 }
