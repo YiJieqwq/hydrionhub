@@ -1,4 +1,12 @@
 <resources>
+    <string name="timeline_preview_turn_number">第 %1$d 轮</string>
+    <string name="timeline_preview_elapsed_time">%1$d时 %2$d分 %3$d.%4$02d秒</string>
+    <plurals name="timeline_preview_steps">
+        <item quantity="other">%d 步</item>
+    </plurals>
+    <string name="timeline_preview_steps_unknown">— 步</string>
+    <string name="timeline_preview_metrics">用时 %1$s %2$s — 词元</string>
+    <string name="timeline_preview_unreported_tokens">词元用量未记录</string>
     <string name="timeline_preview_title">时间轴</string>
     <string name="timeline_preview_older">更早轮次</string>
     <string name="timeline_preview_newer">更晚轮次</string>

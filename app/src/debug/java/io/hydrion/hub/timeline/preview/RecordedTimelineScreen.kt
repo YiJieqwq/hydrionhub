@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.*
@@ -16,16 +17,21 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.hydrion.hub.R
@@ -35,9 +41,10 @@ import io.hydrion.hub.ui.PageSearchItem
 import io.hydrion.hub.ui.composer.PageSearchComposer
 import io.hydrion.hub.ui.pageSearchTarget
 import io.hydrion.hub.ui.rememberThreadPageSearch
+import io.hydrion.hub.ui.messages.replyToolIcon
 import io.hydrion.hub.ui.theme.HubShapes
-import io.hydrion.hub.ui.theme.IonMark
 import kotlinx.coroutines.CancellationException
+import java.math.BigDecimal
 import java.time.ZoneId
 import kotlin.math.roundToInt
 
@@ -128,7 +135,7 @@ internal fun RecordedTimelineScreen(snapshot: StoredTurnPreview) = key(snapshot,
                     val target = match?.takeIf { it.turn == id && it.id != id }
                     if (target != null) LaunchedEffect(target.id, search.visit) { expanded = true }
                     val dividers = turnDividers(id == snapshot.firstId, card.outcome)
-                    Column {
+                    Column(Modifier.fillMaxWidth().railSpine(dividers.opening != null, id == snapshot.lastId)) {
                         dividers.opening?.let { DividerTick(it, "preview-opening:$id") }
                         PreviewTurnCard(card, expanded) { expanded = !expanded }
                         DividerTick(dividers.closing, "preview-end:$id")
@@ -141,6 +148,19 @@ internal fun RecordedTimelineScreen(snapshot: StoredTurnPreview) = key(snapshot,
 }
 
 private val neutralInk = Color(0xFF89909C)
+private val markerBand = 12.dp
+private val railWidth = 4.dp
+
+private fun DrawScope.railCenter() = if (layoutDirection == LayoutDirection.Ltr) 8.dp.toPx() else size.width - 8.dp.toPx()
+
+// Lazy items share one visual spine. Only the two outer markers cap it.
+private fun Modifier.railSpine(first: Boolean, last: Boolean) = drawBehind {
+    val halfMarker = markerBand.roundToPx() / 2f
+    val top = if (first) halfMarker else 0f
+    val bottom = if (last) size.height - halfMarker else size.height
+    val width = railWidth.toPx()
+    drawRect(neutralInk, Offset(railCenter() - width / 2, top), Size(width, bottom - top))
+}
 
 private fun PhaseInk?.color(): Color = when (this) {
     PhaseInk.REASONING -> Color(0xFFBCA2EB)
@@ -151,8 +171,8 @@ private fun PhaseInk?.color(): Color = when (this) {
 
 private fun Modifier.cardRail(card: StoredTurnCard) = drawWithCache {
     val geometry = turnRail(card.start, card.end, card.phases, size.height.toDouble())
-    val width = 4.dp.toPx()
-    val x = if (layoutDirection == LayoutDirection.Ltr) 6.dp.toPx() else size.width - 6.dp.toPx() - width
+    val width = railWidth.toPx()
+    val x = if (layoutDirection == LayoutDirection.Ltr) 8.dp.toPx() - width / 2 else size.width - 8.dp.toPx() - width / 2
     onDrawBehind {
         if (geometry is TurnRail.Measured) {
             for (span in geometry.spans) {
@@ -166,8 +186,8 @@ private fun Modifier.cardRail(card: StoredTurnCard) = drawWithCache {
 
 @Composable
 private fun DividerTick(stroke: DividerStroke, tag: String) {
-    Canvas(Modifier.fillMaxWidth().height(12.dp).testTag(tag)) {
-        val center = if (layoutDirection == LayoutDirection.Ltr) 8.dp.toPx() else size.width - 8.dp.toPx()
+    Canvas(Modifier.fillMaxWidth().height(markerBand).testTag(tag)) {
+        val center = railCenter()
         val left = center - 7.dp.toPx()
         val top = (size.height - 2.dp.toPx()) / 2
         if (stroke == DividerStroke.SOLID) drawRect(Color.White, Offset(left, top), Size(14.dp.toPx(), 2.dp.toPx()))
@@ -183,40 +203,93 @@ private fun PreviewTurnCard(card: StoredTurnCard, expanded: Boolean, toggle: () 
     val style = MaterialTheme.typography
     val id = card.turn.id
     val status = stringResource(if (expanded) R.string.turn_expanded else R.string.turn_collapsed)
+    val resources = LocalContext.current.resources
+    val missingTokens = stringResource(R.string.timeline_preview_unreported_tokens)
     val timeStatus = remember(card) { turnRail(card.start, card.end, card.phases, 1.0) as? TurnRail.Unavailable }
+    val timingDescription = if (timeStatus != null) stringResource(if (timeStatus == TurnRail.Unavailable.OVERLAP)
+        R.string.timeline_preview_overlap else R.string.timeline_preview_no_time) else null
     Box(Modifier.fillMaxWidth().testTag("preview-rail:$id").cardRail(card).padding(start = 24.dp)) {
         Column(Modifier.fillMaxWidth().testTag("preview-card:$id")
             .background(colors.surfaceContainerHigh, HubShapes.Small).animateContentSize()) {
-            Column(Modifier.fillMaxWidth().testTag("preview-toggle:$id").clickable(role = Role.Button, onClick = toggle)
-                .semantics { stateDescription = status }.padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(Modifier.fillMaxWidth().pageSearchTarget(id), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(card.labels.heading, Modifier.weight(1f).semantics { heading() }, maxLines = 2,
-                        overflow = TextOverflow.Ellipsis, color = colors.onSurface, style = style.titleSmall)
-                    Text("#" + card.turn.number + ", " + card.labels.stamp, color = colors.onSurfaceVariant, style = style.labelSmall)
-                    Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null,
-                        Modifier.size(16.dp), tint = colors.onSurfaceVariant)
-                }
-                if (!expanded && card.labels.summary.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        IonMark(20.dp)
-                        Text(card.labels.summary, color = colors.onSurfaceVariant, style = style.bodyMedium,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Box(Modifier.fillMaxWidth().testTag("preview-toggle:$id").clickable(role = Role.Button, onClick = toggle)
+                .semantics { stateDescription = status }.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                Column(Modifier.fillMaxWidth().pageSearchTarget(id), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(card.title(resources), Modifier.weight(1f).semantics { heading() },
+                            color = colors.onSurfaceVariant, style = style.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(card.labels.stamp, color = colors.onSurfaceVariant, style = style.labelMedium, maxLines = 1)
+                        Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null,
+                            Modifier.size(16.dp), tint = colors.onSurfaceVariant)
                     }
+                    Text(card.labels.heading, color = colors.onSurface, style = style.bodyLarge, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                    val metrics = card.metrics(resources)
+                    Text(metrics, Modifier.testTag("preview-metrics:$id").semantics {
+                        contentDescription = listOfNotNull(metrics, missingTokens, timingDescription).joinToString(". ")
+                    }, color = colors.onSurfaceVariant, style = style.bodySmall.copy(fontFeatureSettings = "tnum"))
                 }
-                if (timeStatus != null) Text(stringResource(if (timeStatus == TurnRail.Unavailable.OVERLAP)
-                    R.string.timeline_preview_overlap else R.string.timeline_preview_no_time),
-                    style = style.labelSmall, color = colors.onSurfaceVariant)
             }
             if (expanded) Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                HorizontalDivider(color = colors.outlineVariant)
                 for (line in card.labels.lines) key(line.id) {
-                    Column(Modifier.fillMaxWidth().pageSearchTarget(line.id)) {
-                        Text(line.label, color = colors.onSurfaceVariant, style = style.labelMedium)
-                        if (line.body.isNotEmpty()) Text(line.body, color = colors.onSurface, style = style.bodyMedium)
-                    }
+                    StepLine(card, line)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepLine(card: StoredTurnCard, line: CardLine) {
+    val colors = MaterialTheme.colorScheme
+    val style = MaterialTheme.typography
+    val ink = line.stepInk
+    val target = Modifier.fillMaxWidth().pageSearchTarget(line.id)
+    if (ink == null) {
+        Row(target.padding(start = 32.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(line.label, color = colors.onSurfaceVariant, style = style.labelSmall)
+            if (line.body.isNotEmpty()) Text(line.body, color = colors.onSurfaceVariant, style = style.bodySmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        return
+    }
+    val color = ink.color()
+    val phase = line.phase
+    val elapsed = recordedMillis(phase?.start, phase?.end)
+    val span = remember(card, phase) {
+        if (phase == null) null else (turnRail(card.start, card.end, listOf(phase), 1.0) as? TurnRail.Measured)
+            ?.spans?.firstOrNull { it.event == line.id }
+    }
+    Row(target.testTag("preview-step:" + line.id).padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.size(24.dp).background(color.copy(alpha = .14f), HubShapes.Small), contentAlignment = Alignment.Center) {
+            if (ink == PhaseInk.TEXT) Icon(Icons.Outlined.ChatBubbleOutline, null, Modifier.size(16.dp), tint = color)
+            else {
+                val glyph = when (ink) {
+                    PhaseInk.REASONING -> R.drawable.lucide_lightbulb
+                    PhaseInk.TOOL -> replyToolIcon(line.body)
+                    else -> R.drawable.lucide_file_text
+                }
+                Icon(painterResource(glyph), null, Modifier.size(16.dp), tint = color)
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 24.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(line.label, color = colors.onSurface, style = style.labelLarge)
+                Text(line.body, Modifier.weight(1f), color = colors.onSurfaceVariant, style = style.bodySmall,
+                    fontFamily = if (ink == PhaseInk.TOOL) FontFamily.Monospace else null,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (elapsed != null) Text(stringResource(R.string.turn_step_seconds, BigDecimal.valueOf(elapsed, 3)),
+                    color = colors.onSurfaceVariant, style = style.labelSmall.copy(fontFeatureSettings = "tnum"))
+            }
+            if (span != null) Canvas(Modifier.fillMaxWidth().height(3.dp)) {
+                val radius = CornerRadius(size.height / 2)
+                drawRoundRect(colors.outlineVariant, cornerRadius = radius)
+                val left = (if (layoutDirection == LayoutDirection.Ltr) span.topPx else 1 - span.bottomPx).toFloat() * size.width
+                drawRoundRect(color, Offset(left, 0f), Size((span.bottomPx - span.topPx).toFloat() * size.width, size.height), radius)
             }
         }
     }

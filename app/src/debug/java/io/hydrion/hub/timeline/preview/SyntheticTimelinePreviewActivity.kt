@@ -24,6 +24,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.file.Files
+import java.time.Instant
 
 /** Private debug entry. It accepts no path or thread identifier from the caller. */
 class SyntheticTimelinePreviewActivity : ComponentActivity() {
@@ -70,7 +71,7 @@ class SyntheticTimelinePreviewActivity : ComponentActivity() {
 /** Only writes to a fresh caller-owned fixture directory. No providers, tools or network clients are created. */
 internal suspend fun seedPreviewTimeline(parent: File): File {
     val settings = TimelineSettings("Field assistant", "fixture", "field-notes")
-    val base = 1_753_779_600_000L
+    val base = Instant.parse("2025-11-29T19:23:47Z").toEpochMilli()
     fun event(id: String, ms: Long, fact: Fact, origin: Origin = Origin.CLIENT) =
         Observation(id, fact, base + ms, origin, clockRun = "fixture-clock", elapsedMs = ms)
     ThreadTimeline.create(parent, "tidal-notes", settings).use { store ->
@@ -89,7 +90,7 @@ internal suspend fun seedPreviewTimeline(parent: File): File {
             event("atlas-text", 0, Fact.ItemBegin("atlas-response", "reply", "atlas-input", ItemType.TEXT), Origin.PROVIDER),
             event("atlas-text-end", 4_000, Fact.ItemEnd("atlas-response", "reply", Outcome.COMPLETED,
                 base + 4_000, "Start with the shallow pools at the eastern shore."), Origin.PROVIDER),
-            event("atlas-done", 4_000, Fact.EntityEnd("atlas", Outcome.COMPLETED, base + 4_000)),
+            event("atlas-ended", 4_000, Fact.EntityEnd("atlas", Outcome.CANCELLED, base + 4_000)),
             event("field", 60_000, Fact.Turn),
             event("field-v1", 60_000, Fact.Generation("field")),
             event("field-input", 60_000, Fact.Input("field-v1", fieldInput)),
@@ -102,14 +103,18 @@ internal suspend fun seedPreviewTimeline(parent: File): File {
             event("field-thought", 60_000, Fact.ItemBegin("field-response", "thought", "field-input", ItemType.REASONING), Origin.PROVIDER),
             event("field-thought-end", 63_000, Fact.ItemEnd("field-response", "thought", Outcome.COMPLETED,
                 base + 63_000, "Compare the water depth at the two sites."), Origin.PROVIDER),
+            event("field-function", 62_900, Fact.ItemBegin("field-response", "function-item", "field-input", ItemType.FUNCTION), Origin.PROVIDER),
+            event("field-function-end", 63_000, Fact.ItemEnd("field-response", "function-item", Outcome.COMPLETED,
+                base + 63_000), Origin.PROVIDER),
             event("field-call", 63_000, Fact.ToolProposed("field-response", "sample", "read_sample_depths"), Origin.PROVIDER),
             event("field-execution", 63_000, Fact.ToolExecution("field-call")),
-            event("field-steer", 67_000, Fact.Input("field-v1", "Include the north inlet.", steer = true)),
-            event("field-accepted", 67_000, Fact.SteerAccepted("field-steer")),
-            event("field-applied", 67_000, Fact.SteerAppliedToResponse("field-steer", "field-response"), Origin.PROVIDER),
             event("field-attempt2", 70_000, Fact.Attempt("field-v1")),
             event("field-resend", 70_000, Fact.Dispatch("field-request", "field-attempt2", revision, listOf(InputSlice("field-input", fieldInput)))),
             event("field-resumed", 70_000, Fact.Response("field-resend", "survey-response"), Origin.PROVIDER),
+            // Written after the reconnect, but observed earlier within the same turn.
+            event("field-steer", 67_000, Fact.Input("field-v1", "Include the north inlet.", steer = true)),
+            event("field-accepted", 67_000, Fact.SteerAccepted("field-steer")),
+            event("field-applied", 67_000, Fact.SteerAppliedToResponse("field-steer", "field-response"), Origin.PROVIDER),
             event("field-result", 75_000, Fact.ToolResult("field-execution", ToolOutcome.SUCCEEDED, "fixture-only raw result")),
             event("field-reply", 75_000, Fact.ItemBegin("field-resumed", "reply", "field-steer", ItemType.TEXT), Origin.PROVIDER),
             event("field-reply-end", 77_000, Fact.ItemEnd("field-resumed", "reply", Outcome.COMPLETED,

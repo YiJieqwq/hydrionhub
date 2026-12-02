@@ -60,23 +60,34 @@ settings, workspace trees, account data or credentials.
 The pure rail geometry takes that turn's measured interval and its card's current
 rendered height. Only comparable monotonic times are used. A gap is unassigned.
 Missing times, incompatible clocks and overlapping phases have explicit results.
-The colored vertical rail runs exactly from the card's top to its bottom and
-is measured again during expansion and collapse. The horizontal markers are
-short, white, wider than the rail and centered on it. One solid opening marker
+Each card colors its portion of one continuous vertical rail using that card's
+current height during expansion and collapse. A neutral connector crosses the
+inter-card spacing without assigning the gap a duration. Short white horizontal
+markers are drawn across the rail. One solid opening marker
 precedes the first turn. Each turn owns one closing marker, including the last.
 A completed turn's closing marker is solid; an incomplete turn's is dashed.
 Markers have no duration.
 
 The private debug activity `SyntheticTimelinePreviewActivity` creates three synthetic
 turns in a temporary cache directory and opens a read-only connection at one committed
-sequence. Paging, absolute turn numbers, application search and card expansion share
-that snapshot. The activity accepts no external thread or path. The regular conversation
+sequence. Both card states show the absolute turn number, local start date and time,
+original input and summary. Elapsed time uses comparable monotonic turn endpoints.
+The count covers recorded reasoning, tool and reply steps, plus other recorded stream items.
+In a response with named tool proposals the argument stream adds no extra step. Versions,
+reconnects and later user inputs are searchable annotations. The detail rows use observation
+time with sequence as the tie-breaker. Format 1 does not record a token receipt, so the
+preview shows an em dash. Paging, search and card expansion share the same snapshot.
+The activity accepts no external thread or path. The regular conversation
 screen continues to use its existing history. To view the two rendered states offline,
 set `HYDRION_TIMELINE_PREVIEW_DIR` to an existing directory and run
 `:app:testDebugUnitTest --tests '*StoredTimelinePreviewTest'`. The test saves the
 two native frames in `hydrion-timeline-sqlite-preview.png`. The saved comparison
 shows the same middle turn collapsed on the left and expanded on the right.
 [Open the native Android test frames](previews/hydrion-timeline-sqlite-preview.png).
+
+The preview independently follows the persistent three-row header and the step list
+of DSH Go's [session turn card](https://github.com/ccch1mneyyy/dsh-go/blob/a02c179e6372327b3a12709da259f54237b11d1b/app/lib/ui/session/session_detail_page.dart#L893)
+and [trajectory rows](https://github.com/ccch1mneyyy/dsh-go/blob/a02c179e6372327b3a12709da259f54237b11d1b/app/lib/ui/chat/trajectory_sheet.dart#L487).
 
 Run the Timeline unit tests with `:app:testDebugUnitTest --tests 'io.hydrion.hub.timeline.*'`.
 Set `HYDRION_TIMELINE_SCALE=true` to include the 25,000-turn / 50,000-message

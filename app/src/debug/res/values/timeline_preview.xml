@@ -1,4 +1,13 @@
 <resources>
+    <string name="timeline_preview_turn_number">Turn %1$d</string>
+    <string name="timeline_preview_elapsed_time">%1$dh %2$dm %3$d.%4$02ds</string>
+    <plurals name="timeline_preview_steps">
+        <item quantity="one">%d step</item>
+        <item quantity="other">%d steps</item>
+    </plurals>
+    <string name="timeline_preview_steps_unknown">— steps</string>
+    <string name="timeline_preview_metrics">Elapsed %1$s %2$s — tokens</string>
+    <string name="timeline_preview_unreported_tokens">Token usage not recorded</string>
     <string name="timeline_preview_title">Timeline</string>
     <string name="timeline_preview_older">Earlier turns</string>
     <string name="timeline_preview_newer">Later turns</string>
