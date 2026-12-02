@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Cable
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -217,6 +218,7 @@ private fun Modifier.railSpine(first: Boolean, last: Boolean) = drawBehind {
 }
 
 private fun PhaseInk?.color(): Color = when (this) {
+    PhaseInk.CONNECTION -> Color(0xFF74D6C5)
     PhaseInk.REASONING -> Color(0xFFBCA2EB)
     PhaseInk.TOOL -> Color(0xFFE7B66F)
     PhaseInk.TEXT -> Color(0xFF88C4E8)
@@ -224,15 +226,14 @@ private fun PhaseInk?.color(): Color = when (this) {
 }
 
 private fun Modifier.cardRail(card: StoredTurnCard) = drawWithCache {
-    val geometry = turnRail(card.start, card.end, card.phases, size.height.toDouble())
     val width = railWidth.toPx()
     val x = if (layoutDirection == LayoutDirection.Ltr) 8.dp.toPx() - width / 2 else size.width - 8.dp.toPx() - width / 2
     onDrawBehind {
-        if (geometry is TurnRail.Measured) {
-            for (span in geometry.spans) {
-                val top = span.topPx.roundToInt().toFloat()
-                val bottom = span.bottomPx.roundToInt().toFloat()
-                drawRect(card.inks[span.event].color(), Offset(x, top), Size(width, bottom - top))
+        if (card.railBands.isNotEmpty()) {
+            for (band in card.railBands) {
+                val top = (band.from * size.height).roundToInt().toFloat()
+                val bottom = (band.to * size.height).roundToInt().toFloat()
+                drawRect(band.ink.color(), Offset(x, top), Size(width, bottom - top))
             }
         } else drawRect(neutralInk, Offset(x, 0f), Size(width, size.height))
     }
@@ -261,7 +262,7 @@ private fun PreviewTurnCard(card: StoredTurnCard, expanded: Boolean, version: St
     val multipleVersions = card.generations.size > 1
     val versionTarget = if (version != null) Modifier.pageSearchTarget(version) else Modifier
     val missingTokens = stringResource(R.string.timeline_preview_unreported_tokens)
-    val timeStatus = remember(card) { turnRail(card.start, card.end, card.phases, 1.0) as? TurnRail.Unavailable }
+    val timeStatus = card.timing as? TurnRail.Unavailable
     val timingDescription = if (timeStatus != null) stringResource(if (timeStatus == TurnRail.Unavailable.OVERLAP)
         R.string.timeline_preview_overlap else R.string.timeline_preview_no_time) else null
     Box(Modifier.fillMaxWidth().testTag("preview-rail:$id").cardRail(card).padding(start = 24.dp)) {
@@ -328,7 +329,9 @@ private fun StepLine(card: StoredTurnCard, line: CardLine) {
     Row(target.testTag("preview-step:" + line.id).padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.size(24.dp).background(color.copy(alpha = .14f), HubShapes.Small), contentAlignment = Alignment.Center) {
-            if (ink == PhaseInk.TEXT) Icon(Icons.Outlined.ChatBubbleOutline, null, Modifier.size(16.dp), tint = color)
+            if (ink == PhaseInk.CONNECTION) Icon(Icons.Outlined.Cable, null,
+                Modifier.size(16.dp).testTag("preview-connection-icon:" + line.id), tint = color)
+            else if (ink == PhaseInk.TEXT) Icon(Icons.Outlined.ChatBubbleOutline, null, Modifier.size(16.dp), tint = color)
             else {
                 val glyph = when (ink) {
                     PhaseInk.REASONING -> R.drawable.lucide_lightbulb
@@ -341,14 +344,20 @@ private fun StepLine(card: StoredTurnCard, line: CardLine) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 24.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(line.label, color = colors.onSurface, style = style.labelLarge)
-                Text(line.body, Modifier.weight(1f), color = colors.onSurfaceVariant, style = style.bodySmall,
-                    fontFamily = if (ink == PhaseInk.TOOL) FontFamily.Monospace else null,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (ink == PhaseInk.CONNECTION) {
+                    Text(line.label, Modifier.weight(1f), color = colors.onSurface, style = style.labelLarge)
+                } else {
+                    Text(line.label, color = colors.onSurface, style = style.labelLarge)
+                    Text(line.body, Modifier.weight(1f), color = colors.onSurfaceVariant, style = style.bodySmall,
+                        fontFamily = if (ink == PhaseInk.TOOL) FontFamily.Monospace else null,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 if (elapsed != null) Text(stringResource(R.string.turn_step_seconds, BigDecimal.valueOf(elapsed, 3)),
                     color = colors.onSurfaceVariant, style = style.labelSmall.copy(fontFeatureSettings = "tnum"))
+                else if (ink == PhaseInk.CONNECTION) Text(stringResource(R.string.thread_not_recorded),
+                    color = colors.onSurfaceVariant, style = style.labelSmall)
             }
-            if (span != null) Canvas(Modifier.fillMaxWidth().height(3.dp)) {
+            if (span != null) Canvas(Modifier.fillMaxWidth().height(3.dp).testTag("preview-duration:" + line.id)) {
                 val radius = CornerRadius(size.height / 2)
                 drawRoundRect(colors.outlineVariant, cornerRadius = radius)
                 val left = (if (layoutDirection == LayoutDirection.Ltr) span.topPx else 1 - span.bottomPx).toFloat() * size.width

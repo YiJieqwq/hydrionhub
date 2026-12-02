@@ -107,7 +107,7 @@ private class FieldNotesProjection(events: List<Observation>, private val res: R
 
     private fun attempt(generation: SearchRecord, id: String, number: Long): SearchRecord =
         SearchRecord(fieldNotesThread, generation.turnKey, id, "attempt", number, generation.turn, generation.number,
-            number, time(id), res.getString(R.string.timeline_preview_attempt, number)).also(rows::add)
+            number, time(id), res.connectionLabel(number)).also(rows::add)
 
     private fun userInput(generation: SearchRecord, id: String, number: Long, label: Int) {
         val fact = observation(id).fact as Fact.Input

@@ -13,7 +13,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-internal enum class PhaseInk { REASONING, TOOL, TEXT, OTHER }
+internal enum class PhaseInk { CONNECTION, REASONING, TOOL, TEXT, OTHER }
+internal data class RailBand(val ink: PhaseInk?, val from: Double, val to: Double)
 internal data class CardLine(
     val id: String, val generation: String?, val label: String, val body: String = "",
     val stepInk: PhaseInk? = null, val phase: RecordedPhase? = null,
@@ -28,9 +29,17 @@ internal data class StoredTurnCard(
     val turn: EventHead, val labels: TurnLabels, val start: RailTime?, val end: RailTime?,
     val outcome: Outcome?, val generations: List<String>, val recordedGeneration: String?,
 ) {
-    val phases = labels.lines.mapNotNull { it.phase }
-    val inks = labels.lines.associate { it.id to it.stepInk }
-    private val stepCount = labels.lines.count { it.stepInk != null }
+    private val phases = labels.lines.mapNotNull { it.phase }
+    private val inks = labels.lines.associate { it.id to it.stepInk }
+    val timing = turnRail(start, end, phases, 1.0)
+    val railBands = when (timing) {
+        is TurnRail.Measured -> timing.spans.map { RailBand(inks[it.event], it.topPx, it.bottomPx) }
+        TurnRail.Unavailable.OVERLAP -> if (phases.any { inks[it.event] == PhaseInk.CONNECTION })
+            connectionOverlapBands(start, end, phases, inks) else emptyList()
+        else -> emptyList()
+    }
+    // Attempts annotate transport. The summary counts the same content and tool steps as search.
+    private val stepCount = labels.lines.count { it.stepInk != null && it.stepInk != PhaseInk.CONNECTION }
 
     fun title(resources: Resources) = resources.getString(R.string.timeline_preview_turn_number, turn.number)
 
@@ -41,6 +50,28 @@ internal data class StoredTurnCard(
 
     fun metrics(resources: Resources) = resources.turnMetrics(recordedMillis(start, end), stepCount, outcome)
 }
+
+// Split this bounded fixture at observed endpoints once per card. Parallel connections share one
+// band. Where different kinds overlap, neither owns the interval exclusively.
+private fun connectionOverlapBands(start: RailTime?, end: RailTime?, phases: List<RecordedPhase>,
+    inks: Map<String, PhaseInk?>): List<RailBand> {
+    val intervals = phases.mapNotNull { phase ->
+        val measured = turnRail(start, end, listOf(phase), 1.0) as? TurnRail.Measured ?: return emptyList()
+        measured.spans.singleOrNull { it.event == phase.event }
+    }
+    val edges = sortedSetOf(0.0, 1.0)
+    intervals.forEach {
+        edges.add(it.topPx)
+        edges.add(it.bottomPx)
+    }
+    return edges.zipWithNext { from, to ->
+        val kinds = intervals.filter { it.topPx <= from && it.bottomPx >= to }.map { inks[it.event] }.distinct()
+        RailBand(kinds.singleOrNull(), from, to)
+    }
+}
+
+internal fun Resources.connectionLabel(number: Long): String =
+    getString(if (number == 1L) R.string.timeline_preview_attempt else R.string.timeline_preview_reconnect, number)
 
 internal fun Resources.turnMetrics(millis: Long?, stepCount: Int, outcome: Outcome?): String {
     val elapsed = millis?.let { elapsedTime(it) } ?: "—"
@@ -78,9 +109,10 @@ internal fun startStamp(observedAtMs: Long, origin: Origin, zone: ZoneId): Strin
 /** Debug-only view of one immutable read horizon. There is no writer, transport or tool in this API. */
 internal class StoredTurnPreview private constructor(
     private val db: SQLiteDatabase, val at: Long, val firstId: String?, val lastId: String?,
+    private val connections: Map<String, RecordedPhase>,
 ) : Closeable {
     companion object {
-        suspend fun open(root: File): StoredTurnPreview = withContext(Dispatchers.IO) {
+        suspend fun open(root: File, connectionTrace: List<RecordedPhase> = emptyList()): StoredTurnPreview = withContext(Dispatchers.IO) {
             val dir = ThreadDirectory.read(root)
             val db = SQLiteDatabase.openDatabase(File(root, "timeline.db").path, null, SQLiteDatabase.OPEN_READONLY)
             try {
@@ -91,7 +123,7 @@ internal class StoredTurnPreview private constructor(
                 val at = db.query("SELECT ifnull(max(seq),0) FROM evt").use { it.moveToFirst(); it.getLong(0) }
                 fun edge(order: String) = db.query("SELECT eid FROM evt WHERE kind='TURN' AND seq<=? ORDER BY seq $order LIMIT 1", at)
                     .use { if (it.moveToFirst()) it.getString(0) else null }
-                StoredTurnPreview(db, at, edge("ASC"), edge("DESC"))
+                StoredTurnPreview(db, at, edge("ASC"), edge("DESC"), connectionTrace.associateBy { it.event })
             } catch (error: Throwable) {
                 db.close()
                 throw error
@@ -165,7 +197,11 @@ internal class StoredTurnPreview private constructor(
                         val label = if (e.id == selected) R.string.timeline_preview_selected else R.string.timeline_preview_generation
                         add(CardLine(e.id, e.generation, resources.getString(label, e.number)))
                     }
-                    FactKind.ATTEMPT -> add(CardLine(e.id, e.generation, resources.getString(R.string.timeline_preview_attempt, e.number)))
+                    FactKind.ATTEMPT -> {
+                        val dial = connections[e.id]?.takeIf { recordedMillis(it.start, it.end) != null }
+                        add(CardLine(e.id, e.generation, resources.connectionLabel(requireNotNull(e.number)),
+                            stepInk = PhaseInk.CONNECTION, phase = dial))
+                    }
                     FactKind.TOOL_PROPOSED -> add(CardLine(e.id, e.generation, resources.getString(R.string.timeline_preview_tool),
                         row.data.getString("name"), PhaseInk.TOOL, toolPhase(e.id)))
                     FactKind.ITEM_BEGIN -> {

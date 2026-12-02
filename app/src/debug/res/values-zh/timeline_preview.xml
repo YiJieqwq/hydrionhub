@@ -14,7 +14,8 @@
     <string name="timeline_preview_newer">更晚轮次</string>
     <string name="timeline_preview_generation">回复版本 %1$d</string>
     <string name="timeline_preview_selected">已选回复版本 %1$d</string>
-    <string name="timeline_preview_attempt">连接尝试 %1$d</string>
+    <string name="timeline_preview_attempt">首次连接尝试 %1$d</string>
+    <string name="timeline_preview_reconnect">重新连接尝试 %1$d</string>
     <string name="timeline_preview_steer">追加输入</string>
     <string name="timeline_preview_input">用户输入</string>
     <string name="timeline_preview_shared_input">共享输入</string>

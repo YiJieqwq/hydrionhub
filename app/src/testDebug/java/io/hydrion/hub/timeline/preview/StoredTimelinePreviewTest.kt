@@ -51,15 +51,63 @@ class StoredTimelinePreviewTest {
         assertEquals(card.bottom, lane.bottom)
         val x = lane.left + 8 // mdpi fixture
         val colors = (card.top until card.bottom).map { bitmap.getPixel(x, it) }
-        val endReason = (card.height * .15).roundToInt()
-        val endTool = (card.height * .75).roundToInt()
-        assertEquals(List(endReason) { 0xFFBCA2EB.toInt() } + List(endTool - endReason) { 0xFFE7B66F.toInt() } +
-            List(card.height - endTool) { 0xFF88C4E8.toInt() }, colors)
-        assertFalse(bitmap.getPixel(x, card.top - 1) in colors)
-        assertFalse(bitmap.getPixel(x, card.bottom) in colors)
-        println("Measured field card: height=" + card.height + "px; reasoning=" + endReason +
-            "px, tool=" + (endTool - endReason) + "px, reply=" + (card.height - endTool) + "px")
+        // One 20-second turn. The 0.5s before reasoning is unassigned; the 1s shared by tool and
+        // reconnect is neutral. Network owns only [0,1] and [15,16] on the aggregate rail.
+        val endpoints = listOf(1.0 to 0xFF74D6C5, 1.5 to 0xFF89909C, 3.0 to 0xFFBCA2EB,
+            14.0 to 0xFFE7B66F, 15.0 to 0xFF89909C, 16.0 to 0xFF74D6C5, 20.0 to 0xFF88C4E8)
+        val expected = buildList {
+            for ((seconds, ink) in endpoints) {
+                val bottom = (card.height * (seconds / 20)).roundToInt()
+                repeat(bottom - size) { add(ink.toInt()) }
+            }
+        }
+        assertEquals(expected, colors)
+        assertNotEquals(0xFF74D6C5.toInt(), bitmap.getPixel(x, card.top - 1))
+        assertEquals(0xFF89909C.toInt(), bitmap.getPixel(x, card.bottom))
         return card.height
+    }
+
+    private fun assertConcurrentConnectionsCountOnce(card: StoredTurnCard) {
+        val connections = card.labels.lines.filter { it.id == "field-attempt1" || it.id == "field-attempt2" }
+        val clock = requireNotNull(card.start).clockRun
+        fun measured(line: CardLine, from: Long, to: Long) = line.copy(
+            phase = RecordedPhase(line.id, RailTime(clock, from), RailTime(clock, to)))
+        val overlapping = listOf(measured(connections.first(), 60_000, 63_000),
+            measured(connections.last(), 62_000, 65_000))
+        for (order in listOf(overlapping, overlapping.reversed())) {
+            val projection = card.copy(labels = card.labels.copy(lines = order))
+            assertEquals(TurnRail.Unavailable.OVERLAP, projection.timing)
+            val bands = projection.railBands
+            assertTrue(bands.zipWithNext().all { (before, after) -> before.to == after.from })
+            assertEquals(1.0, bands.sumOf { it.to - it.from }, 1e-9)
+            assertEquals(5.0 / 20, bands.filter { it.ink == PhaseInk.CONNECTION }.sumOf { it.to - it.from }, 1e-9)
+        }
+    }
+
+    private fun assertConnection(id: String, label: String, duration: String, interval: ClosedRange<Double>? = null) {
+        val inRow = hasAnyAncestor(hasTestTag("preview-step:$id") or hasTestTag("page-match:$id"))
+        for (value in listOf(label, duration))
+            screen.onNode(inRow and hasText(value), useUnmergedTree = true).assertIsDisplayed()
+        val icon = bounds("preview-connection-icon:$id")
+        val bitmap = capture()
+        try {
+            val teal = 0xFF74D6C5.toInt()
+            assertTrue("The connection glyph is drawn", (icon.top until icon.bottom).any { y ->
+                (icon.left until icon.right).any { x -> bitmap.getPixel(x, y) == teal }
+            })
+            if (interval == null) {
+                tag("preview-duration:$id").assertDoesNotExist()
+            } else {
+                val bar = bounds("preview-duration:$id")
+                val y = bar.top + bar.height / 2
+                val painted = (0 until bar.width).filter { bitmap.getPixel(bar.left + it, y) == teal }
+                assertTrue("The connection duration has visible ink", painted.isNotEmpty())
+                assertEquals(bar.width * interval.start, painted.first().toDouble(), 2.0)
+                assertEquals(bar.width * interval.endInclusive, (painted.last() + 1).toDouble(), 2.0)
+            }
+        } finally {
+            bitmap.recycle()
+        }
     }
     private fun assertTick(id: String, dashed: Boolean, bitmap: Bitmap) {
         val tick = bounds(id)
@@ -154,7 +202,7 @@ class StoredTimelinePreviewTest {
         runBlocking {
             val config = Configuration(res.configuration).apply { setLocale(Locale.SIMPLIFIED_CHINESE) }
             val zh = screen.activity.createConfigurationContext(config).resources
-            StoredTurnPreview.open(directory).use { recorded ->
+            StoredTurnPreview.open(directory, fieldNotesConnectionTrace()).use { recorded ->
                 val turn = recorded.windowAt("field", 1, zh, ZoneOffset.UTC).single()
                 assertEquals("25-11-29 19:24:47 UTC+00:00", turn.labels.stamp)
                 fun stamp(iso: String, zone: String) =
@@ -168,6 +216,9 @@ class StoredTimelinePreviewTest {
                 assertEquals("70-01-01 00:00:00 UTC+00:00", turn.turn.copy(observedAtMs = 0).startStamp(ZoneOffset.UTC))
                 assertEquals("第 2 轮", turn.title(zh))
                 assertEquals("用时 20.00秒 4 步 — 词元", turn.metrics(zh))
+                assertEquals("首次连接尝试 1", turn.labels.lines.single { it.id == "field-attempt1" }.label)
+                assertEquals("重新连接尝试 2", turn.labels.lines.single { it.id == "field-attempt2" }.label)
+                assertConcurrentConnectionsCountOnce(turn)
                 assertEquals("1分 8.25秒", zh.elapsedTime(68_250))
                 assertEquals("1时 0分 8.25秒", zh.elapsedTime(3_608_250))
                 assertEquals("搜索对象", zh.getString(R.string.thread_info_search_hint))
@@ -205,25 +256,29 @@ class StoredTimelinePreviewTest {
         assertTick("preview-end:field", false, opened)
         assertJoin(opened, "field", "sketch")
         assertEquals(foldedHeader, fieldHeader())
-        val steps = listOf("field-thought", "field-call", "field-reply").map { bounds("preview-step:$it") }
+        val steps = listOf("field-attempt1", "field-thought", "field-call", "field-attempt2", "field-reply")
+            .map { bounds("preview-step:$it") }
         assertTrue(steps.zipWithNext().all { (a, b) -> a.bottom <= b.top })
         tag("preview-step:field-v2-reply").assertDoesNotExist()
         tag("preview-step:field-function").assertDoesNotExist()
         tag("preview-step:field-execution").assertDoesNotExist()
         val steer = screen.onNodeWithText("Include the north inlet.", useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
-        val reconnect = screen.onNodeWithText("Connection attempt 2", useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
+        val reconnect = bounds("preview-step:field-attempt2")
         assertTrue("Late-written steer is displayed at its observed time", steer.bottom <= reconnect.top)
-        for (label in listOf("Connection attempt 2", "Shared input", "Use metric units.", "Include the north inlet.", "read_sample_depths")) {
+        assertConnection("field-attempt1", "Initial connection attempt 1", "1.0s", 0.0..0.05)
+        assertConnection("field-attempt2", "Reconnection attempt 2", "2.0s", 0.70..0.80)
+        for (label in listOf("Shared input", "Use metric units.", "Include the north inlet.", "read_sample_depths")) {
             screen.onNode(hasAnyAncestor(hasTestTag("preview-card:field")) and hasText(label), useUnmergedTree = true).assertIsDisplayed()
         }
         screen.onNodeWithText("The western pool drains first.").assertDoesNotExist()
-        screen.onAllNodes(hasAnyAncestor(hasTestTag("preview-card:field")) and hasText("Connection attempt 1"),
-            useUnmergedTree = true).assertCountEquals(1)
+        tag("preview-step:field-v2-attempt").assertDoesNotExist()
         next.performTouchInput { click() }
         assertFieldVersion(2)
         tag("preview-step:field-v2-reply").assertIsDisplayed()
-        for (other in listOf("field-call", "field-thought", "field-reply")) tag("preview-step:$other").assertDoesNotExist()
-        for (other in listOf("Include the north inlet.", "Connection attempt 2", "Version 2")) {
+        assertConnection("field-v2-attempt", "Initial connection attempt 1", "0.0s")
+        for (other in listOf("field-call", "field-thought", "field-reply", "field-attempt1", "field-attempt2"))
+            tag("preview-step:$other").assertDoesNotExist()
+        for (other in listOf("Include the north inlet.", "Version 2")) {
             screen.onNodeWithText(other, useUnmergedTree = true).assertDoesNotExist()
         }
         for (visible in listOf("Survey the tidal pools", "Shared input", "Use metric units.", "Compare the two sites in one sentence.",
@@ -297,6 +352,9 @@ class StoredTimelinePreviewTest {
         assertEquals(Color.BLACK, first.getPixel(opening.left + 8, opening.top))
         assertEquals(0xFF89909C.toInt(), first.getPixel(opening.left + 8, opening.bottom - 1))
         first.recycle()
+        editor.performTextReplacement("is:attempt turn:1")
+        awaitTag("page-match:atlas-attempt")
+        assertConnection("atlas-attempt", "Initial connection attempt 1", "Not recorded")
         editor.performTextReplacement("version")
         tag("page-search-count").assertTextEquals("1/4")
         screen.onNodeWithContentDescription("Next match").performClick()

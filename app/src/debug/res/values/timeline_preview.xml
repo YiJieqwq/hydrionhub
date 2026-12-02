@@ -15,7 +15,8 @@
     <string name="timeline_preview_newer">Later turns</string>
     <string name="timeline_preview_generation">Version %1$d</string>
     <string name="timeline_preview_selected">Selected version %1$d</string>
-    <string name="timeline_preview_attempt">Connection attempt %1$d</string>
+    <string name="timeline_preview_attempt">Initial connection attempt %1$d</string>
+    <string name="timeline_preview_reconnect">Reconnection attempt %1$d</string>
     <string name="timeline_preview_steer">Additional input</string>
     <string name="timeline_preview_input">User input</string>
     <string name="timeline_preview_shared_input">Shared input</string>

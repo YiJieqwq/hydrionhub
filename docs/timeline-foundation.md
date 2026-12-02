@@ -84,6 +84,16 @@ references it. Search can reveal any recorded version. Paging retains the local
 selection, and browsing leaves the recorded selection intact. The summary and rail
 continue to describe the whole turn. Format 1 does not record a token receipt, so the
 preview shows an em dash. Paging, search and card expansion share the same snapshot.
+
+In the synthetic preview a cable icon and teal band identify each connection attempt.
+An immutable fixture trace records dial start and transport ready on the same monotonic
+clock, keyed by attempt ID. Format 1 has no transport-ready fact. Missing or incomparable
+endpoints display as unrecorded. An observed zero shows `0.0s` without a colored duration bar.
+The row bar shows the attempt's observed interval relative to the turn. On the vertical
+rail concurrent connections share their union, and time shared with a different phase
+is neutral. The sample reconnect takes two seconds, one concurrent with tool execution.
+Attempts keep their generation and do not add to the existing step count.
+
 The activity accepts no external thread or path. The regular conversation
 screen continues to use its existing history. To view the rendering offline,
 set `HYDRION_TIMELINE_PREVIEW_DIR` to an existing directory and run

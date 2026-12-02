@@ -43,7 +43,7 @@ class SyntheticTimelinePreviewActivity : ComponentActivity() {
                                 val parent = Files.createTempDirectory(cacheDir.toPath(), "timeline-preview-").toFile()
                                 scratch = parent
                                 val fixture = seedPreviewTimeline(parent)
-                                val reader = StoredTurnPreview.open(fixture.directory)
+                                val reader = StoredTurnPreview.open(fixture.directory, fixture.connections)
                                 opened = reader
                                 reader to fixture.events
                             }
@@ -71,22 +71,37 @@ class SyntheticTimelinePreviewActivity : ComponentActivity() {
 }
 
 /** Only writes to a fresh caller-owned fixture directory. No providers, tools or network clients are created. */
-internal data class SeededTimeline(val directory: File, val events: List<Observation>)
+private data class SeededTimeline(val directory: File, val events: List<Observation>, val connections: List<RecordedPhase>)
 
 private suspend fun seedPreviewTimeline(parent: File): SeededTimeline {
     val settings = TimelineSettings("Field assistant", "fixture", "field-notes")
     return ThreadTimeline.create(parent, "tidal-notes", settings).use { store ->
         val events = fieldNotesObservations(store.initialSettings)
         store.append(events)
-        SeededTimeline(File(parent, "tidal-notes"), events)
+        SeededTimeline(File(parent, "tidal-notes"), events, fieldNotesConnectionTrace())
     }
+}
+
+private const val fixtureClock = "fixture-clock"
+
+/** Explicit dial-start and transport-ready observations from the synthetic transport, keyed by attempt.
+ * Format 1 has no connection-ready fact. Dispatch, response and first item times are independent. */
+internal fun fieldNotesConnectionTrace(): List<RecordedPhase> {
+    fun dial(attempt: String, started: Long, ready: Long?) =
+        RecordedPhase(attempt, RailTime(fixtureClock, started), ready?.let { RailTime(fixtureClock, it) })
+    return listOf(
+        dial("atlas-attempt", 0, null),
+        dial("field-attempt1", 60_000, 61_000),
+        dial("field-attempt2", 74_000, 76_000),
+        dial("field-v2-attempt", 77_000, 77_000),
+    )
 }
 
 /** The same authored sample can be read directly in memory, without creating a database. */
 internal fun fieldNotesObservations(revision: String): List<Observation> {
     val base = Instant.parse("2025-11-29T19:23:47Z").toEpochMilli()
     fun event(id: String, ms: Long, fact: Fact, origin: Origin = Origin.CLIENT) =
-        Observation(id, fact, base + ms, origin, clockRun = "fixture-clock", elapsedMs = ms)
+        Observation(id, fact, base + ms, origin, clockRun = fixtureClock, elapsedMs = ms)
     val firstInput = "Choose a site for the survey"
     val fieldInput = "Survey the tidal pools"
     val units = "Use metric units."
@@ -109,10 +124,10 @@ internal fun fieldNotesObservations(revision: String): List<Observation> {
         event("field-request", 60_000, Fact.Request("field-v1")),
         event("field-attempt1", 60_000, Fact.Attempt("field-v1")),
         event("field-send", 60_000, Fact.Dispatch("field-request", "field-attempt1", revision, listOf(InputSlice("field-input", fieldInput)))),
-        event("field-response", 60_000, Fact.Response("field-send", "survey-response"), Origin.PROVIDER),
-        event("field-opaque", 60_000, Fact.Opaque("field-response", "fixture-data",
+        event("field-response", 61_300, Fact.Response("field-send", "survey-response"), Origin.PROVIDER),
+        event("field-opaque", 61_300, Fact.Opaque("field-response", "fixture-data",
             "fixture-only provider bytes".toByteArray(), null), Origin.PROVIDER),
-        event("field-thought", 60_000, Fact.ItemBegin("field-response", "thought", "field-input", ItemType.REASONING), Origin.PROVIDER),
+        event("field-thought", 61_500, Fact.ItemBegin("field-response", "thought", "field-input", ItemType.REASONING), Origin.PROVIDER),
         event("field-thought-end", 63_000, Fact.ItemEnd("field-response", "thought", Outcome.COMPLETED,
             base + 63_000, "Compare the water depth at the two sites."), Origin.PROVIDER),
         event("field-function", 62_900, Fact.ItemBegin("field-response", "function-item", "field-input", ItemType.FUNCTION), Origin.PROVIDER),
@@ -122,15 +137,15 @@ internal fun fieldNotesObservations(revision: String): List<Observation> {
         event("field-execution", 63_000, Fact.ToolExecution("field-call")),
         event("field-units", 64_000, Fact.Input("field-v1", units, steer = true)),
         event("field-units-applied", 64_000, Fact.SteerAppliedToResponse("field-units", "field-response"), Origin.PROVIDER),
-        event("field-attempt2", 70_000, Fact.Attempt("field-v1")),
-        event("field-resend", 70_000, Fact.Dispatch("field-request", "field-attempt2", revision, listOf(InputSlice("field-input", fieldInput)))),
-        event("field-resumed", 70_000, Fact.Response("field-resend", "survey-response"), Origin.PROVIDER),
+        event("field-attempt2", 74_000, Fact.Attempt("field-v1")),
+        event("field-resend", 74_000, Fact.Dispatch("field-request", "field-attempt2", revision, listOf(InputSlice("field-input", fieldInput)))),
+        event("field-resumed", 76_000, Fact.Response("field-resend", "survey-response"), Origin.PROVIDER),
         // Written after the reconnect, but observed earlier within the same turn.
         event("field-steer", 67_000, Fact.Input("field-v1", "Include the north inlet.", steer = true)),
         event("field-accepted", 67_000, Fact.SteerAccepted("field-steer")),
         event("field-applied", 67_000, Fact.SteerAppliedToResponse("field-steer", "field-response"), Origin.PROVIDER),
         event("field-result", 75_000, Fact.ToolResult("field-execution", ToolOutcome.SUCCEEDED, "fixture-only raw depth result")),
-        event("field-reply", 75_000, Fact.ItemBegin("field-resumed", "reply", "field-steer", ItemType.TEXT), Origin.PROVIDER),
+        event("field-reply", 76_000, Fact.ItemBegin("field-resumed", "reply", "field-steer", ItemType.TEXT), Origin.PROVIDER),
         event("field-reply-end", 77_000, Fact.ItemEnd("field-resumed", "reply", Outcome.COMPLETED,
             base + 77_000, "Both pools are shallow. The eastern pool holds water longer."), Origin.PROVIDER),
         event("field-v2", 77_000, Fact.Generation("field")),
