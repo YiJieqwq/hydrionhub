@@ -90,4 +90,7 @@
     <string name="timeline_unordered">Event order not recorded</string>
     <string name="timeline_no_events">No events recorded</string>
     <string name="thread_timeline_empty">No replies yet</string>
+    <string name="timeline_rail_mode">Timeline rail mode</string>
+    <string name="timeline_rail_local">Visible turns</string>
+    <string name="timeline_rail_full">Whole thread</string>
 </resources>

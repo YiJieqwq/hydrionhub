@@ -4,6 +4,7 @@ import android.content.res.Resources
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -12,10 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
@@ -26,11 +24,11 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.hydrion.hub.R
 import io.hydrion.hub.model.AskUserInbox
 import io.hydrion.hub.model.Conversation
+import io.hydrion.hub.model.Generation
 import io.hydrion.hub.model.LocalAssistant
 import io.hydrion.hub.model.Message
 import io.hydrion.hub.model.ReplyStep
@@ -54,7 +52,6 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.roundToInt
 
 private val thoughtColor = Color(0xFFBCA2EB)
 private val replyColor = Color(0xFF88C4E8)
@@ -116,6 +113,11 @@ private data class TimelineTurn(val prompt: Message?, val replies: List<Message>
     val first: Message get() = prompt ?: replies.first()
     val label: String get() = prompt?.text?.takeUnless { it.isBlank() } ?: prompt?.attachments?.firstOrNull()?.name.orEmpty()
     val headingId: String get() = "${first.id}:heading"
+    val events by lazy(LazyThreadSafetyMode.NONE) { replies.map { it.timelineEvents() } }
+    val bands by lazy(LazyThreadSafetyMode.NONE) { events.flatten().ifEmpty { listOf(TimelineEvent(R.string.timeline_no_events, unknownColor)) } }
+    val axis by lazy(LazyThreadSafetyMode.NONE) {
+        TurnAxisBands(bands.map { it.color }, replies.lastOrNull()?.status == Generation.Completed)
+    }
 }
 
 // The visible message sequence already reflects version selection. Assistant continuations stay with their prompt.
@@ -136,9 +138,9 @@ private val whitespace = Regex("""\s+""")
 private fun TimelineTurn.searchItems(number: Int, stamp: String, resources: Resources): List<PageSearchItem> = buildList {
     fun addItem(id: String, text: String) { if (text.isNotBlank()) add(PageSearchItem(id, text, first.id)) }
     addItem(headingId, "$label #$number, $stamp")
-    for (reply in replies) {
+    for ((i, reply) in replies.withIndex()) {
         val calls = reply.toolSlots()
-        val unordered = reply.timelineEvents().firstOrNull()?.label == R.string.timeline_unordered
+        val unordered = events[i].firstOrNull()?.label == R.string.timeline_unordered
         if (unordered) addItem("${reply.id}:body:0", replyPlainText(reply.text))
         reply.tool?.let { addItem("${reply.id}:local", it) }
         for (block in reply.displayBlocks(calls, unordered)) when (block) {
@@ -165,20 +167,6 @@ private fun TimelineTurn.preview(): String = buildString {
     }
 }
 
-// Equal shares describe order only. The final band continues through this item's inter-card gap.
-private fun Modifier.turnAxis(events: List<TimelineEvent>, last: Boolean) = drawBehind {
-    val gap = if (last) 0 else 12.dp.roundToPx()
-    val height = (size.height - gap).coerceAtLeast(0f)
-    val width = 4.dp.toPx()
-    val x = if (layoutDirection == LayoutDirection.Ltr) 6.dp.toPx() else size.width - 6.dp.toPx() - width
-    var top = 0f
-    events.forEachIndexed { index, event ->
-        val end = if (index == events.lastIndex) size.height else (height * (index + 1) / events.size).roundToInt().toFloat()
-        drawRect(event.color, Offset(x, top), Size(width, end - top))
-        top = end
-    }
-}
-
 @Composable
 private fun PublishTimelineItems(turns: List<TimelineTurn>, zone: ZoneId, search: ThreadPageSearch) {
     val config = LocalConfiguration.current
@@ -198,7 +186,6 @@ private fun PublishTimelineItems(turns: List<TimelineTurn>, zone: ZoneId, search
 @Composable
 internal fun ConversationTimeline(chat: Conversation, assistant: LocalAssistant?, inbox: AskUserInbox) {
     val turns = remember(chat.messages) { chat.messages.timelineTurns() }
-    val colors = MaterialTheme.colorScheme
     val list = rememberLazyListState()
     val search = LocalThreadPageSearch.current
     val zone = ZoneId.systemDefault()
@@ -208,14 +195,25 @@ internal fun ConversationTimeline(chat: Conversation, assistant: LocalAssistant?
     LaunchedEffect(hit?.id, index, search?.visit) {
         if (index >= 0 && list.layoutInfo.visibleItemsInfo.none { it.key == hit?.turn }) list.scrollToItem(index)
     }
+    val recordedTime = remember(turns) { { index: Int -> turns[index].first.createdAt } }
+    TimelineAxisLayout(chat.id, list, turns.size, { turns[it].axis }, recordedTime, zone) { full ->
+        TimelineCards(chat, assistant, inbox, turns, list, full, search, zone)
+    }
+}
+
+@Composable
+private fun TimelineCards(chat: Conversation, assistant: LocalAssistant?, inbox: AskUserInbox,
+    turns: List<TimelineTurn>, list: LazyListState, full: Boolean, search: ThreadPageSearch?, zone: ZoneId) {
+    val colors = MaterialTheme.colorScheme
+    val hit = search?.current
     LazyColumn(Modifier.fillMaxSize().testTag("thread-timeline-list"), state = list,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)) {
         if (turns.isEmpty()) item {
             Text(stringResource(R.string.thread_timeline_empty), color = colors.onSurfaceVariant)
         }
         itemsIndexed(turns, key = { _, turn -> turn.first.id }) { index, turn ->
-            val events = remember(turn.replies) { turn.replies.map { it.timelineEvents() } }
-            val bands = remember(events) { events.flatten().ifEmpty { listOf(TimelineEvent(R.string.timeline_no_events, unknownColor)) } }
+            val events = turn.events
+            val bands = turn.bands
             val last = index == turns.lastIndex
             var expanded by rememberSaveable(chat.id, turn.first.id) { mutableStateOf(false) }
             val target = hit?.takeIf { it.turn == turn.first.id }
@@ -224,7 +222,7 @@ internal fun ConversationTimeline(chat: Conversation, assistant: LocalAssistant?
             val stamp = remember(turn.first.createdAt, zone) {
                 turnDate.withZone(zone).format(Instant.ofEpochMilli(turn.first.createdAt))
             }
-            Column(Modifier.fillMaxWidth().turnAxis(bands, last)
+            Column(Modifier.fillMaxWidth().then(if (full) Modifier else Modifier.localTurnAxis(turn.axis, index == 0, last, colors.onSurface))
                 .padding(start = 24.dp, bottom = if (last) 0.dp else 12.dp)
                 .testTag("timeline-turn-" + turn.first.id).background(colors.surfaceContainerHigh, HubShapes.Small)) {
                 Column(Modifier.fillMaxWidth().clickable(enabled = turn.replies.isNotEmpty(), role = UiRole.Button) { expanded = !expanded }

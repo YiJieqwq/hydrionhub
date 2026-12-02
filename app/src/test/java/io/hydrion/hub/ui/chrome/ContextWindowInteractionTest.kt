@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.roundToIntRect
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -111,9 +112,13 @@ class ContextWindowFixture : Application() {
                 replySteps = calls.indices.map { ReplyStep.Tool(it) })
             listOf(prompt, reply)
         })
+        val chosen = searchable.messages.first { it.id == "find-a18" }
+        val rail = searchable.copy(id = "rail-thread", contextStart = "find-q12",
+            messages = searchable.messages.mapIndexed { i, m -> m.copy(createdAt = 1_700_000_000_000L + i.toLong() * i * 60_017) },
+            versions = mapOf(chosen.id to MessageVersions(1, listOf(chosen.copy(text = "Archived revision")))))
         val lost = sample.copy(id = "missing-binding", title = "Missing binding", environmentId = "00000000-0000-4000-8000-000000000001")
         val owner = LocalAssistant.Default.copy(chatModel = sample.modelRoutes?.get(Mode.Chat))
-        HistoryFile(this).save(SavedWorkspace(history = listOf(sample, over, unknown, totalOnly, axis, lost, longThread, searchable),
+        HistoryFile(this).save(SavedWorkspace(history = listOf(sample, over, unknown, totalOnly, axis, lost, longThread, searchable, rail),
             drafts = mapOf(sample.id to Draft(text = "Existing draft")), assistants = listOf(owner), lastThreads = mapOf(owner.id to sample.id)))
     }
 }
@@ -891,6 +896,111 @@ class ContextWindowInteractionTest {
         assertEquals(id, vm.state.value.current.id)
     }
 
+    @Test fun timelineRailScopesOnlyNavigationWhileSearchAndTheConversationStayIntact() {
+        openFixture("rail-thread")
+        val original = screen.runOnIdle { model().state.value.current }
+        fun selectedContext(chat: Conversation) = model().contextMessages(chat).withinChatContext(chat.contextStart, null)
+        val context = screen.runOnIdle { selectedContext(original) }
+        assertEquals("find-q12", context.first().id)
+        assertEquals(1, original.versions.getValue("find-a18").selected)
+        screen.openConversationInfo()
+        tag("header-next-page").performTouchInput { click() }
+        val list = tag("thread-timeline-list")
+        val toggle = tag("timeline-rail-mode")
+        val rail = tag("timeline-rail")
+        val count = tag("page-search-count")
+        fun dragToTop() = rail.performTouchInput { swipe(Offset(centerX, height * .8f), Offset(centerX, 0f), 480) }
+        fun card(n: Int) = tag("timeline-turn-find-q$n")
+        count.assertTextEquals("54")
+        toggle.assert(hasStateDescription("Visible turns"))
+        list.performScrollToIndex(12)
+        val y = card(13).fetchSemanticsNode().boundsInRoot.top
+        // Both glyphs belong to one button. Switching at either end preserves the viewport.
+        toggle.performTouchInput { click(percentOffset(.24f, .5f)) }
+        toggle.assert(hasStateDescription("Whole thread"))
+        assertEquals(y, card(13).fetchSemanticsNode().boundsInRoot.top, 1f)
+        toggle.performTouchInput { click(percentOffset(.76f, .5f)) }
+        toggle.assert(hasStateDescription("Visible turns"))
+        dragToTop()
+        card(13).assertIsDisplayed()
+        card(1).assertDoesNotExist()
+
+        val field = tag("page-search-editor")
+        field.performClick().performTextReplacement("PETAL_LOOKUP")
+        count.assertTextEquals("1/2")
+        tag("page-match:find-a18:tool:0").assertIsDisplayed()
+        toggle.performTouchInput { click() }
+        count.assertTextEquals("1/2")
+        tag("page-match:find-a18:tool:0").assertIsDisplayed()
+        screen.onNodeWithContentDescription("Next match").performTouchInput { click() }
+        count.assertTextEquals("2/2")
+        tag("page-match:find-a22:tool:0").assertIsDisplayed()
+        val stamp = java.time.format.DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss.SSS", java.util.Locale.US)
+            .withZone(java.time.ZoneId.systemDefault())
+        val prompts = original.messages.filter { it.role == Role.User }
+        fun date(n: Int) = stamp.format(java.time.Instant.ofEpochMilli(prompts[n - 1].createdAt))
+        fun tip(n: Int) = tag("timeline-rail-time").assertTextEquals(date(n)).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        // Keep the same physical pointer down across assertions, including a reversal and both endpoints.
+        rail.performTouchInput { down(percentOffset(.5f, .52f)) }
+        tag("timeline-rail-dates").assertIsDisplayed()
+        val middle = tip(12)
+        val labels = screen.onAllNodesWithTag("timeline-rail-date-mark", useUnmergedTree = true)
+            .fetchSemanticsNodes().map { it.boundsInRoot }.filter { it.height > 0f }.sortedBy { it.top }
+        assertTrue("Several date marks fit beside the held rail", labels.size in 2..5)
+        assertTrue(labels.zipWithNext().all { (a, b) -> a.bottom < b.top })
+        assertTrue(labels.all { it.bottom < middle.top || it.top > middle.bottom })
+        rail.performTouchInput { moveTo(percentOffset(.5f, .3f)) }
+        assertTrue(tip(7).top < middle.top)
+        card(7).assertIsDisplayed()
+        navigationFrame("full-rail-date")
+        rail.performTouchInput { moveTo(Offset(centerX, height - 1f)) }
+        assertTrue(tip(22).top > middle.top)
+        card(22).assertIsDisplayed()
+        rail.performTouchInput { moveTo(Offset(centerX, 0f)) }
+        assertTrue(tip(1).bottom < middle.top)
+        card(1).assertIsDisplayed()
+        rail.performTouchInput { up() }
+        tag("timeline-rail-time").assertDoesNotExist()
+        tag("timeline-rail-dates").assertDoesNotExist()
+        card(1).assertIsDisplayed()
+        field.assertTextContains("PETAL_LOOKUP")
+        count.assertTextEquals("2/2")
+        val scroll = { list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() }
+        assertEquals(0f, scroll(), 0f)
+        // A drag through the cards stays a normal content scroll, even beside the active whole-thread rail.
+        list.performTouchInput { swipe(Offset(54.dp.toPx(), height * .8f), Offset(54.dp.toPx(), height * .26f), 450) }
+        assertTrue(scroll() > 0f)
+        screen.onNodeWithContentDescription("Clear search").performTouchInput { click() }
+        count.assertTextEquals("54")
+        screen.runOnIdle {
+            assertEquals(original, model().state.value.current)
+            assertEquals(context, selectedContext(model().state.value.current))
+        }
+    }
+
+    @Test fun timelineRailHandlesASingleTurnAndAnEmptyChat() {
+        openFixture("Reading")
+        screen.openConversationInfo()
+        tag("header-next-page").performTouchInput { click() }
+        tag("timeline-rail-mode").performTouchInput { click() }
+        val rail = tag("timeline-rail")
+        rail.performTouchInput { down(center) }
+        val singleTime = tag("timeline-rail-time").assertIsDisplayed().fetchSemanticsNode().config[SemanticsProperties.Text]
+        rail.performTouchInput { moveTo(Offset(centerX, 0f)) }
+        assertEquals(singleTime, tag("timeline-rail-time").fetchSemanticsNode().config[SemanticsProperties.Text])
+        rail.performTouchInput { up() }
+        tag("timeline-rail-time").assertDoesNotExist()
+        tag("timeline-turn-Reading-q").assertIsDisplayed()
+        back()
+        screen.runOnIdle { model().newConversation() }
+        screen.openConversationInfo()
+        tag("header-next-page").performTouchInput { click() }
+        screen.onNodeWithText("No replies yet").assertIsDisplayed()
+        tag("timeline-rail").assertDoesNotExist()
+        tag("timeline-rail-mode").performTouchInput { click() }
+        tag("page-search-count").assertTextEquals("0")
+    }
+
     @Test fun turnCardsPaintOneAxisAndOpenTheChatToolBetweenTheRecordedParagraphs() {
         openFixture("axis-thread-long-0123456789-1234567890")
         val header = tag("floating-header").fetchSemanticsNode().boundsInWindow
@@ -921,9 +1031,12 @@ class ContextWindowInteractionTest {
                 val top = start.top.roundToInt()
                 val bottom = end.bottom.roundToInt()
                 val colors = (top until bottom).map { pixels.getPixel(x, it) }
-                assertEquals(expectedInk, colors.toSet())
-                assertEquals(0xFFBCA2EB.toInt(), colors.first())
-                assertEquals(0xFF89909C.toInt(), colors.last())
+                val divider = 0xFFF5F5F5.toInt()
+                assertEquals(expectedInk + divider, colors.toSet())
+                assertEquals(divider, colors.first())
+                assertEquals(0xFFBCA2EB.toInt(), colors.first { it != divider })
+                assertEquals(0xFF89909C.toInt(), colors.last { it != divider })
+                assertEquals(divider, colors.last())
                 assertFalse(pixels.getPixel(x, top - 1) in expectedInk)
                 assertFalse(pixels.getPixel(x, bottom) in expectedInk)
                 println("Timeline axis from card top $top through ${bottom - 1}, including the inter-card gap")
@@ -965,7 +1078,8 @@ class ContextWindowInteractionTest {
         val bitmap = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
         try {
             val x = (edge.left - 16 * screen.density.density).roundToInt()
-            assertEquals(0xFF89909C.toInt(), bitmap.getPixel(x, edge.bottom.toInt() - 1))
+            assertEquals(0xFFF5F5F5.toInt(), bitmap.getPixel(x, edge.bottom.toInt() - 1))
+            assertEquals(0xFF89909C.toInt(), bitmap.getPixel(x, edge.bottom.toInt() - 1 - screen.density.density.roundToInt()))
             assertFalse(bitmap.getPixel(x, edge.bottom.toInt()) in expectedInk)
         } finally { bitmap.recycle() }
         tapChip()
