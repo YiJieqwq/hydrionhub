@@ -532,7 +532,7 @@ internal fun HubComposer(
     val foldedHeight = if (chat) ChatFieldMetrics.SingleRowHeight else FoldedEditorMinHeight
     val editorMinHeight = lerp(foldedHeight, 46.5.dp, toolbar)
     val controlRowHeight = 47.75.dp
-    val editorTextStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp)
+    val editorTextStyle = MaterialTheme.typography.bodyLarge
     val textTop = lerp(FoldedTextTop, OpenTextTop, toolbar)
     val safeArea = WindowInsets.safeDrawing
     // Keep the same measured node between the capsule and its parent when the picker opens.

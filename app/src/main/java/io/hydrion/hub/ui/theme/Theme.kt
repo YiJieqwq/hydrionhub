@@ -8,12 +8,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 internal object HubShapes {
     val LargeRadius = 24.dp
@@ -37,6 +39,13 @@ object HubStyle {
     val ControlIcon = 20.dp
     val ComposerActionDiameter = 32.dp
     internal val ExpandedChatComposerInset = 12.dp
+}
+
+private val HubTypography = Typography().let { defaults ->
+    defaults.copy(
+        bodyLarge = defaults.bodyLarge.copy(fontSize = 15.sp),
+        titleMedium = defaults.titleMedium.copy(fontSize = 15.sp)
+    )
 }
 
 private val NightColors = darkColorScheme(
@@ -80,6 +89,7 @@ internal fun ProviderTheme(content: @Composable () -> Unit) {
 fun HydrionTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = NightColors,
+        typography = HubTypography,
         shapes = Shapes(
             extraSmall = HubShapes.Small,
             small = HubShapes.Small,

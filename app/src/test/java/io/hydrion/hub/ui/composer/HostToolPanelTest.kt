@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.graphics.ColorUtils
@@ -133,7 +134,14 @@ class HostToolPanelTest {
         }
         fun hint(value: String) = screen.onNode(hasAnyAncestor(hasTestTag("composer-capsule")) and hasText(value),
             useUnmergedTree = true)
-        hint("Message HydrionHub").assertIsDisplayed()
+        fun assertEditorType(node: SemanticsNodeInteraction) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val style = layouts.single().layoutInput.style
+            assertEquals(15.sp, style.fontSize)
+            assertEquals(24.sp, style.lineHeight)
+        }
+        assertEditorType(hint("Message HydrionHub").assertIsDisplayed())
         screen.onNodeWithContentDescription("打开侧栏").performClick()
         screen.onNodeWithContentDescription(label(R.string.drawer_assistants)).performClick()
         screen.onNodeWithTag("assistant-row-" + other.id).performClick()
@@ -142,6 +150,7 @@ class HostToolPanelTest {
         hint("Message HydrionHub").assertDoesNotExist()
         val editor = hasContentDescription("消息输入框") and hasSetTextAction()
         screen.onNode(editor).performTextReplacement("一段草稿")
+        assertEditorType(screen.onNode(editor))
         open()
         screen.onNodeWithTag("tools-search-field").assertDoesNotExist()
         hint("Message 月笺").assertDoesNotExist()

@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import java.nio.file.Files
@@ -1173,6 +1174,18 @@ class ReplyBubbleInteractionTest {
         } finally {
             systemScale(oldScale)
             clock.autoAdvance = true
+        }
+    }
+
+    @Test fun imageConversationInheritsTheBodyAndHeadingSizesAtLargeFontScale() {
+        val reply = answer.copy(text = "### Caption\n\nA landscape.")
+        open(fontScale = 1.5f, initial = Conversation(mode = Mode.Image, messages = listOf(question, reply)))
+        for ((id, text) in listOf(question.id to question.text, reply.id to "Caption", reply.id to "A landscape.")) {
+            screen.onNodeWithTag("message-timeline").performScrollToKey(id)
+            val input = textLayout(text).layoutInput
+            assertEquals(text, 15.sp, input.style.fontSize)
+            assertEquals(text, 24.sp, input.style.lineHeight)
+            assertEquals(text, 1.5f, input.density.fontScale, .01f)
         }
     }
 

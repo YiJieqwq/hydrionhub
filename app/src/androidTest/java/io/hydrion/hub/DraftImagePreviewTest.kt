@@ -137,7 +137,7 @@ class DraftImagePreviewTest {
             val layouts = mutableListOf<TextLayoutResult>()
             editor.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             val text = layouts.single()
-            assertEquals("Actual input size", 16.sp, text.layoutInput.style.fontSize)
+            assertEquals("Actual input size", 15.sp, text.layoutInput.style.fontSize)
             assertEquals("Chat draft line height", 24.sp, text.layoutInput.style.lineHeight)
             assertEquals("Chat draft letter spacing", 0.1.sp, text.layoutInput.style.letterSpacing)
             assertTrue("There is room for a complete line of real input",

@@ -56,7 +56,7 @@ internal fun EffortHeaderLabels(
     title: String, modelName: String, titleTint: Color, cardWidth: Dp, startInset: Dp,
     besideButtons: Boolean, modifier: Modifier, action: Modifier, onModels: () -> Unit,
 ) {
-    val titleStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 22.sp,
+    val titleStyle = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp,
         letterSpacing = 0.sp, textAlign = TextAlign.Center)
     val nameStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp,
         letterSpacing = 0.sp, textAlign = TextAlign.Center)

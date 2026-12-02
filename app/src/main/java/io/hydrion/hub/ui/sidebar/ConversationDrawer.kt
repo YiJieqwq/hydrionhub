@@ -430,7 +430,7 @@ internal fun DrawerConversation(item: Conversation, current: Boolean, hasDraft: 
                 Checkbox(selected == true, onCheckedChange = null, modifier = Modifier.size(20.dp))
             }
         }
-        Text(item.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = if (sidebarRow) 16.sp else 15.sp)
+        Text(item.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
         if (hasDraft) Text(stringResource(R.string.drawer_draft), Modifier.padding(start = 6.dp),
             fontSize = 11.sp, color = colors.primary)
         if (item.messages.any { it.status.isActive }) DrawerLoadingDot()

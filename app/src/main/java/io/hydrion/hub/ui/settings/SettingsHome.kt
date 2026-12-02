@@ -284,7 +284,7 @@ private fun SettingsGroup(
                     .heightIn(min = 54.dp).padding(start = 18.dp, end = 16.dp, top = 7.dp, bottom = 7.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     Icon(painterResource(entry.icon), null, Modifier.size(20.dp), tint = ink)
-                    Text(stringResource(entry.label), Modifier.weight(1f), fontSize = 16.sp, lineHeight = 22.sp,
+                    Text(stringResource(entry.label), Modifier.weight(1f), fontSize = 15.sp, lineHeight = 22.sp,
                         color = ink)
                     if (destination != null) {
                         Icon(painterResource(R.drawable.lucide_chevron_right), null, Modifier.size(16.dp),

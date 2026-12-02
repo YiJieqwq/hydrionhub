@@ -69,7 +69,7 @@ internal fun ModelEditor(
         IconButton(onClick = requestExit) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.settings_back)) }
         Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
             Text(stringResource(if (exists) R.string.model_edit else R.string.model_add),
-                fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
+                fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
             if (draft.profile.externalId.isNotBlank()) {
                 Text(draft.profile.externalId, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

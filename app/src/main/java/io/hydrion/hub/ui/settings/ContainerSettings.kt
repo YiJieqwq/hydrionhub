@@ -147,7 +147,7 @@ internal fun ContainerSettings(vm: HubViewModel, onBack: () -> Unit) {
 
 @Composable
 private fun RuntimeHeading(label: String) {
-    Text(label, Modifier.padding(start = 4.dp, bottom = 8.dp), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    Text(label, Modifier.padding(start = 4.dp, bottom = 8.dp), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
 }
 
 @Composable
