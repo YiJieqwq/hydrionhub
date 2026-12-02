@@ -4,11 +4,8 @@ import android.content.res.Resources
 import android.database.sqlite.SQLiteDatabase
 import io.hydrion.hub.R
 import io.hydrion.hub.timeline.*
-import io.hydrion.hub.ui.PageSearchItem
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 import java.io.Closeable
 import java.io.File
 import java.time.Instant
@@ -22,7 +19,6 @@ internal data class CardLine(
     val stepInk: PhaseInk? = null, val phase: RecordedPhase? = null,
     val inputAlsoUsedBy: Set<String> = emptySet(),
 ) {
-    fun searchableText() = if (body.isEmpty()) label else "$label $body"
     fun visibleIn(version: String?) = generation == null || generation == version || version in inputAlsoUsedBy
 }
 internal data class TurnLabels(
@@ -43,14 +39,15 @@ internal data class StoredTurnCard(
         return if (line.visibleIn(current)) current else line.generation
     }
 
-    fun metrics(resources: Resources): String {
-        val elapsed = recordedMillis(start, end)?.let { resources.elapsedTime(it) } ?: "—"
-        val steps = if (stepCount > 0 || outcome == Outcome.COMPLETED)
-            resources.getQuantityString(R.plurals.timeline_preview_steps, stepCount, stepCount)
-        else resources.getString(R.string.timeline_preview_steps_unknown)
-        // Format 1 has no per-turn usage receipt. Keep that field explicitly unknown.
-        return resources.getString(R.string.timeline_preview_metrics, elapsed, steps)
-    }
+    fun metrics(resources: Resources) = resources.turnMetrics(recordedMillis(start, end), stepCount, outcome)
+}
+
+internal fun Resources.turnMetrics(millis: Long?, stepCount: Int, outcome: Outcome?): String {
+    val elapsed = millis?.let { elapsedTime(it) } ?: "—"
+    val steps = if (stepCount > 0 || outcome == Outcome.COMPLETED)
+        getQuantityString(R.plurals.timeline_preview_steps, stepCount, stepCount)
+    else getString(R.string.timeline_preview_steps_unknown)
+    return getString(R.string.timeline_preview_metrics, elapsed, steps)
 }
 
 internal fun recordedMillis(start: RailTime?, end: RailTime?): Long? {
@@ -73,12 +70,14 @@ internal fun Resources.elapsedTime(millis: Long): String {
 private const val visibleKinds = "'INPUT','GENERATION','ATTEMPT','ITEM_BEGIN','TOOL_PROPOSED'"
 private val stampFormat = DateTimeFormatter.ofPattern("yy-MM-dd HH:mm:ss 'UTC'xxxxx", Locale.ROOT)
 
-internal fun EventHead.startStamp(zone: ZoneId): String =
+internal fun EventHead.startStamp(zone: ZoneId) = startStamp(observedAtMs, origin, zone)
+
+internal fun startStamp(observedAtMs: Long, origin: Origin, zone: ZoneId): String =
     if (origin == Origin.RECOVERY || observedAtMs < 0) "—" else stampFormat.withZone(zone).format(Instant.ofEpochMilli(observedAtMs))
 
 /** Debug-only view of one immutable read horizon. There is no writer, transport or tool in this API. */
 internal class StoredTurnPreview private constructor(
-    private val db: SQLiteDatabase, val at: Long, val firstId: String?, val lastId: String?, val searchCount: Int,
+    private val db: SQLiteDatabase, val at: Long, val firstId: String?, val lastId: String?,
 ) : Closeable {
     companion object {
         suspend fun open(root: File): StoredTurnPreview = withContext(Dispatchers.IO) {
@@ -92,20 +91,7 @@ internal class StoredTurnPreview private constructor(
                 val at = db.query("SELECT ifnull(max(seq),0) FROM evt").use { it.moveToFirst(); it.getLong(0) }
                 fun edge(order: String) = db.query("SELECT eid FROM evt WHERE kind='TURN' AND seq<=? ORDER BY seq $order LIMIT 1", at)
                     .use { if (it.moveToFirst()) it.getString(0) else null }
-                // The first input supplies the heading and is indexed exactly once.
-                val count = db.query("""SELECT (SELECT count(*) FROM evt WHERE kind IN ('TURN',$visibleKinds) AND seq<=?)
-                    - (SELECT count(DISTINCT turn) FROM evt WHERE kind='INPUT' AND seq<=?)""", at, at)
-                    .use { it.moveToFirst(); it.getInt(0) }
-                // Older Android SQLite versions need no JSON extension. Inspect only small item
-                // headers in responses with a named proposal, never text chunks or provider bodies.
-                val coveredStreams = db.query("""SELECT i.data FROM evt i WHERE i.kind='ITEM_BEGIN' AND i.seq<=?
-                    AND EXISTS (SELECT 1 FROM evt p WHERE p.kind='TOOL_PROPOSED' AND p.parent=i.parent AND p.seq<=?)""",
-                    at, at).use { rows ->
-                    var streams = 0
-                    while (rows.moveToNext()) if (JSONObject(rows.getString(0)).getString("type") == ItemType.FUNCTION.name) streams++
-                    streams
-                }
-                StoredTurnPreview(db, at, edge("ASC"), edge("DESC"), count - coveredStreams)
+                StoredTurnPreview(db, at, edge("ASC"), edge("DESC"))
             } catch (error: Throwable) {
                 db.close()
                 throw error
@@ -150,7 +136,7 @@ internal class StoredTurnPreview private constructor(
         AND parent=? AND subject=? AND seq<=? ORDER BY CASE origin WHEN 'PROVIDER' THEN 0 WHEN 'CLIENT' THEN 1 ELSE 2 END,
         seq DESC LIMIT 1""", begin.head.parent!!, begin.subject!!, at).use { if (it.moveToFirst()) it.stored() else null }
 
-    private fun project(head: EventHead, resources: Resources, zone: ZoneId, withTiming: Boolean): StoredTurnCard {
+    private fun project(head: EventHead, resources: Resources, zone: ZoneId): StoredTurnCard {
         val rows = visibleRows(head.id)
         val firstInput = rows.firstOrNull { it.head.kind == FactKind.INPUT && !it.data.getBoolean("steer") }
             ?: rows.firstOrNull { it.head.kind == FactKind.INPUT }
@@ -181,7 +167,7 @@ internal class StoredTurnPreview private constructor(
                     }
                     FactKind.ATTEMPT -> add(CardLine(e.id, e.generation, resources.getString(R.string.timeline_preview_attempt, e.number)))
                     FactKind.TOOL_PROPOSED -> add(CardLine(e.id, e.generation, resources.getString(R.string.timeline_preview_tool),
-                        row.data.getString("name"), PhaseInk.TOOL, if (withTiming) toolPhase(e.id) else null))
+                        row.data.getString("name"), PhaseInk.TOOL, toolPhase(e.id)))
                     FactKind.ITEM_BEGIN -> {
                         val type = ItemType.valueOf(row.data.getString("type"))
                         // Named proposals supply this response's tool steps. Argument streams are a
@@ -196,7 +182,7 @@ internal class StoredTurnPreview private constructor(
                         }
                         val body = if (type == ItemType.TEXT || type == ItemType.REASONING) displayText(end?.data?.optional("text")) else ""
                         add(CardLine(e.id, e.generation, resources.getString(label), body, ink,
-                            if (withTiming) RecordedPhase(e.id, e.measured(), end?.head?.measured()) else null))
+                            RecordedPhase(e.id, e.measured(), end?.head?.measured())))
                     }
                     else -> Unit
                 }
@@ -222,7 +208,7 @@ internal class StoredTurnPreview private constructor(
             require(limit in 1..128)
             val window = if (older) heads(TURN_PAGE_SQL, edge, at, limit).asReversed()
                 else heads("SELECT * FROM evt WHERE kind='TURN' AND seq>? AND seq<=? ORDER BY seq LIMIT ?", edge, at, limit)
-            window.map { project(it, resources, zone, withTiming = true) }
+            window.map { project(it, resources, zone) }
         }
 
     suspend fun windowAt(turnId: String, limit: Int, resources: Resources, zone: ZoneId): List<StoredTurnCard> =
@@ -231,27 +217,8 @@ internal class StoredTurnPreview private constructor(
             val found = heads("SELECT * FROM evt WHERE eid=? AND kind='TURN' AND seq<=?", turnId, at).singleOrNull()
                 ?: return@withContext emptyList()
             heads("SELECT * FROM evt WHERE kind='TURN' AND seq<=? ORDER BY seq DESC LIMIT ?", found.seq, limit)
-                .asReversed().map { project(it, resources, zone, withTiming = true) }
+                .asReversed().map { project(it, resources, zone) }
         }
-
-    /** Built only when the user searches this synthetic preview. Card paging never changes this index. */
-    suspend fun searchIndex(resources: Resources, zone: ZoneId): List<PageSearchItem> = withContext(Dispatchers.IO) {
-        buildList {
-            var cursor = 0L
-            while (true) {
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                val turns = heads("SELECT * FROM evt WHERE kind='TURN' AND seq>? AND seq<=? ORDER BY seq LIMIT 32", cursor, at)
-                if (turns.isEmpty()) break
-                for (head in turns) {
-                    val card = project(head, resources, zone, withTiming = false)
-                    add(PageSearchItem(head.id, "${card.title(resources)} #${head.number} ${card.labels.stamp} " +
-                        "${card.labels.heading} ${card.metrics(resources)}", head.id))
-                    for (line in card.labels.lines) add(PageSearchItem(line.id, line.searchableText(), head.id))
-                }
-                cursor = turns.last().seq
-            }
-        }
-    }
 }
 
 private fun EventHead.measured(): RailTime? = if (origin == Origin.RECOVERY || clockRun == null || elapsedMs == null)

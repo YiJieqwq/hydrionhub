@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -30,14 +31,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.hydrion.hub.R
 import io.hydrion.hub.timeline.*
+import io.hydrion.hub.timeline.search.*
 import io.hydrion.hub.ui.LocalThreadPageSearch
 import io.hydrion.hub.ui.PageSearchItem
+import io.hydrion.hub.ui.PageSearchResults
+import io.hydrion.hub.ui.ThreadPageSearch
 import io.hydrion.hub.ui.composer.PageSearchComposer
 import io.hydrion.hub.ui.pageSearchTarget
 import io.hydrion.hub.ui.rememberThreadPageSearch
@@ -57,27 +63,27 @@ private sealed interface WindowRequest {
 }
 
 @Composable
-internal fun RecordedTimelineScreen(snapshot: StoredTurnPreview) = key(snapshot, LocalConfiguration.current) {
+internal fun RecordedTimelineScreen(snapshot: StoredTurnPreview, observations: List<Observation>) = key(snapshot, LocalConfiguration.current) {
     val resources = LocalContext.current.resources
     val zone = remember { ZoneId.systemDefault() }
-    val search = rememberThreadPageSearch()
+    val scope = remember { TimelineReadScope.current(fieldNotesThread) }
+    val engine = remember(snapshot, resources, zone, scope) {
+        TimelineSearch(scope, FieldNotesSearchSource(observations, resources, zone), zone)
+    }
+    val resolve: (String) -> PageSearchResults = remember(engine, resources) {
+        { raw ->
+            val result = engine.find(raw)
+            PageSearchResults(result.hits.map { PageSearchItem(it.target, it.content, it.turnKey) },
+                result.issue?.let { resources.getString(it.messageResource()) })
+        }
+    }
+    val search = rememberThreadPageSearch(resolve)
     val list = rememberLazyListState()
     var cards by remember { mutableStateOf(emptyList<StoredTurnCard>()) }
     // Keep browsing choices outside lazy items and replacement page windows. The snapshot stays read-only.
     val versionByTurn = remember { mutableStateMapOf<String, String>() }
     var request by remember { mutableStateOf<WindowRequest>(WindowRequest.Latest) }
     var failed by remember { mutableStateOf(false) }
-    var indexed by remember { mutableStateOf(false) }
-    val needsIndex = search.needle.isNotEmpty()
-    LaunchedEffect(needsIndex) {
-        if (needsIndex && !indexed) {
-            try {
-                search.publish(0, snapshot.searchIndex(resources, zone))
-                indexed = true
-            } catch (cancel: CancellationException) { throw cancel }
-            catch (error: Exception) { failed = true }
-        }
-    }
     val match = search.current
     LaunchedEffect(match?.id, search.visit, search.needle) {
         if (match != null) request = WindowRequest.Match(match, search.visit, search.needle)
@@ -150,7 +156,38 @@ internal fun RecordedTimelineScreen(snapshot: StoredTurnPreview) = key(snapshot,
                     }
                 }
             }
-            PageSearchComposer(search, R.string.timeline_search_hint, totalItems = snapshot.searchCount)
+            QueryHints(search, scope)
+            PageSearchComposer(search, R.string.timeline_search_hint,
+                totalItems = if (search.needle.isEmpty()) remember(engine) { engine.total() } else 0)
+        }
+    }
+}
+
+private fun QueryIssue.messageResource() = when (this) {
+    QueryIssue.INCOMPLETE -> R.string.timeline_query_incomplete
+    QueryIssue.SYNTAX -> R.string.timeline_query_syntax
+    QueryIssue.FILTER -> R.string.timeline_query_filter
+    QueryIssue.VALUE -> R.string.timeline_query_value
+    QueryIssue.SORT -> R.string.timeline_query_sort
+    QueryIssue.LIMIT -> R.string.timeline_query_limit
+    QueryIssue.SCOPE -> R.string.timeline_query_scope
+}
+
+@Composable
+private fun QueryHints(search: ThreadPageSearch, scope: TimelineReadScope) {
+    search.issue?.let { message ->
+        Text(message, Modifier.fillMaxWidth().testTag("timeline-query-issue").padding(horizontal = 16.dp),
+            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
+    val input = search.input
+    if (!search.focused || !input.selection.collapsed || input.text.isEmpty()) return
+    val options = remember(input.text, input.selection, scope) { timelineCompletions(input.text, input.selection.start, scope) }
+    if (options.isNotEmpty()) LazyRow(Modifier.fillMaxWidth().testTag("timeline-completions"),
+        contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        items(options, key = { it.text }) { option ->
+            TextButton(onClick = {
+                search.edit(TextFieldValue(option.applyTo(input.text), TextRange(option.start + option.text.length)))
+            }, modifier = Modifier.testTag("timeline-complete:" + option.text)) { Text(option.text) }
         }
     }
 }

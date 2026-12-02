@@ -315,6 +315,56 @@ class StoredTimelinePreviewTest {
         System.getenv("HYDRION_TIMELINE_PREVIEW_DIR")?.let { saveComparison(File(it)) }
     }
 
+    @Test fun structuredSearchCompletesAndVisitsTheOriginalStepAndVersion() {
+        awaitTag("preview-card:field")
+        tag("page-search-count").assertTextEquals("19")
+        val editor = tag("page-search-editor").performClick()
+        editor.performTextReplacement("is:ev")
+        tag("timeline-query-issue").assertIsDisplayed()
+        tag("page-search-count").assertTextEquals("0/0")
+        tag("timeline-complete:is:event").assertIsDisplayed().performClick()
+        editor.assert(hasText("is:event"))
+        awaitTag("page-match:atlas")
+        tag("timeline-query-issue").assertDoesNotExist()
+
+        val alias = "is:evt id:250 type:fc from:asst"
+        editor.performTextReplacement(alias)
+        awaitTag("page-match:field-call")
+        tag("page-match:field-call").assertIsSelected().assertIsDisplayed()
+        editor.assert(hasText(alias))
+        assertFieldVersion(1)
+        tag("page-search-count").assertTextEquals("1/1")
+        editor.performTextReplacement("type:fc state:succeeded")
+        tag("page-search-count").assertTextEquals("0/0")
+        editor.performTextReplacement("is:evt id:2500")
+        tag("page-search-count").assertTextEquals("0/0")
+        editor.performTextReplacement("is:event id:250 OR (id:296 gen:2) sort:time-desc")
+        awaitTag("page-match:field-v2-reply")
+        assertFieldVersion(2)
+        tag("page-search-count").assertTextEquals("1/2")
+        screen.onNodeWithContentDescription("Next match").performClick()
+        awaitTag("page-match:field-call")
+        assertFieldVersion(1)
+        tag("preview-newer").performClick()
+        screen.waitUntil(15_000) { screen.onAllNodesWithTag("preview-newer").fetchSemanticsNodes().isEmpty() }
+        tag("page-match:field-call").assertIsSelected().assertIsDisplayed()
+        tag("page-search-count").assertTextEquals("2/2")
+        editor.performTextReplacement("250")
+        awaitTag("page-match:atlas-text")
+        tag("page-match:atlas-text").assertIsSelected().assertIsDisplayed()
+        tag("page-search-count").assertTextEquals("1/1")
+        editor.performTextReplacement("type:steer state:applied")
+        awaitTag("page-match:field-units")
+        tag("page-search-count").assertTextEquals("1/2")
+        editor.performTextReplacement("thread:all OR type:text")
+        tag("timeline-query-issue").assertTextEquals(screen.activity.getString(R.string.timeline_query_scope))
+        tag("page-search-count").assertTextEquals("0/0")
+        tag("page-match:field-units").assertDoesNotExist()
+        screen.onNodeWithContentDescription("Clear search").performClick()
+        tag("timeline-query-issue").assertDoesNotExist()
+        tag("page-search-count").assertTextEquals("19")
+    }
+
     private fun saveComparison(output: File) {
         for (id in listOf("atlas", "field")) {
             val toggle = tag("preview-toggle:$id").performScrollTo()

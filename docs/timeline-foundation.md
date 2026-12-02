@@ -100,6 +100,21 @@ Run the Timeline unit tests with `:app:testDebugUnitTest --tests 'io.hydrion.hub
 Set `HYDRION_TIMELINE_SCALE=true` to include the 25,000-turn / 50,000-message
 native SQLite fixture.
 
+## Searching the synthetic preview
+
+The debug search reads display facts from the same immutable field-notes fixture that seeds the cards. Paging and version selection still use the original card targets. The search reader has no SQLite or transport handle. Its caller supplies trusted default and permitted threads before it reads or counts anything. The preview permits only the field-notes thread. A requested thread must be a full hyphenated UUID or `all`; neither grants access.
+
+| Query | Result |
+| --- | --- |
+| `250` or `keyword:"survey marker 250"` | The earlier reply mentioning marker 250. |
+| `is:event id:250` | The recorded tool proposal. Public event numbers are unique in this fixture thread. |
+| `turn:2 is:generation id:2` | The second version of turn 2. Generation and attempt numbers belong to their parents. |
+| `(type:fc OR type:fco) -state:failed sort:time-desc` | Visit matching tool steps in descending observed time. A proposal and its result can share one visual target. |
+
+Spaces and `AND` join conditions, `OR` joins alternatives, parentheses group them, and a leading minus excludes one term. Exclusion binds first, then conjunction, then alternatives. All conditions in a conjunction apply to one fact before matching visual targets are deduplicated. One top-level `sort:time-asc` or `sort:time-desc` changes navigation order only. Unknown times sort last in either direction. Dates in `before:` and `after:` compare calendar days exclusively in the display time zone. ISO timestamps with offsets compare instants.
+
+Suggestions display full names. Choosing one replaces the token at the cursor. Manually entered aliases remain intact. An incomplete or invalid expression displays a hint and yields zero matches. `code:` matches recorded HTTP status, `exit:` matches a recorded process exit code, and `error:` matches a recorded API or internal error source or identifier. Their positive cases use synthetic diagnostic records in the matcher tests. The field-notes cards expose no raw provider bytes or tool output.
+
 ## Source comparisons
 
 Kelivo v1.3.8 keeps stdout and stderr distinct in its run registry and updates the

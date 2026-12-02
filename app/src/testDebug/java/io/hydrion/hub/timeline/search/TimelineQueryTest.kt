@@ -1,0 +1,170 @@
+package io.hydrion.hub.timeline.search
+
+import java.time.Instant
+import java.time.ZoneId
+import java.util.UUID
+import org.junit.Assert.*
+import org.junit.Test
+
+class TimelineQueryTest {
+    private val local = UUID.fromString("10000000-0000-4000-8000-000000000001")
+    private val second = UUID.fromString("10000000-0000-4000-8000-000000000002")
+    private val privateThread = UUID.fromString("10000000-0000-4000-8000-000000000003")
+    private val zone = ZoneId.of("America/New_York")
+    private val scope = TimelineReadScope.current(local)
+    private val time = Instant.parse("2025-11-02T05:30:00Z")
+    private val proposal = SearchRecord(local, "t12", "probe", "event", 250, 12, 2, 1, time,
+        content = "tidal survey", type = "function_call", from = "assistant", phase = "begin")
+    private val result = proposal.copy(number = 253, time = time.plusSeconds(30), content = "",
+        type = "function_call_output", from = "tool", phase = "end", state = "failed", exitCode = -2)
+    private val quota = proposal.copy(target = "provider", number = 254, type = "error", from = "system",
+        phase = "end", state = "failed", httpCode = 429, error = RecordedError(RecordedError.Source.API, "quota"),
+        content = "", time = time.plusSeconds(100))
+    private val fileError = quota.copy(target = "cache", number = 255, httpCode = null,
+        error = RecordedError(RecordedError.Source.INTERNAL, "cache_write"), time = null)
+    private val survey = proposal.copy(turn = 13, turnKey = "t13", target = "note", number = 2500,
+        content = "shallow marker 250 on the \"west\" bank", type = "edit", from = "developer", phase = "end")
+    private val old = survey.copy(target = "old", number = 480, content = "deep tidal marker",
+        type = "compaction", from = "system", time = Instant.parse("2025-11-01T03:30:00Z"))
+    private val added = survey.copy(target = "added", number = 505, content = "routing note",
+        type = "injection", from = "developer")
+    private val zero = result.copy(number = 506, target = "zero", exitCode = 0, state = "succeeded")
+    private val g12 = SearchRecord(local, "t12", "g12", "generation", 2, 12, 2, label = "Version 2")
+    private val g13 = g12.copy(turnKey = "t13", turn = 13, target = "g13")
+    private val rows = listOf(proposal, result, quota, fileError, survey, old, added, zero, g12, g13)
+    private val engine = TimelineSearch(scope, { rows }, zone)
+
+    private fun hits(query: String, search: TimelineSearch = engine): List<String> {
+        val result = search.find(query)
+        assertNull(query, result.issue)
+        return result.hits.map { it.target }
+    }
+
+    @Test fun precedenceGroupingExclusionAndQuotedPhrasesApplyToOneRecord() {
+        assertEquals(listOf("provider", "cache", "note"),
+            hits("type:error OR from:dev AND -type:injection"))
+        assertEquals(listOf("note"), hits("(type:error OR from:dev) -type:injection -from:sys"))
+        assertEquals(listOf("provider", "note"),
+            hits("(code:429 or type:edit) AND -keyword:tidal"))
+        assertEquals(listOf("probe"), hits("tidal (survey OR bank)"))
+        assertEquals(listOf("note"), hits("keyword:\"shallow marker\" \"\\\"west\\\" bank\""))
+        assertEquals(listOf("old"), hits("\"deep tidal\" from:sys"))
+        assertEquals(emptyList<String>(), hits("type:fc state:failed"))
+        assertEquals(emptyList<String>(), hits("type:fco state:failed code:429"))
+        assertEquals(listOf("probe"), hits("is:evt id:250 OR (type:fco exit:-2) OR id:250"))
+    }
+
+    @Test fun numbersUseContentAndOrdinalsStayInTheirActualParentScope() {
+        assertEquals(listOf("note"), hits("250"))
+        assertEquals(listOf("note"), hits("keyword:250"))
+        assertEquals(emptyList<String>(), hits("2 is:gen"))
+        assertEquals(listOf("probe"), hits("is:event id:250"))
+        assertEquals(listOf("note"), hits("is:evt id:2500"))
+        assertEquals(emptyList<String>(), hits("id:25"))
+        assertEquals(listOf("g12", "g13"), hits("is:gen id:2"))
+        assertEquals(listOf("g12"), hits("turn:12 is:generation id:2"))
+        assertEquals(listOf("probe"), hits("turn:12 gen:2 attempt:1 from:asst type:fc phase:begin"))
+        assertEquals(listOf("old", "added"), hits("type:compaction OR type:injection"))
+        assertEquals(listOf("note"), hits("from:dev type:edit"))
+    }
+
+    @Test fun transportStatusProcessExitAndRecordedErrorsUseSeparateFields() {
+        assertEquals(listOf("provider"), hits("code:429 error:api"))
+        assertEquals(listOf("provider"), hits("error:quota"))
+        assertEquals(listOf("cache"), hits("error:internal"))
+        assertEquals(listOf("cache"), hits("error:cache_write"))
+        assertEquals(emptyList<String>(), hits("code:200"))
+        assertEquals(listOf("zero"), hits("exit:0 phase:end"))
+        assertEquals(listOf("probe"), hits("exit:-2 from:tool state:failed"))
+        assertEquals(emptyList<String>(), hits("exit:429 OR error:failed"))
+        assertEquals(emptyList<String>(), hits("code:429 exit:0"))
+    }
+
+    @Test fun dateFiltersAndTimeSortUseRecordedTimesWithStableTiesAndUnknownLast() {
+        val query = "id:250 OR type:error OR type:edit"
+        assertEquals(listOf("probe", "provider", "cache", "note"), hits(query))
+        val asc = listOf("probe", "note", "provider", "cache")
+        val desc = listOf("provider", "probe", "note", "cache")
+        assertEquals(asc, hits(query + " sort:time-asc"))
+        assertEquals(desc, hits("sort:time-desc " + query))
+        assertEquals(asc, hits(query + " sort:time-asc", TimelineSearch(scope, { rows.reversed() }, zone)))
+        assertEquals(listOf("old"), hits("before:2025-11-01")) // 03:30 UTC was still October 31 locally.
+        assertEquals(listOf("provider"), hits("after:2025-11-02T01:30:30-04:00"))
+        assertEquals(emptyList<String>(), hits("after:2025-11-02"))
+        assertEquals(emptyList<String>(), hits("is:event id:255 before:2026-01-01"))
+    }
+
+    @Test fun invalidOrUnfinishedQueriesNeverReadOrCountContent() {
+        val reads = mutableListOf<UUID>()
+        val guarded = TimelineSearch(scope, { reads += it; rows }, zone)
+        val invalid = listOf("type:", "(type:edit", "type:edit OR", "from:asst AND", "-", "\"abc", "()", "--type:edit",
+            "type:steer)", "extra:word", "is:action", "is:ev", "id:0", "id:2.5", "id:1x", "code:99", "code:600",
+            "exit:OK", "exit:2147483648", "thread:1-2-3-4-5", "thread:current", "thread:*", "before:2025-02-30",
+            "sort:", "-sort:time-desc", "(sort:time-asc type:edit)", "sort:time-desc OR type:edit",
+            "type:edit OR sort:time-desc", "sort:time-asc sort:time-desc", "sort:newest",
+            "(".repeat(13) + "text" + ")".repeat(13), "a ".repeat(130), "x".repeat(2049))
+        for (raw in invalid) {
+            val found = guarded.find(raw)
+            assertNotNull(raw, found.issue)
+            assertTrue(raw, found.hits.isEmpty())
+        }
+        assertTrue(guarded.find(" ").hits.isEmpty())
+        assertTrue(reads.isEmpty())
+    }
+
+    @Test fun accessIsResolvedBeforeReadsOrCountsEvenWithUnionAndExclusion() {
+        val reads = mutableListOf<UUID>()
+        val source = TimelineSearchSource { id ->
+            reads += id
+            listOf(proposal.copy(thread = id), proposal.copy(thread = privateThread, target = "private"))
+        }
+        val localOnly = TimelineSearch(scope, source, zone)
+        for (raw in listOf("thread:all", "type:fc OR (thread:" + second + " -type:text)")) {
+            assertEquals(QueryIssue.SCOPE, localOnly.find(raw).issue)
+            assertTrue(reads.isEmpty())
+        }
+        assertEquals(emptyList<String>(), hits("-thread:" + local + " type:fc", localOnly))
+        assertTrue(reads.isEmpty())
+        assertEquals(1, localOnly.total())
+        assertEquals(listOf(local), reads)
+        reads.clear()
+        assertEquals(listOf("probe"), hits("(thread:" + local + " OR -thread:" + second + ") type:fc", localOnly))
+        assertEquals(listOf(local), reads)
+        reads.clear()
+        val global = TimelineSearch(TimelineReadScope.granted(setOf(local), setOf(local, second)), source, zone)
+        assertEquals(1, global.total())
+        assertEquals(listOf(local), reads)
+        reads.clear()
+        assertEquals(listOf(second), global.find("thread:" + second).hits.map { it.thread })
+        assertEquals(listOf(second), reads)
+        reads.clear()
+        assertEquals(listOf(local, second), global.find("thread:all type:fc").hits.map { it.thread })
+        assertEquals(listOf(local, second), reads)
+        reads.clear()
+        assertEquals(QueryIssue.SCOPE, global.find("thread:all OR thread:" + privateThread).issue)
+        assertTrue(reads.isEmpty())
+    }
+
+    @Test fun completionsReplaceOnlyTheChosenTokenAndOfferFullNames() {
+        fun options(raw: String) = timelineCompletions(raw, raw.length, scope).map { it.text }
+        assertTrue("is:generation" in options("is:gen"))
+        assertTrue("from:assistant" in options("from:asst"))
+        assertTrue("from:developer" in options("from:dev"))
+        assertTrue("from:system" in options("from:sys"))
+        assertTrue("type:function_call_output" in options("type:fco"))
+        assertTrue("generation:" in options("gen"))
+        assertTrue("generation:2" in options("gen:2"))
+        assertTrue("type:function_call_output" in options("type:fc"))
+        assertFalse("sort:" in options("text sort:time-asc so"))
+        assertTrue(options("(-sort:").isEmpty())
+        assertTrue("OR" in options("text O"))
+        assertFalse("thread:all" in options("thread:"))
+        assertFalse("is:action" in options("is:"))
+        assertTrue(options("keyword:\"still typing").isEmpty())
+        val raw = "turn:12 (-is:evx OR type:fc)"
+        val caret = raw.indexOf("evx") + 2
+        val choice = timelineCompletions(raw, caret, scope).single { it.text == "is:event" }
+        assertEquals("turn:12 (-is:event OR type:fc)", choice.applyTo(raw))
+        assertEquals("turn:12 (-is:evx OR type:fc)", raw)
+    }
+}

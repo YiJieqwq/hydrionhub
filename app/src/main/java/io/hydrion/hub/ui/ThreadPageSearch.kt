@@ -20,10 +20,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalDensity
 
 internal data class PageSearchItem(val id: String, val text: String, val turn: String? = null)
+internal data class PageSearchResults(val items: List<PageSearchItem>, val issue: String? = null)
 
 /** Contains labels from the page the user can browse. Never stored in conversation history. */
 @Stable
-internal class ThreadPageSearch(value: TextFieldValue = TextFieldValue(), preferred: String? = null) {
+internal class ThreadPageSearch(value: TextFieldValue = TextFieldValue(), preferred: String? = null,
+    private val resolve: ((String) -> PageSearchResults)? = null) {
     var input by mutableStateOf(value)
         private set
     var focused by mutableStateOf(false)
@@ -33,7 +35,11 @@ internal class ThreadPageSearch(value: TextFieldValue = TextFieldValue(), prefer
     private val sections = mutableStateMapOf<Int, List<PageSearchItem>>()
     val items by derivedStateOf { sections.keys.sorted().flatMap { sections[it].orEmpty() } }
     val needle by derivedStateOf { input.text.trim() }
-    val matches by derivedStateOf { if (needle.isEmpty()) emptyList() else items.filter { it.text.contains(needle, ignoreCase = true) } }
+    private val resolved by derivedStateOf { if (needle.isEmpty()) null else resolve?.invoke(needle) }
+    val issue get() = resolved?.issue
+    val matches by derivedStateOf {
+        resolved?.items ?: if (needle.isEmpty()) emptyList() else items.filter { it.text.contains(needle, ignoreCase = true) }
+    }
     val position by derivedStateOf { if (matches.isEmpty()) -1 else matches.indexOfFirst { it.id == this.preferred }.coerceAtLeast(0) }
     val current by derivedStateOf { matches.getOrNull(position) }
 
@@ -55,16 +61,17 @@ internal class ThreadPageSearch(value: TextFieldValue = TextFieldValue(), prefer
     }
 
     companion object {
-        val Saver = listSaver<ThreadPageSearch, Any>(
+        fun saver(resolve: ((String) -> PageSearchResults)?) = listSaver<ThreadPageSearch, Any>(
             save = { listOf(it.input.text, it.input.selection.start, it.input.selection.end, it.preferred.orEmpty()) },
             restore = { ThreadPageSearch(TextFieldValue(it[0] as String, TextRange(it[1] as Int, it[2] as Int)),
-                (it[3] as String).ifEmpty { null }) },
+                (it[3] as String).ifEmpty { null }, resolve) },
         )
     }
 }
 
 @Composable
-internal fun rememberThreadPageSearch() = rememberSaveable(saver = ThreadPageSearch.Saver) { ThreadPageSearch() }
+internal fun rememberThreadPageSearch(resolve: ((String) -> PageSearchResults)? = null) =
+    rememberSaveable(resolve, saver = remember(resolve) { ThreadPageSearch.saver(resolve) }) { ThreadPageSearch(resolve = resolve) }
 
 internal val LocalThreadPageSearch = compositionLocalOf<ThreadPageSearch?> { null }
 

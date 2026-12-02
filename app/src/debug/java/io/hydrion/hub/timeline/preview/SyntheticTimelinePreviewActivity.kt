@@ -33,18 +33,20 @@ class SyntheticTimelinePreviewActivity : ComponentActivity() {
         setContent {
             HydrionTheme {
                 Surface(color = MaterialTheme.colorScheme.background) {
-                    var reader by remember { mutableStateOf<StoredTurnPreview?>(null) }
+                    var session by remember { mutableStateOf<Pair<StoredTurnPreview, List<Observation>>?>(null) }
                     var failed by remember { mutableStateOf(false) }
                     LaunchedEffect(Unit) {
                         var scratch: File? = null
                         var opened: StoredTurnPreview? = null
                         try {
-                            withContext(Dispatchers.IO) {
+                            session = withContext(Dispatchers.IO) {
                                 val parent = Files.createTempDirectory(cacheDir.toPath(), "timeline-preview-").toFile()
                                 scratch = parent
-                                opened = StoredTurnPreview.open(seedPreviewTimeline(parent))
+                                val fixture = seedPreviewTimeline(parent)
+                                val reader = StoredTurnPreview.open(fixture.directory)
+                                opened = reader
+                                reader to fixture.events
                             }
-                            reader = opened
                             awaitCancellation()
                         } catch (cancel: CancellationException) {
                             throw cancel
@@ -57,8 +59,8 @@ class SyntheticTimelinePreviewActivity : ComponentActivity() {
                             }
                         }
                     }
-                    val snapshot = reader
-                    if (snapshot != null) RecordedTimelineScreen(snapshot)
+                    val current = session
+                    if (current != null) RecordedTimelineScreen(current.first, current.second)
                     else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         if (failed) Text(stringResource(R.string.timeline_preview_failed)) else CircularProgressIndicator()
                     }
@@ -69,18 +71,20 @@ class SyntheticTimelinePreviewActivity : ComponentActivity() {
 }
 
 /** Only writes to a fresh caller-owned fixture directory. No providers, tools or network clients are created. */
-internal suspend fun seedPreviewTimeline(parent: File): File {
+internal data class SeededTimeline(val directory: File, val events: List<Observation>)
+
+private suspend fun seedPreviewTimeline(parent: File): SeededTimeline {
     val settings = TimelineSettings("Field assistant", "fixture", "field-notes")
     val base = Instant.parse("2025-11-29T19:23:47Z").toEpochMilli()
     fun event(id: String, ms: Long, fact: Fact, origin: Origin = Origin.CLIENT) =
         Observation(id, fact, base + ms, origin, clockRun = "fixture-clock", elapsedMs = ms)
-    ThreadTimeline.create(parent, "tidal-notes", settings).use { store ->
+    val observations = ThreadTimeline.create(parent, "tidal-notes", settings).use { store ->
         val firstInput = "Choose a site for the survey"
         val fieldInput = "Survey the tidal pools"
         val units = "Use metric units."
         val secondInput = "Compare the two sites in one sentence."
         val revision = store.initialSettings
-        store.append(listOf(
+        val events = listOf(
             event("atlas", 0, Fact.Turn),
             event("atlas-v1", 0, Fact.Generation("atlas")),
             event("atlas-input", 0, Fact.Input("atlas-v1", firstInput)),
@@ -90,7 +94,7 @@ internal suspend fun seedPreviewTimeline(parent: File): File {
             event("atlas-response", 0, Fact.Response("atlas-send", "site-response"), Origin.PROVIDER),
             event("atlas-text", 0, Fact.ItemBegin("atlas-response", "reply", "atlas-input", ItemType.TEXT), Origin.PROVIDER),
             event("atlas-text-end", 4_000, Fact.ItemEnd("atlas-response", "reply", Outcome.COMPLETED,
-                base + 4_000, "Start with the shallow pools at the eastern shore."), Origin.PROVIDER),
+                base + 4_000, "Start with the shallow pools at survey marker 250."), Origin.PROVIDER),
             event("atlas-ended", 4_000, Fact.EntityEnd("atlas", Outcome.CANCELLED, base + 4_000)),
             event("field", 60_000, Fact.Turn),
             event("field-v1", 60_000, Fact.Generation("field")),
@@ -140,7 +144,9 @@ internal suspend fun seedPreviewTimeline(parent: File): File {
             event("sketch-input", 120_000, Fact.Input("sketch-v1", "Sketch the shoreline")),
             // Recovery knows this turn was interrupted, without an observed end instant.
             Observation("sketch-interrupted", Fact.EntityEnd("sketch", Outcome.INTERRUPTED), base + 180_000, Origin.RECOVERY),
-        ))
+        )
+        store.append(events)
+        events
     }
-    return File(parent, "tidal-notes")
+    return SeededTimeline(File(parent, "tidal-notes"), observations)
 }

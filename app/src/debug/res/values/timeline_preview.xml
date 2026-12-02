@@ -25,4 +25,11 @@
     <string name="timeline_preview_no_time">Phase timing unavailable</string>
     <string name="timeline_preview_overlap">Phase times overlap</string>
     <string name="timeline_preview_failed">The synthetic timeline could not be opened.</string>
+    <string name="timeline_query_incomplete">Finish the search expression.</string>
+    <string name="timeline_query_syntax">Check the operators and parentheses.</string>
+    <string name="timeline_query_filter">Unknown search qualifier.</string>
+    <string name="timeline_query_value">Check the value of this qualifier.</string>
+    <string name="timeline_query_sort">Use one top-level sort:time-asc or sort:time-desc.</string>
+    <string name="timeline_query_limit">Shorten the search or use fewer nested groups.</string>
+    <string name="timeline_query_scope">This search is limited to the current thread.</string>
 </resources>
