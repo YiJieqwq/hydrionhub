@@ -132,7 +132,15 @@ class RecordedOutputJourneyTest : PlainChatFixture() {
                         chunks.map { it.channel })
                     assertEquals(listOf(OutputDisplay.TEXT, OutputDisplay.TEXT, OutputDisplay.REDACTED, OutputDisplay.TRUNCATED),
                         chunks.map { it.display })
-                    assertNull(facts.single { it.kind == FactKind.TOOL_RESULT }.endedAtMs)
+                    val toolResult = facts.single { it.kind == FactKind.TOOL_RESULT }
+                    val turnEnd = facts.single { it.kind == FactKind.ENTITY_END && it.parent == turn }
+                    assertEquals(ToolOutcome.UNKNOWN.name, toolResult.outcome)
+                    assertEquals(Outcome.INTERRUPTED.name, turnEnd.outcome)
+                    for (end in listOf(toolResult, turnEnd)) {
+                        assertEquals(Origin.RECOVERY, end.origin)
+                        assertNull(end.endedAtMs)
+                        assertNull(end.elapsedMs)
+                    }
                     assertFalse(facts.any { it.kind == FactKind.TOOL_DELIVERY })
                     db.recoverCaptures(recovered.process)
                     assertEquals(at, db.watermark())

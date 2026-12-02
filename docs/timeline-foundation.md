@@ -53,7 +53,7 @@ history view.
 ### Force-stop check for the isolated Android QA variant
 
 The QA builder can opt into the release-derived, minified variant with
-`-PhydrionTimelineQa=true :app:assembleTimelineQa` and sign it with the usual QA key.
+`-PhydrionTimelineQa=true :app:assembleTimelineQa` and use the approved signing identity for this separate QA package.
 Its default package is `io.hydrion.hub.reconstructed.timelineqa`, with its own data
 and the launcher **Hydrion Timeline QA**. Its manifest omits Internet permission.
 Responses come from an in-memory fixture. No provider setup, external files, real accounts
@@ -75,20 +75,54 @@ For the tool fixture, enable **Ask User** in the existing local tools panel and 
 turn in Timeline. It shows one execution, the redacted answer and its follow-up write.
 Cancelling a new question should leave no confirmed result or delivery.
 
-For streaming output, send `sample-output` or `sample-output-hold` in a fresh QA chat and
-expand its turn in Timeline. The in-memory peer proposes one fixed sample operation. Each
-completed status line carries a stdout/stderr channel and a sequence in line-completion order.
-A partial line stays inside a 128-character buffer per channel. Only the fixture's known status
-strings can pass as text. Other lines get a redaction marker and overlong lines a truncation
-marker. This policy is specific to the fixture; no general process-output filter is exposed.
+### Streaming tool: on-device force-stop check
 
-The expanded turn follows the current in-memory batch. Every two safe records commit together,
-and success flushes the final batch. The held sample leaves `Sample ready` visible but uncommitted.
-After force-stopping the isolated package and reopening that thread, the first four records should
-remain, the last line should be absent, and the result should be unknown with no recorded delivery.
-The successful sample sends one final `{"status":"ready"}` result to the in-memory peer. No progress
-lines enter the follow-up request or ordinary chat history. No shell, tool registration or network
-connection participates.
+Use the launcher **Hydrion Timeline QA / Hydrion 时间轴测试** (package
+`io.hydrion.hub.reconstructed.timelineqa`). Both prompts below run the fixed
+`sample_progress` fixture locally from the chat composer. Keep the built-in Timeline
+fixture model selected. No account, tool toggle or network connection is needed.
+
+1. **Success control.** In a new QA chat send exactly `sample-output`. Open **Thread Info
+   → Timeline**, tap the turn to expand it, and scroll to `sample_progress`. Expect five lines,
+   ending in `stdout · Sample ready`, one completed tool step, the final result
+   `{"status":"ready"}`, and **Result written to follow-up request / 结果已写入后续请求**.
+   The offline wire test additionally counts exactly one final tool output and zero streamed
+   lines in the follow-up. Keep this chat for comparison.
+2. **Hold at the visible checkpoint.** Start a different new QA chat and send exactly
+   `sample-output-hold`. Expand its turn in Timeline. Scroll down until you see **both**
+   `stdout · Sample ready` and **Latest output awaiting save / 最新输出待保存**.
+   The operation stays here indefinitely with **No delivery recorded / 未记录投递**.
+   There is no timing window. At this point SQLite contains only the first four rows:
+
+   | Order | Channel | Displayed content |
+   | --- | --- | --- |
+   | 1 | stdout | Reading sample |
+   | 2 | stderr | Checking sample |
+   | 3 | stderr | Output redacted / 输出已脱敏 |
+   | 4 | stdout | Output truncated / 输出已截断 |
+
+3. **Force-stop the QA process.** Leave the generation running. Go to the Android launcher,
+   long-press the **QA** app icon, choose **App info → Force stop / 应用信息 → 强行停止**
+   and confirm. Keep the app's storage intact. The chat Stop button exercises cancellation
+   and swiping away the task does not establish process death.
+4. **Cold read.** Relaunch the same QA app, open the held chat from the sidebar if necessary,
+   and expand the same turn in Timeline. Expect exactly the four rows above in order.
+   `Sample ready` and the pending-save label are gone. The turn shows **Local observation ·
+   Interrupted / 本地观测 · 已中断** and unknown elapsed time (`Elapsed —` / `用时 —`).
+   The tool shows **Interrupted · result unknown / 已中断 · 结果未知**, **Saved partial output /
+   已保存的部分输出**, and **No delivery recorded / 未记录投递**. No final result or exact
+   end time is available. The timestamp in the turn heading is its start.
+5. Return to chat and revisit that Timeline without sending or retrying. The same single
+   turn, tool step and four rows should remain. No generating indicator or new result should
+   appear. The success-control chat should still show its five rows and completed result.
+
+The fixture assembles lines in a bounded 128-character buffer per channel and commits two
+safe rows at a time. It publishes only known sample text or a redaction/truncation marker.
+This allowlist is specific to the fixture. Output stays in its Timeline view and thread database.
+Only success flushes the last row and sends the final result to the in-memory peer.
+The offline checks cover both the actual QA Activity
+going into the background and a cold reopen of a committed SQLite snapshot with a different
+process identity. The Android App info force-stop above is the separate device check.
 
 ## Recording and reading
 
