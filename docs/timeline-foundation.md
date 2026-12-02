@@ -115,6 +115,21 @@ Spaces and `AND` join conditions, `OR` joins alternatives, parentheses group the
 
 Suggestions display full names. Choosing one replaces the token at the cursor. Manually entered aliases remain intact. An incomplete or invalid expression displays a hint and yields zero matches. `code:` matches recorded HTTP status, `exit:` matches a recorded process exit code, and `error:` matches a recorded API or internal error source or identifier. Their positive cases use synthetic diagnostic records in the matcher tests. The field-notes cards expose no raw provider bytes or tool output.
 
+### Offline tool calls
+
+The debug-only `OfflineTimelineQueryTool` accepts a completed Responses `function_call` named `timeline_query` and returns a `function_call_output` with the same `call_id`. Its `output` string contains a JSON object. The tool definition is available to the offline caller only.
+
+| Arguments | Successful output |
+| --- | --- |
+| `{"op":"search","query":"is:event (id:250 OR id:270)","limit":1}` | `ok`, `total`, `hits` and an optional `next_cursor`. Each hit has a thread UUID, stable fact ID, object layer, content type, recorded UTC time and a summary of at most 160 Unicode code points. Unknown type or time is null. |
+| `{"op":"get","thread_id":"<thread UUID>","id":"<returned fact ID>"}` | `ok` and `item`, including the observed fields, parent-scoped ordinal and up to 2,048 code points of public content. `content_truncated` indicates a shortened detail. |
+
+Search and get default to the calling thread. The host supplies current permissions separately on each call. A specific UUID must be in the readable fixture directory and the grant set. Requesting `thread:all` also requires permission for a global search. Missing and inaccessible threads return the same `unavailable` error without counts or details. Tool search returns individual facts before the UI coalesces its navigation targets. In field notes, proposal 250 and result 270 navigate to one card but have independently retrievable IDs.
+
+Pass `next_cursor` back as `cursor` with the same query. The default page size is 10 and the maximum is 20. The original size applies when subsequent calls omit it. A cursor is local to one tool instance, fixture snapshot, query, page size and effective permission scope. The instance retains up to 64 opaque continuations in memory. Invalid or expired continuations return `invalid_cursor` and read no content.
+
+Errors have `ok:false` and a machine-readable `error.code`. An incomplete or malformed query returns `invalid_query`, a reason and a zero-based UTF-16 offset in the original query. A valid query with no matches returns `ok:true`, zero and an empty hit list. The integration fixture passes the envelopes through the native Responses event reader in memory. It uses no model, transport, database or device.
+
 ## Source comparisons
 
 Kelivo v1.3.8 keeps stdout and stderr distinct in its run registry and updates the

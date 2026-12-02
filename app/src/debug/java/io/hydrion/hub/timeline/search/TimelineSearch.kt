@@ -11,6 +11,8 @@ internal data class SearchRecord(
     val time: Instant? = null, val label: String = "", val content: String = "",
     val type: String? = null, val from: String? = null, val state: String? = null, val phase: String? = null,
     val httpCode: Int? = null, val exitCode: Int? = null, val error: RecordedError? = null,
+    // Set when the observed fact is presented on another object's row.
+    val sourceId: String? = null,
 )
 
 internal data class RecordedError(val source: Source, val identifier: String?) {
@@ -23,9 +25,9 @@ internal class TimelineReadScope private constructor(
 ) {
     companion object {
         fun current(thread: UUID) = TimelineReadScope(setOf(thread), setOf(thread), false)
-        fun granted(defaults: Set<UUID>, granted: Set<UUID>): TimelineReadScope {
+        fun granted(defaults: Set<UUID>, granted: Set<UUID>, allowAll: Boolean = true): TimelineReadScope {
             require(granted.containsAll(defaults))
-            return TimelineReadScope(defaults.toSet(), granted.toSet(), true)
+            return TimelineReadScope(defaults.toSet(), granted.toSet(), allowAll)
         }
     }
 }
@@ -111,18 +113,22 @@ internal class TimelineSearch(private val scope: TimelineReadScope, private val 
         if (raw.isBlank()) return QueryResults()
         val parsed = parseTimelineQuery(raw, zone)
         if (parsed is ParsedQuery.Invalid) return QueryResults(issue = parsed.issue)
-        val query = (parsed as ParsedQuery.Valid).query
+        val result = facts((parsed as ParsedQuery.Valid).query)
+        // Multiple observations of one step share one navigation target in the UI.
+        return result.copy(hits = result.hits.distinctBy { it.thread to it.target })
+    }
+
+    /** Authorize the parsed expression before reading any partition. Preserve individual observed facts. */
+    fun facts(query: TimelineQuery): QueryResults {
         val threads = scope.resolve(query.expression) ?: return QueryResults(issue = QueryIssue.SCOPE)
         val matched = threads.flatMap { thread ->
-            source.read(thread).filter { it.thread == thread && query.expression.matches(it, zone) }
+            source.read(thread).filter { it.thread == thread && query.expression.matches(it, query.zone) }
         }
         val ordered = if (query.order == null) matched else {
             val times = if (query.order == TimeOrder.ASC) naturalOrder<Instant>() else reverseOrder<Instant>()
             matched.sortedWith(compareBy<SearchRecord, Instant?>(nullsLast(times)) { it.time }
                 .thenBy { it.thread.toString() }.thenBy { it.turn }.thenBy { it.target }.thenBy { it.number })
         }
-        // Test every predicate against one record before coalescing its UI target. A second
-        // observation of the same step can never supply a missing half of a conjunction.
-        return QueryResults(ordered.distinctBy { it.thread to it.target })
+        return QueryResults(ordered)
     }
 }

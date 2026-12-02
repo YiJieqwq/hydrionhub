@@ -57,7 +57,7 @@ private class FieldNotesProjection(events: List<Observation>, private val res: R
         val result = observation("field-result").fact as Fact.ToolResult
         rows += SearchRecord(fieldNotesThread, field.turnKey, "field-call", "event", 270, field.turn, 1, 1,
             time("field-result"), type = "function_call_output", from = "tool", phase = "end",
-            state = result.outcome.name.lowercase(Locale.ROOT))
+            state = result.outcome.name.lowercase(Locale.ROOT), sourceId = "field-result")
         userInput(fieldV1, "field-units", 255, R.string.timeline_preview_shared_input)
         steerTransition(fieldV1, "field-units-applied", 256)
         userInput(fieldV1, "field-steer", 260, R.string.timeline_preview_steer)
@@ -94,7 +94,7 @@ private class FieldNotesProjection(events: List<Observation>, private val res: R
             time = time(id), label = label, content = input(inputId), state = outcome?.name?.lowercase(Locale.ROOT))
         rows += row
         rows += SearchRecord(fieldNotesThread, id, id, "event", inputNumber, number, 1,
-            time = time(inputId), content = input(inputId), type = "input", from = "user")
+            time = time(inputId), content = input(inputId), type = "input", from = "user", sourceId = inputId)
         return row
     }
 
@@ -122,7 +122,7 @@ private class FieldNotesProjection(events: List<Observation>, private val res: R
             else -> error("Expected an observed steer transition")
         }
         rows += SearchRecord(fieldNotesThread, generation.turnKey, target, "event", number, generation.turn,
-            generation.number, time = time(id), type = "steer", state = state)
+            generation.number, time = time(id), type = "steer", state = state, sourceId = id)
     }
 
     private fun stream(parent: SearchRecord, beginId: String, endId: String, itemNumber: Long,
@@ -134,6 +134,6 @@ private class FieldNotesProjection(events: List<Observation>, private val res: R
             end.outcome.name.lowercase(Locale.ROOT))
         rows += item
         rows += item.copy(layer = "event", number = beginNumber, phase = "begin", content = "", state = null)
-        rows += item.copy(layer = "event", number = endNumber, phase = "end", time = time(endId))
+        rows += item.copy(layer = "event", number = endNumber, phase = "end", time = time(endId), sourceId = endId)
     }
 }

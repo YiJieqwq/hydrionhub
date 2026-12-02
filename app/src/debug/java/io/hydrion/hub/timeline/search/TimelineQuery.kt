@@ -45,21 +45,22 @@ internal sealed interface Expression {
 internal data class TimelineQuery(val expression: Expression, val order: TimeOrder?, val zone: ZoneId)
 internal sealed interface ParsedQuery {
     data class Valid(val query: TimelineQuery) : ParsedQuery
-    data class Invalid(val issue: QueryIssue) : ParsedQuery
+    data class Invalid(val issue: QueryIssue, val position: Int) : ParsedQuery
 }
 
-private class QueryFailure(val issue: QueryIssue) : RuntimeException()
-private fun fail(issue: QueryIssue): Nothing = throw QueryFailure(issue)
+private class QueryFailure(val issue: QueryIssue, val position: Int) : RuntimeException()
 private enum class Symbol { TERM, OPEN, CLOSE, MINUS, AND, OR }
-private data class Lexeme(val symbol: Symbol, val name: String? = null, val value: String = "")
+private data class Lexeme(val symbol: Symbol, val start: Int, val name: String? = null, val value: String = "")
 internal const val maxQueryLength = 2048
 private val identifier = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+internal fun isTimelineThreadId(value: String) = identifier.matches(value)
 private val ordinal = Regex("[0-9]+")
 private val signedInteger = Regex("-?[0-9]+")
 private val legacyTurn = Regex("""(?:#([1-9][0-9]*)|Turn\s+([1-9][0-9]*)|第\s*([1-9][0-9]*)\s*轮)""", RegexOption.IGNORE_CASE)
 
 private class Lexer(private val input: String) {
     private var at = 0
+    private fun fail(issue: QueryIssue): Nothing = throw QueryFailure(issue, at)
     private fun boundary(c: Char) = c.isWhitespace() || c == '(' || c == ')'
 
     private fun quoted(): String {
@@ -75,7 +76,7 @@ private class Lexer(private val input: String) {
             if (c == '\\') {
                 if (at == input.length) fail(QueryIssue.INCOMPLETE)
                 val escaped = input[at++]
-                if (escaped != '\\' && escaped != '"') fail(QueryIssue.SYNTAX)
+                if (escaped != '\\' && escaped != '"') throw QueryFailure(QueryIssue.SYNTAX, at - 1)
                 text.append(escaped)
             } else text.append(c)
         }
@@ -83,25 +84,25 @@ private class Lexer(private val input: String) {
     }
 
     private fun term(): Lexeme {
-        if (input[at] == '"') return Lexeme(Symbol.TERM, value = quoted())
         val start = at
+        if (input[at] == '"') return Lexeme(Symbol.TERM, start, value = quoted())
         while (at < input.length && !boundary(input[at]) && input[at] !in ":\"") at++
         val word = input.substring(start, at)
         if (word.isEmpty()) fail(QueryIssue.SYNTAX)
         if (at < input.length && input[at] == ':') {
             at++
             if (at == input.length || boundary(input[at])) fail(QueryIssue.INCOMPLETE)
-            if (input[at] == '"') return Lexeme(Symbol.TERM, word, quoted())
+            if (input[at] == '"') return Lexeme(Symbol.TERM, start, word, quoted())
             val valueStart = at
             while (at < input.length && !boundary(input[at]) && input[at] != '"') at++
             if (at < input.length && input[at] == '"') fail(QueryIssue.SYNTAX)
-            return Lexeme(Symbol.TERM, word, input.substring(valueStart, at))
+            return Lexeme(Symbol.TERM, start, word, input.substring(valueStart, at))
         }
         if (at < input.length && input[at] == '"') fail(QueryIssue.SYNTAX)
         return when {
-            word.equals("AND", true) -> Lexeme(Symbol.AND)
-            word.equals("OR", true) -> Lexeme(Symbol.OR)
-            else -> Lexeme(Symbol.TERM, value = word)
+            word.equals("AND", true) -> Lexeme(Symbol.AND, start)
+            word.equals("OR", true) -> Lexeme(Symbol.OR, start)
+            else -> Lexeme(Symbol.TERM, start, value = word)
         }
     }
 
@@ -115,12 +116,16 @@ private class Lexer(private val input: String) {
                 '-' -> Symbol.MINUS
                 else -> null
             }
-            if (symbol == null) add(term()) else { at++; add(Lexeme(symbol)) }
+            if (symbol == null) add(term()) else { add(Lexeme(symbol, at)); at++ }
         }
     }
 }
 
 private fun test(token: Lexeme): Expression.Test {
+    fun fail(issue: QueryIssue): Nothing {
+        val offset = if (issue == QueryIssue.FILTER || token.name == null) 0 else token.name.length + 1
+        throw QueryFailure(issue, token.start + offset)
+    }
     val key = token.name?.let { Filter.named(it) ?: fail(QueryIssue.FILTER) } ?: Filter.KEYWORD
     val value = if (key == Filter.KEYWORD) token.value else key.canonical(token.value)
     if (key.values.isNotEmpty() && value !in key.values) {
@@ -135,7 +140,7 @@ private fun test(token: Lexeme): Expression.Test {
         Filter.EXIT -> value.takeIf(signedInteger::matches)?.toIntOrNull()?.toLong() ?: fail(QueryIssue.VALUE)
         else -> null
     }
-    if (key == Filter.THREAD && value != "all" && !identifier.matches(value)) fail(QueryIssue.VALUE)
+    if (key == Filter.THREAD && value != "all" && !isTimelineThreadId(value)) fail(QueryIssue.VALUE)
     if (key == Filter.BEFORE || key == Filter.AFTER) {
         try {
             if (token.value.length == 10) return Expression.Test(key, value, day = LocalDate.parse(token.value))
@@ -145,9 +150,10 @@ private fun test(token: Lexeme): Expression.Test {
     return Expression.Test(key, value, number)
 }
 
-private class Parser(private val words: List<Lexeme>) {
+private class Parser(private val words: List<Lexeme>, private val end: Int) {
     private var at = 0
     private val next get() = words.getOrNull(at)?.symbol
+    private fun fail(issue: QueryIssue): Nothing = throw QueryFailure(issue, words.getOrNull(at)?.start ?: end)
 
     fun expression(): Expression {
         if (words.isEmpty()) return Expression.All(emptyList())
@@ -196,26 +202,31 @@ private class Parser(private val words: List<Lexeme>) {
 }
 
 internal fun parseTimelineQuery(raw: String, zone: ZoneId): ParsedQuery {
-    if (raw.length > maxQueryLength) return ParsedQuery.Invalid(QueryIssue.LIMIT)
+    if (raw.length > maxQueryLength) return ParsedQuery.Invalid(QueryIssue.LIMIT, maxQueryLength)
     // Preserve the existing explicit card shortcuts. A number by itself is always content.
-    val shortcut = legacyTurn.matchEntire(raw.trim())?.groupValues?.drop(1)?.first { it.isNotEmpty() }
-    val input = if (shortcut == null) raw else "is:turn id:$shortcut"
+    val shortcut = legacyTurn.matchEntire(raw.trim())?.groups?.drop(1)?.filterNotNull()?.single()
+    if (shortcut != null) {
+        val number = shortcut.value.toLongOrNull() ?: return ParsedQuery.Invalid(QueryIssue.VALUE,
+            raw.indexOfFirst { !it.isWhitespace() } + shortcut.range.first)
+        return ParsedQuery.Valid(TimelineQuery(Expression.All(listOf(Expression.Test(Filter.OBJECT, "turn"),
+            Expression.Test(Filter.ID, shortcut.value, number))), null, zone))
+    }
     return try {
-        val words = Lexer(input).tokens()
+        val words = Lexer(raw).tokens()
         var order: TimeOrder? = null
         var depth = 0
         val expression = words.filterIndexed { index, word ->
             when (word.symbol) { Symbol.OPEN -> depth++; Symbol.CLOSE -> depth--; else -> Unit }
             if (!word.name.equals("sort", true)) return@filterIndexed true
             if (depth != 0 || order != null || words.getOrNull(index - 1)?.symbol in setOf(Symbol.MINUS, Symbol.OR, Symbol.AND) ||
-                words.getOrNull(index + 1)?.symbol in setOf(Symbol.OR, Symbol.AND)) fail(QueryIssue.SORT)
+                words.getOrNull(index + 1)?.symbol in setOf(Symbol.OR, Symbol.AND)) throw QueryFailure(QueryIssue.SORT, word.start)
             order = when (word.value.lowercase(Locale.ROOT)) {
                 "time-asc" -> TimeOrder.ASC
                 "time-desc" -> TimeOrder.DESC
-                else -> fail(QueryIssue.SORT)
+                else -> throw QueryFailure(QueryIssue.SORT, word.start + "sort:".length)
             }
             false
         }
-        ParsedQuery.Valid(TimelineQuery(Parser(expression).expression(), order, zone))
-    } catch (failure: QueryFailure) { ParsedQuery.Invalid(failure.issue) }
+        ParsedQuery.Valid(TimelineQuery(Parser(expression, raw.length).expression(), order, zone))
+    } catch (failure: QueryFailure) { ParsedQuery.Invalid(failure.issue, failure.position) }
 }
