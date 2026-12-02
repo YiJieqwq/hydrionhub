@@ -36,4 +36,14 @@
     <string name="timeline_query_sort">Use one top-level sort:time-asc or sort:time-desc.</string>
     <string name="timeline_query_limit">Shorten the search or use fewer nested groups.</string>
     <string name="timeline_query_scope">This search is limited to the current thread.</string>
+    <string name="recorded_empty">No recorded turns</string>
+    <string name="recorded_unavailable">Could not read this thread’s recorded timeline.</string>
+    <string name="recorded_search_scope">Search covers the loaded turns.</string>
+    <string name="recorded_completed">Completed</string>
+    <string name="recorded_interrupted">Interrupted</string>
+    <string name="recorded_cancelled">Cancelled</string>
+    <string name="recorded_failed">Failed</string>
+    <string name="recorded_unknown">Outcome not recorded</string>
+    <string name="recorded_locally">Local observation · %1$s</string>
+    <string name="recorded_by_provider">Provider · %1$s</string>
 </resources>

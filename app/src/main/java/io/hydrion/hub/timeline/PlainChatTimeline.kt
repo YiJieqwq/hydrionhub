@@ -18,12 +18,24 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import io.hydrion.hub.timeline.TimelineFact as F
 
+private val threadName = Regex("[A-Za-z0-9_-]{1,128}")
+
+private fun resolveThread(root: File, thread: String): File {
+    require(threadName.matches(thread))
+    val folder = File(root, thread)
+    require(folder.canonicalFile == File(root.canonicalFile, thread))
+    return folder
+}
+
 /** Internal opt-in. The normal app supplies no recorder or storage location. */
 internal class PlainChatTimeline(
     private val root: File,
     private val onWriteFailure: () -> Unit,
 ) {
     private val clockRun = UUID.randomUUID().toString()
+
+    /** Resolve only within the explicitly injected isolation root. Call on the IO dispatcher. */
+    fun threadDirectory(thread: String): File = resolveThread(root, thread)
 
     fun turn(chat: Conversation, reply: Message, history: List<Message>): PlainChatTurn? {
         val user = history.lastOrNull() ?: return null
@@ -36,8 +48,6 @@ internal class PlainChatTimeline(
         return PlainChatTurn(root, chat.id, TimelineSettings(chat.assistantId, route.providerId, model),
             history, reply, clockRun, onWriteFailure)
     }
-
-    private companion object { val threadName = Regex("[A-Za-z0-9_-]{1,128}") }
 }
 
 internal class PlainChatTurn(
@@ -83,8 +93,7 @@ internal class PlainChatTurn(
 
     suspend fun begin() = record {
         withContext(Dispatchers.IO) {
-            val folder = File(root, thread)
-            require(folder.canonicalFile == File(root.canonicalFile, thread))
+            val folder = resolveThread(root, thread)
             db = if (folder.exists()) ThreadTimeline.open(folder) else ThreadTimeline.create(root, thread, settings)
             val store = requireNotNull(db)
             check(store.threadId == thread)

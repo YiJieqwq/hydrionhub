@@ -49,7 +49,7 @@ import io.hydrion.hub.provider.chatSpeedControls
 import io.hydrion.hub.provider.chatProtocol
 import io.hydrion.hub.provider.ProviderSettings
 import io.hydrion.hub.ui.chrome.Header
-import io.hydrion.hub.ui.chrome.ConversationTimeline
+import io.hydrion.hub.ui.chrome.ConversationTimelinePage
 import io.hydrion.hub.ui.chrome.ContextRequestTimeline
 import io.hydrion.hub.ui.chrome.ContextUsageDetails
 import io.hydrion.hub.ui.chrome.ContextWindowPanel
@@ -484,7 +484,7 @@ private fun Workspace(vm: HubViewModel) {
                         }, timeline = { CompositionLocalProvider(LocalThreadPageSearch provides timelineSearch.takeIf {
                             pageAt(pager.settledPage) == 2 && !pager.isScrollInProgress
                         }) {
-                            ConversationTimeline(current, assistant, vm.questions)
+                            ConversationTimelinePage(current, assistant, vm)
                         } }) {
                             if (current.messages.isNotEmpty()) {
                                 timelines.SaveableStateProvider(current.id) {

@@ -18,7 +18,7 @@ internal data class RailBand(val ink: PhaseInk?, val from: Double, val to: Doubl
 internal data class CardLine(
     val id: String, val generation: String?, val label: String, val body: String = "",
     val stepInk: PhaseInk? = null, val phase: RecordedPhase? = null,
-    val inputAlsoUsedBy: Set<String> = emptySet(),
+    val inputAlsoUsedBy: Set<String> = emptySet(), val outcome: Outcome? = null, val terminalOrigin: Origin? = null,
 ) {
     fun visibleIn(version: String?) = generation == null || generation == version || version in inputAlsoUsedBy
 }
@@ -112,15 +112,17 @@ internal class StoredTurnPreview private constructor(
     private val connections: Map<String, RecordedPhase>,
 ) : Closeable {
     companion object {
-        suspend fun open(root: File, connectionTrace: List<RecordedPhase> = emptyList()): StoredTurnPreview = withContext(Dispatchers.IO) {
-            val dir = ThreadDirectory.read(root)
+        suspend fun open(root: File, connectionTrace: List<RecordedPhase> = emptyList(), expectedThread: String? = null,
+            readAt: Long? = null): StoredTurnPreview = withContext(Dispatchers.IO) {
+            val dir = ThreadDirectory.read(root, expectedThread)
             val db = SQLiteDatabase.openDatabase(File(root, "timeline.db").path, null, SQLiteDatabase.OPEN_READONLY)
             try {
                 check(db.isReadOnly && db.version == 1)
                 db.query("SELECT thread,initial_settings FROM thread_meta").use {
-                    check(it.moveToFirst() && it.getString(0) == dir.id && it.getString(1) == dir.initialSettings)
+                    check(it.moveToFirst() && it.getString(0) == dir.id && it.getString(1) == dir.initialSettings && !it.moveToNext())
                 }
-                val at = db.query("SELECT ifnull(max(seq),0) FROM evt").use { it.moveToFirst(); it.getLong(0) }
+                val latest = db.query("SELECT ifnull(max(seq),0) FROM evt").use { it.moveToFirst(); it.getLong(0) }
+                val at = readAt?.also { check(it in 0..latest) } ?: latest
                 fun edge(order: String) = db.query("SELECT eid FROM evt WHERE kind='TURN' AND seq<=? ORDER BY seq $order LIMIT 1", at)
                     .use { if (it.moveToFirst()) it.getString(0) else null }
                 StoredTurnPreview(db, at, edge("ASC"), edge("DESC"), connectionTrace.associateBy { it.event })
@@ -218,7 +220,8 @@ internal class StoredTurnPreview private constructor(
                         }
                         val body = if (type == ItemType.TEXT || type == ItemType.REASONING) displayText(end?.data?.optional("text")) else ""
                         add(CardLine(e.id, e.generation, resources.getString(label), body, ink,
-                            RecordedPhase(e.id, e.measured(), end?.head?.measured())))
+                            RecordedPhase(e.id, e.measured(), end?.head?.measured()), outcome = end?.head?.outcome?.let(Outcome::valueOf),
+                            terminalOrigin = end?.head?.origin))
                     }
                     else -> Unit
                 }

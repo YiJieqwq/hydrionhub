@@ -30,7 +30,7 @@ import kotlinx.coroutines.withContext
 
 internal enum class WorkspaceLoad { Reading, Ready, Unavailable }
 
-class HubViewModel internal constructor(app: Application, timeline: PlainChatTimeline?, stream: ChatStream) : AndroidViewModel(app) {
+class HubViewModel internal constructor(app: Application, internal val timeline: PlainChatTimeline?, stream: ChatStream) : AndroidViewModel(app) {
     internal constructor(app: Application, stream: ChatStream) : this(app, null, stream)
     constructor(app: Application) : this(app, ChatTransports::stream)
 

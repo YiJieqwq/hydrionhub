@@ -148,13 +148,8 @@ internal fun RecordedTimelineScreen(snapshot: StoredTurnPreview, observations: L
                     val version = versionByTurn[id] ?: card.recordedGeneration
                     val target = match?.takeIf { it.turn == id && it.id != id && it.id !in card.generations }
                     if (target != null) LaunchedEffect(target.id, search.visit, search.needle) { expanded = true }
-                    val dividers = turnDividers(id == snapshot.firstId, card.outcome)
-                    Column(Modifier.fillMaxWidth().railSpine(dividers.opening != null, id == snapshot.lastId)) {
-                        dividers.opening?.let { DividerTick(it, "preview-opening:$id") }
-                        PreviewTurnCard(card, expanded, version,
-                            onSelect = { versionByTurn[id] = card.generations[it] }, toggle = { expanded = !expanded })
-                        DividerTick(dividers.closing, "preview-end:$id")
-                    }
+                    RecordedTurnRow(card, expanded, version, first = id == snapshot.firstId, last = id == snapshot.lastId,
+                        onSelect = { versionByTurn[id] = card.generations[it] }, toggle = { expanded = !expanded })
                 }
             }
             QueryHints(search, scope)
@@ -253,7 +248,27 @@ private fun DividerTick(stroke: DividerStroke, tag: String) {
 }
 
 @Composable
-private fun PreviewTurnCard(card: StoredTurnCard, expanded: Boolean, version: String?, onSelect: (Int) -> Unit, toggle: () -> Unit) {
+internal fun RecordedTurnRow(card: StoredTurnCard, expanded: Boolean, version: String?, first: Boolean, last: Boolean,
+    showRecordedStatus: Boolean = false, onSelect: (Int) -> Unit, toggle: () -> Unit) {
+    val id = card.turn.id
+    val dividers = turnDividers(first, card.outcome)
+    Column(Modifier.fillMaxWidth().railSpine(first, last)) {
+        dividers.opening?.let { DividerTick(it, "preview-opening:$id") }
+        PreviewTurnCard(card, expanded, version, showRecordedStatus, onSelect, toggle)
+        DividerTick(dividers.closing, "preview-end:$id")
+    }
+}
+
+private fun Outcome?.label() = when (this) {
+    Outcome.COMPLETED -> R.string.recorded_completed
+    Outcome.INTERRUPTED -> R.string.recorded_interrupted
+    Outcome.CANCELLED -> R.string.recorded_cancelled
+    Outcome.FAILED -> R.string.recorded_failed
+    null -> R.string.recorded_unknown
+}
+
+@Composable
+private fun PreviewTurnCard(card: StoredTurnCard, expanded: Boolean, version: String?, showRecordedStatus: Boolean, onSelect: (Int) -> Unit, toggle: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val style = MaterialTheme.typography
     val id = card.turn.id
@@ -287,6 +302,7 @@ private fun PreviewTurnCard(card: StoredTurnCard, expanded: Boolean, version: St
                         Text(metrics, Modifier.weight(1f).testTag("preview-metrics:$id").semantics {
                             contentDescription = listOfNotNull(metrics, missingTokens, timingDescription).joinToString(". ")
                         }, color = colors.onSurfaceVariant, style = style.bodySmall.copy(fontFeatureSettings = "tnum"))
+                        if (showRecordedStatus) Text(stringResource(card.outcome.label()), style = style.labelSmall, color = colors.onSurfaceVariant)
                         if (multipleVersions && version != null) {
                             ReplyVersionSwitcher(card.generations.indexOf(version), card.generations.size, versionTarget, onSelect = onSelect)
                         }
@@ -298,7 +314,7 @@ private fun PreviewTurnCard(card: StoredTurnCard, expanded: Boolean, version: St
                 HorizontalDivider(color = colors.outlineVariant)
                 for (line in card.labels.lines) {
                     // Generation records are represented by the summary's version control.
-                    if (line.id != version && line.visibleIn(version)) key(line.id) { StepLine(card, line) }
+                    if (line.id != version && line.visibleIn(version)) key(line.id) { StepLine(card, line, showRecordedStatus) }
                 }
             }
         }
@@ -306,7 +322,7 @@ private fun PreviewTurnCard(card: StoredTurnCard, expanded: Boolean, version: St
 }
 
 @Composable
-private fun StepLine(card: StoredTurnCard, line: CardLine) {
+private fun StepLine(card: StoredTurnCard, line: CardLine, showRecordedStatus: Boolean) {
     val colors = MaterialTheme.colorScheme
     val style = MaterialTheme.typography
     val ink = line.stepInk
@@ -350,12 +366,22 @@ private fun StepLine(card: StoredTurnCard, line: CardLine) {
                     Text(line.label, color = colors.onSurface, style = style.labelLarge)
                     Text(line.body, Modifier.weight(1f), color = colors.onSurfaceVariant, style = style.bodySmall,
                         fontFamily = if (ink == PhaseInk.TOOL) FontFamily.Monospace else null,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        maxLines = if (showRecordedStatus && ink == PhaseInk.TEXT) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (elapsed != null) Text(stringResource(R.string.turn_step_seconds, BigDecimal.valueOf(elapsed, 3)),
                     color = colors.onSurfaceVariant, style = style.labelSmall.copy(fontFeatureSettings = "tnum"))
-                else if (ink == PhaseInk.CONNECTION) Text(stringResource(R.string.thread_not_recorded),
+                else if (ink == PhaseInk.CONNECTION || showRecordedStatus) Text(stringResource(R.string.thread_not_recorded),
                     color = colors.onSurfaceVariant, style = style.labelSmall)
+            }
+            if (showRecordedStatus && ink == PhaseInk.TEXT) {
+                val status = stringResource(line.outcome.label())
+                val source = when (line.terminalOrigin) {
+                    Origin.CLIENT -> R.string.recorded_locally
+                    Origin.PROVIDER -> R.string.recorded_by_provider
+                    else -> null
+                }
+                Text(if (source == null) status else stringResource(source, status),
+                    style = style.labelSmall, color = colors.onSurfaceVariant)
             }
             if (span != null) Canvas(Modifier.fillMaxWidth().height(3.dp).testTag("preview-duration:" + line.id)) {
                 val radius = CornerRadius(size.height / 2)

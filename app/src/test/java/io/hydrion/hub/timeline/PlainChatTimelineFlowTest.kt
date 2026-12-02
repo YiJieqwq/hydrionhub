@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.os.Looper
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.key
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -47,10 +48,42 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "en-rUS")
-class PlainChatTimelineFlowTest {
+abstract class PlainChatFixture {
     @get:Rule val screen = createAndroidComposeRule<MainActivity>()
+    protected val owner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
 
-    private fun frames(text: String, complete: Boolean): String {
+    protected fun isolatedApp(): Application {
+        val base = screen.activity.applicationContext
+        val directory = Files.createTempDirectory(base.cacheDir.toPath(), "plain-chat-").toFile()
+        return object : Application() {
+            init { attachBaseContext(base) }
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir() = directory
+            override fun getSharedPreferences(name: String, mode: Int) = base.getSharedPreferences(directory.name + name, mode)
+        }
+    }
+
+    internal fun attach(app: Application, pilot: PlainChatTimeline?, transport: ResponsesTransport): HubViewModel {
+        val vm = screen.runOnIdle {
+            val factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T = HubViewModel(app, pilot) { protocol, prepared, reply ->
+                    check(protocol == ChatProtocol.ResponsesHttp)
+                    transport.stream(prepared, reply)
+                } as T
+            }
+            ViewModelProvider(owner, factory)[HubViewModel::class.java]
+        }
+        screen.waitUntil(15_000) { shadowOf(Looper.getMainLooper()).idle(); vm.workspaceLoad.value == WorkspaceLoad.Ready }
+        screen.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                key(vm) { CompositionLocalProvider(LocalViewModelStoreOwner provides owner) { HydrionApp() } }
+            }
+        }
+        return vm
+    }
+
+    protected fun frames(text: String, complete: Boolean): String {
         fun event(type: String, key: String, data: Any) = JSONObject().put("type", type).put(key, data)
         val response = JSONObject().put("id", "resp-fixture")
         val item = JSONObject().put("type", "message").put("role", "assistant").put("id", "item-fixture")
@@ -66,16 +99,12 @@ class PlainChatTimelineFlowTest {
         }
         return rows.joinToString("") { "data: $it\n\n" }
     }
+}
 
+class PlainChatTimelineFlowTest : PlainChatFixture() {
     @Test fun composerSendsPersistInIsolatedThreadDatabasesAndReopenWithoutEffects() {
-        val base = screen.activity.applicationContext
-        val directory = Files.createTempDirectory(base.cacheDir.toPath(), "plain-chat-").toFile()
-        val app = object : Application() {
-            init { attachBaseContext(base) }
-            override fun getApplicationContext(): Context = this
-            override fun getFilesDir() = directory
-            override fun getSharedPreferences(name: String, mode: Int) = base.getSharedPreferences(directory.name + name, mode)
-        }
+        val app = isolatedApp()
+        val directory = app.filesDir
         val root = File(directory, "isolated").apply { check(mkdir()) }
         val failures = AtomicInteger()
         val pilot = PlainChatTimeline(root) { failures.incrementAndGet() }
@@ -107,25 +136,7 @@ class PlainChatTimelineFlowTest {
                 }
             }
         }
-        val owner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
-        fun attach(): HubViewModel {
-            val vm = screen.runOnIdle {
-                val factory = object : ViewModelProvider.Factory {
-                    @Suppress("UNCHECKED_CAST")
-                    override fun <T : ViewModel> create(modelClass: Class<T>): T = HubViewModel(app, pilot) { protocol, prepared, reply ->
-                        check(protocol == ChatProtocol.ResponsesHttp)
-                        transport.stream(prepared, reply)
-                    } as T
-                }
-                ViewModelProvider(owner, factory)[HubViewModel::class.java]
-            }
-            screen.waitUntil(15_000) { shadowOf(Looper.getMainLooper()).idle(); vm.workspaceLoad.value == WorkspaceLoad.Ready }
-            screen.activityRule.scenario.onActivity { activity ->
-                activity.setContent { CompositionLocalProvider(LocalViewModelStoreOwner provides owner) { HydrionApp() } }
-            }
-            return vm
-        }
-        val vm = attach()
+        val vm = attach(app, pilot, transport)
         val model = ProviderModel("fixture-model", "Fixture text")
         screen.runOnIdle {
             vm.providers.save(Provider("fixture-provider", Mode.Chat, "Local fixture", ChatProtocol.ResponsesHttp.label,
@@ -217,7 +228,7 @@ class PlainChatTimelineFlowTest {
                 }
             }
             screen.runOnIdle { owner.viewModelStore.clear() }
-            val reopened = attach()
+            val reopened = attach(app, pilot, transport)
             screen.runOnIdle { reopened.openConversation(other) }
             assertEquals("Answer 3", reopened.state.value.current.messages.last().text)
             assertEquals(Generation.Error, reopened.state.value.current.messages.last().status)

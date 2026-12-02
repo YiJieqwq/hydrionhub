@@ -129,10 +129,11 @@ internal class ThreadDirectory private constructor(val root: File, val id: Strin
             }
         }
 
-        fun read(root: File): ThreadDirectory {
+        fun read(root: File, expectedThread: String? = null): ThreadDirectory {
             val manifest = JSONObject(File(root, "manifest.json").readText())
             require(manifest.getInt("format") == 1) { "Unsupported thread format" }
             val dir = ThreadDirectory(root, manifest.getString("thread"), manifest.getString("initialSettings"))
+            require(expectedThread == null || dir.id == expectedThread) { "Thread identity mismatch" }
             dir.settings(dir.initialSettings)
             require(File(root, "timeline.db").isFile && File(root, "assets").isDirectory)
             return dir

@@ -16,6 +16,15 @@ stream. A stream cut short can retain the observed partial text with a client
 outcome; abrupt process loss leaves the last committed observations open. Reading
 a thread never resumes the transport or executes tools.
 
+In a debug build with that recorder injected, entering the chat's Timeline page
+reads the selected thread's SQLite file in read-only mode. The first page pins the
+committed sequence. Earlier pages use the same sequence and an exclusive turn
+cursor. The page search covers the turns loaded so far and can reveal a collapsed
+reply. Reopening the page takes a fresh snapshot. A missing thread directory or
+an empty journal shows an empty timeline. An unreadable or mismatched directory
+shows a read error. Normal launches and the release UI still use the conversation
+history view.
+
 | Location inside a thread | Contents |
 | --- | --- |
 | `manifest.json` | Format, immutable thread ID, initial settings revision. Opening checks these against the database. |
