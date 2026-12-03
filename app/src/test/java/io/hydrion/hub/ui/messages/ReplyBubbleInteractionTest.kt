@@ -315,12 +315,19 @@ class ReplyBubbleInteractionTest {
     @Test fun userFooterPencilStillEditsThePrompt() {
         open(initial = usageChat(answer))
         screen.onNodeWithContentDescription(label(R.string.turn_edit)).performScrollTo().performClick()
-        screen.onNode(hasSetTextAction() and hasText(question.text)).performTextReplacement("Edited prompt")
+        val userEditor = screen.onNode(hasSetTextAction() and hasText(question.text))
+        assertEquals(15.sp, layoutOf(userEditor).layoutInput.style.fontSize)
+        userEditor.performTextReplacement("Edited prompt")
         confirm(R.string.settings_save)
         screen.onNodeWithText("Edited prompt").assertIsDisplayed()
+        assertEquals(15.sp, textLayout("Edited prompt").layoutInput.style.fontSize)
         more()
         tap(R.string.turn_edit)
-        screen.onNode(hasSetTextAction() and hasText(answer.text)).assertIsDisplayed()
+        val assistantEditor = screen.onNode(hasSetTextAction() and hasText(answer.text)).assertIsDisplayed()
+        assertEquals(15.sp, layoutOf(assistantEditor).layoutInput.style.fontSize)
+        assistantEditor.performTextReplacement("已编辑 Edited")
+        confirm(R.string.settings_save)
+        assertEquals(15.sp, textLayout("已编辑 Edited").layoutInput.style.fontSize)
     }
 
     private fun usageChat(reply: Message, vararg revisions: Message) = Conversation(title = "Usage fixture",
@@ -403,12 +410,13 @@ class ReplyBubbleInteractionTest {
     fun chineseMessagesOnNarrowScreen() = checkMessageGeometry(narrow = true, chinese = true)
 
     private fun checkMessageGeometry(narrow: Boolean, chinese: Boolean) {
+        assertEquals(if (narrow) 320 else 407, screen.activity.resources.configuration.screenWidthDp)
         val short = if (chinese) "给我一份灯塔巡检清单。" else "Review the plan."
         val long = if (chinese) "请逐项核对交付清单，再确认下一步安排，并把变更告知团队。"
             else "Review the plan and confirm the next milestone with the team."
         val first = question.copy(text = short, createdAt = 1738555506000L)
         val second = question.copy(id = "long", text = long, createdAt = first.createdAt + 1000)
-        val last = answer.copy(model = "Beacon QA", text = "OK", createdAt = first.createdAt + 2000)
+        val last = answer.copy(model = "Beacon QA", text = if (chinese) "已核对。" else "Checked.", createdAt = first.createdAt + 2000)
         open(initial = Conversation(messages = listOf(first, second, last)))
         val density = screen.activity.resources.displayMetrics.density
         val locale = screen.activity.resources.configuration.locales[0]
@@ -416,10 +424,6 @@ class ReplyBubbleInteractionTest {
         val previous = profile.profile.value.name
         val name = if (chinese) "用户" else "User"
 
-        // Logical sizes from the pinned Android reference widget with the same Roboto/Noto fonts.
-        // At 3x, the Redmi fixture occupies 583–584 physical pixels depending on edge rounding.
-        val shortWidth = if (chinese) 194.5f else 136.6f
-        val longWidth = if (chinese) { if (narrow) 225.5f else 287.5f } else { if (narrow) 219.94f else 279.39f }
         fun near(expectedDp: Float, actualPx: Float) = assertEquals(expectedDp * density, actualPx, 2f)
         try {
             runBlocking { profile.save(name, null, false) }
@@ -441,11 +445,15 @@ class ReplyBubbleInteractionTest {
                 val baselineGap = (timeBox.top + layoutOf(time).firstBaseline) - (bylineBox.top + layoutOf(byline).firstBaseline)
                 val expectedGap = if (!user) 16.89f else if (chinese) 17.87f else 18.89f
                 near(expectedGap, baselineGap)
+                val layout = textLayout(msg.text)
+                assertEquals(15.sp, layout.layoutInput.style.fontSize)
+                assertEquals(if (user) 21.7.sp else 23.55.sp, layout.layoutInput.style.lineHeight)
                 if (user) {
                     val bubble = node(hasTestTag("message-user-bubble")).fetchSemanticsNode().boundsInWindow
-                    val lines = if (msg == first) 1 else if (narrow) 3 else 2
+                    val lines = if (msg == first) 1 else 2
                     assertEquals(lines, textLayout(msg.text).lineCount)
-                    near(if (msg == first) shortWidth else longWidth, bubble.width)
+                    val inkWidth = (0 until lines).maxOf(layout::getLineRight) - (0 until lines).minOf(layout::getLineLeft)
+                    assertEquals("12dp padding on both sides of the shaped text", inkWidth + 24 * density, bubble.width, 2f)
                     near(24f + 22f * lines, bubble.height)
                     near(0f, avatar.right - bubble.right)
                 }
@@ -1193,17 +1201,19 @@ class ReplyBubbleInteractionTest {
     fun largeTextChatKeepsSixHeadingLevelsAndTheRecordedSheetScale() {
         val headings = (1..6).map { "Heading $it" }
         val body = headings.mapIndexed { i, name -> "#".repeat(i + 1) + " " + name }.joinToString("\n\n") +
-            "\n\nParagraph body\n\n```kotlin\nplain_sample\n```"
+            "\n\nParagraph body with `inline`\n\n```kotlin\nplain_sample\n```"
         val reply = answer.copy(text = body, toolCalls = listOf(ReplyToolCall("lookup", ToolCallState.Completed, 0,
             arguments = "{}", result = "A sample result.")))
         open(fontScale = 1.5f, initial = Conversation(messages = listOf(reply)))
         fun size(text: String) = textLayout(text).layoutInput.style.fontSize.value
-        assertEquals(15.7f, size("Paragraph body"), .01f)
+        val paragraph = textLayout("Paragraph body with inline").layoutInput
+        assertEquals(15.sp, paragraph.style.fontSize)
+        assertEquals(15.7f * .86f, paragraph.text.spanStyles.single { it.item.fontFamily == androidx.compose.ui.text.font.FontFamily.Monospace }.item.fontSize.value, .001f)
         for ((name, reference) in headings.zip(listOf(22.765f, 19.939f, 17.741f, 15.7f, 14.758f, 13.816f)))
             assertEquals(name, reference, size(name), .002f)
         assertEquals(13f, size("plain_sample"), .01f)
         assertEquals(12f, size("A sample result."), .01f)
-        assertEquals(1.5f, textLayout("Paragraph body").layoutInput.density.fontScale, .01f)
+        assertEquals(1.5f, paragraph.density.fontScale, .01f)
         screen.onNode(hasText("lookup") and hasClickAction()).performClick()
         val sheet = hasAnyAncestor(hasTestTag("turn-action-sheet"))
         fun sheetSize(value: String) = layoutOf(screen.onNode(sheet and hasText(value), useUnmergedTree = true)).layoutInput.style.fontSize.value

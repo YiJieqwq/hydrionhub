@@ -55,10 +55,10 @@ internal fun highlighted(value: String, query: String): AnnotatedString {
 }
 
 @Composable
-internal fun richText(value: String, query: String, chat: Boolean): AnnotatedString {
+internal fun richText(value: String, query: String, chat: Boolean, inlineCodeSize: TextUnit = .86.em): AnnotatedString {
     val colors = MaterialTheme.colorScheme
     val style = LocalMessageStyle.current.renderPalette.assistant
-    return remember(value, query, colors, style, chat) {
+    return remember(value, query, colors, style, chat, inlineCodeSize) {
         buildAnnotatedString {
             var start = 0
             for (match in inlineMarkdown.findAll(value)) {
@@ -67,7 +67,7 @@ internal fun richText(value: String, query: String, chat: Boolean): AnnotatedStr
                 val label = match.inlineLabel()
                 when {
                     token.startsWith('`') -> withStyle(SpanStyle(
-                        fontFamily = FontFamily.Monospace, fontSize = if (chat) .86.em else TextUnit.Unspecified,
+                        fontFamily = FontFamily.Monospace, fontSize = if (chat) inlineCodeSize else TextUnit.Unspecified,
                         background = style.background.messageColor(), color = style.text.messageColor()
                     )) { append(label) }
                     token.startsWith("**") || token.startsWith("__") ->
@@ -101,23 +101,23 @@ internal fun AnnotatedString.Builder.appendChatLink(label: String, url: String, 
 }
 
 @Composable
-private fun Paragraph(value: String, query: String, style: TextStyle, chat: Boolean) {
+private fun Paragraph(value: String, query: String, style: TextStyle, chat: Boolean, inlineCodeSize: TextUnit) {
     val lines = remember(value) { value.lines().map { it to listLine.matchEntire(it) } }
     val markerLength = lines.maxOfOrNull { it.second?.groupValues?.get(2)?.length ?: 0 } ?: 0
     if (markerLength == 0) {
-        Text(richText(value, query, chat), style = style)
+        Text(richText(value, query, chat, inlineCodeSize), style = style)
         return
     }
     val gutter = with(LocalDensity.current) { (markerLength * 9).sp.toDp() } + 7.dp
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         lines.forEach { (line, match) ->
             if (match == null) {
-                Text(richText(line, query, chat), style = style)
+                Text(richText(line, query, chat, inlineCodeSize), style = style)
             } else {
                 val indent = (match.groupValues[1].length.coerceAtMost(12) * 5).dp
                 Row(Modifier.fillMaxWidth().padding(start = indent)) {
                     Text(match.groupValues[2], Modifier.width(gutter), style = style)
-                    Text(richText(match.groupValues[3], query, chat), Modifier.weight(1f), style = style)
+                    Text(richText(match.groupValues[3], query, chat, inlineCodeSize), Modifier.weight(1f), style = style)
                 }
             }
         }
@@ -129,7 +129,10 @@ private val headingLeads = floatArrayOf(1.3f, 1.35f, 1.4f, 1.45f, 1.45f, 1.45f)
 
 @Composable
 internal fun MarkdownBody(value: String, query: String, modifier: Modifier, body: TextStyle = MaterialTheme.typography.bodyLarge, chat: Boolean = false,
-    fragments: Map<Int, RichFragment> = emptyMap(), images: Map<Int, RichImage> = emptyMap(), pageItem: String? = null) {
+    fragments: Map<Int, RichFragment> = emptyMap(), images: Map<Int, RichImage> = emptyMap(), pageItem: String? = null,
+    detailSize: TextUnit = body.fontSize) {
+    // Headings, quotations and rich fragments keep their own scale when the prose default changes.
+    val detail = body.copy(fontSize = detailSize)
     val parsed = remember(value) { markdownBlocks(value) }
     val search = LocalThreadPageSearch.current?.takeIf { pageItem != null && it.current?.id == pageItem }
     val needle = search?.needle ?: query
@@ -143,8 +146,8 @@ internal fun MarkdownBody(value: String, query: String, modifier: Modifier, body
         Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             parsed.forEachIndexed { index, block ->
                 if (index == match && pageItem != null) Box(Modifier.fillMaxWidth().pageSearchTarget(pageItem)) {
-                    MarkdownPart(block, fragments[index], images, needle, body, chat)
-                } else MarkdownPart(block, fragments[index], images, query, body, chat)
+                    MarkdownPart(block, fragments[index], images, needle, body, detail, chat)
+                } else MarkdownPart(block, fragments[index], images, query, body, detail, chat)
             }
         }
     }
@@ -152,9 +155,10 @@ internal fun MarkdownBody(value: String, query: String, modifier: Modifier, body
 
 @Composable
 private fun MarkdownPart(block: MarkdownBlock, rich: RichFragment?, images: Map<Int, RichImage>, query: String,
-    body: TextStyle, chat: Boolean) {
+    prose: TextStyle, body: TextStyle, chat: Boolean) {
     when (block) {
-        is MarkdownBlock.Paragraph -> if (rich == null) Paragraph(block.value, query, body, chat)
+        is MarkdownBlock.Paragraph -> if (rich == null) Paragraph(block.value, query, prose, chat,
+            if (prose.fontSize == body.fontSize) .86.em else body.fontSize * .86f)
             else RichBlock(rich, block, images, query, body)
         is MarkdownBlock.Heading -> {
             val style = if (chat) body.copy(fontSize = body.fontSize * headingScales[block.level - 1],

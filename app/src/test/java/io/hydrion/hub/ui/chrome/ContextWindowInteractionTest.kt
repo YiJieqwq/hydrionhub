@@ -150,11 +150,12 @@ class ContextWindowInteractionTest {
     @After fun closeSeededWorkspace() { screen.runOnUiThread { fixtureOwner.viewModelStore.clear() } }
 
     private fun tag(name: String) = screen.onNodeWithTag(name, useUnmergedTree = true)
-    private fun textInk(node: SemanticsNodeInteraction): Int {
+    private fun layoutStyle(node: SemanticsNodeInteraction): androidx.compose.ui.text.TextStyle {
         val layouts = mutableListOf<TextLayoutResult>()
         node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        return layouts.single().layoutInput.style.color.toArgb()
+        return layouts.single().layoutInput.style
     }
+    private fun textInk(node: SemanticsNodeInteraction) = layoutStyle(node).color.toArgb()
     private fun part(type: ContextPart) = screen.onNodeWithTag("context-part-" + type.name)
     private fun chip() = tag("conversation-chip")
     private fun summaryScroll() = screen.onNode(hasScrollAction() and hasAnyAncestor(hasTestTag("context-window")), useUnmergedTree = true)
@@ -349,8 +350,11 @@ class ContextWindowInteractionTest {
             return layout.single().layoutInput.style.fontSize.value
         }
         assertEquals(12f, countSp(), 0f)
-        screen.onNode(hasText("Search objects") and hasAnyAncestor(hasTestTag("page-search-editor")),
-            useUnmergedTree = true).assertIsDisplayed()
+        fun checkHint(hint: String) {
+            val node = screen.onNode(hasText(hint) and hasAnyAncestor(hasTestTag("page-search-editor")), useUnmergedTree = true)
+            assertEquals(15f, layoutStyle(node.assertIsDisplayed()).fontSize.value, 0f)
+        }
+        checkHint("Search objects")
         val parts = screen.onAllNodes(SemanticsMatcher("context categories") {
             it.config.getOrElseNullable(SemanticsProperties.TestTag) { null }?.startsWith("context-part-") == true
         }, useUnmergedTree = true).fetchSemanticsNodes().size
@@ -360,6 +364,7 @@ class ContextWindowInteractionTest {
         keyboard(240)
         val files = screen.activity.getString(io.hydrion.hub.R.string.panel_files)
         field.performTextReplacement(files)
+        assertEquals(15f, layoutStyle(field).fontSize.value, 0f)
         count.assertTextEquals("1/1")
         assertEquals(14f, countSp(), 0f)
         tag("page-match:env:Files").assertIsDisplayed()
@@ -404,8 +409,7 @@ class ContextWindowInteractionTest {
         screen.onNodeWithContentDescription("Clear search").performTouchInput { click() }
         count.assertTextEquals("54")
         assertEquals("", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
-        screen.onNode(hasText("Search items") and hasAnyAncestor(hasTestTag("page-search-editor")),
-            useUnmergedTree = true).assertIsDisplayed()
+        checkHint("Search items")
         tag("thread-timeline-list").performScrollToIndex(3)
         screen.onNodeWithText("Journal day 4", useUnmergedTree = true).assertIsDisplayed()
         tag("header-previous-page").performTouchInput { click() }
@@ -460,7 +464,10 @@ class ContextWindowInteractionTest {
         screen.onNodeWithText("Find in page").performTouchInput { click() }
         panel.assertDoesNotExist()
         val search = tag("chat-find-editor")
+        val hint = screen.onNode(hasText("Find in page") and hasAnyAncestor(hasTestTag("chat-find-editor")), useUnmergedTree = true)
+        assertEquals(15f, layoutStyle(hint).fontSize.value, 0f)
         search.performClick().performTextInput("fixture")
+        assertEquals(15f, layoutStyle(search).fontSize.value, 0f)
         screen.onNodeWithText("1/2").assertIsDisplayed()
         screen.onNodeWithContentDescription("下一处").performTouchInput { click() }
         screen.onNodeWithText("2/2").assertIsDisplayed()
@@ -537,6 +544,16 @@ class ContextWindowInteractionTest {
             shadowOf(Looper.getMainLooper()).idle()
             model().state.value.draft.attachments.any { it.uri == uri.toString() && it.name == "note.txt" }
         }
+    }
+
+    @Test fun drawerSearchHintAndTypedQueryUseTheComposerSize() {
+        openFixture("Reading")
+        tag("header-drawer-capsule").performTouchInput { click() }
+        val hint = screen.activity.getString(io.hydrion.hub.R.string.drawer_search)
+        val field = screen.onNode(hasSetTextAction() and hasContentDescription(hint))
+        assertEquals(15f, layoutStyle(screen.onNodeWithText(hint, useUnmergedTree = true)).fontSize.value, 0f)
+        field.performClick().performTextInput("Reading")
+        assertEquals(15f, layoutStyle(field).fontSize.value, 0f)
     }
 
     @Test fun drawerLongPressOffersRenamePinAndDeleteForTheOpenChat() {

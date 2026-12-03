@@ -764,7 +764,8 @@ internal fun HubComposer(
                                     val actionLabel = if (chatPicker != null) stringResource(R.string.chat_controls_select_model)
                                         else "配置模型"
                                     val closePickerLabel = stringResource(R.string.chat_picker_close)
-                                    val labelStyle = MaterialTheme.typography.labelLarge
+                                    val labelStyle = if (chat) MaterialTheme.typography.labelLarge.copy(fontSize = editorTextStyle.fontSize)
+                                        else MaterialTheme.typography.labelLarge
                                     val measurer = rememberTextMeasurer()
                                     val modelWordGap = if (modelLabel.effort == null) 0 else remember(measurer, labelStyle) {
                                         measurer.measure(" ", labelStyle, maxLines = 1, softWrap = false).size.width

@@ -287,9 +287,9 @@ internal fun UserBubble(msg: Message, query: String, mode: Mode, modifier: Modif
 
 @Composable
 private fun ChatUserText(text: AnnotatedString) {
-    // Fractional advances matter at 15.5 sp, especially across a row of full-width glyphs.
+    // Preserve fractional advances across a row of full-width glyphs.
     val type = MaterialTheme.typography.bodyLarge.copy(
-        fontSize = 15.5.sp, lineHeight = 21.7.sp, textMotion = TextMotion.Animated,
+        lineHeight = 21.7.sp, textMotion = TextMotion.Animated,
         letterSpacing = if (LocalConfiguration.current.locales[0].language == "zh") 0.sp else .05.sp
     )
     var paragraph by remember { mutableStateOf<TextLayoutResult?>(null) }

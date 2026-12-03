@@ -313,7 +313,8 @@ internal fun ChatTurnOverlay(msg: Message, chat: Conversation, vm: HubViewModel,
             val valid = !busy && !preparing && (input.isNotBlank() || msg.attachments.isNotEmpty())
             AlertDialog(onDismissRequest = dismiss, title = { Text(stringResource(R.string.turn_edit)) },
                 text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = input, onValueChange = { input = it }, enabled = !preparing, minLines = 2, maxLines = 8)
+                    OutlinedTextField(value = input, onValueChange = { input = it }, enabled = !preparing, minLines = 2, maxLines = 8,
+                        textStyle = LocalTextStyle.current.copy(fontSize = MaterialTheme.typography.bodyLarge.fontSize))
                     if (chat.mode == Mode.Chat && chat.messages.lastOrNull()?.id != msg.id) {
                         val chatModel = catalog.selectedEntry(Mode.Chat)
                         val editedDraft = before.draft.copy(text = input, attachments = msg.attachments)

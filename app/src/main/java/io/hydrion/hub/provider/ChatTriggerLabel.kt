@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -27,8 +28,8 @@ internal data class ChatTriggerLabel(
     val text = if (effort == null) name else "$name $effort"
 
     fun width(measurer: TextMeasurer, style: TextStyle, spaceWidth: Int): Int {
-        fun widthOf(text: String) = measurer.measure(text, style, maxLines = 1, softWrap = false).size.width
-        return widthOf(name) + (effort?.let { spaceWidth + effortWidth(::widthOf) } ?: 0)
+        fun widthOf(text: String, weight: FontWeight) = measurer.measure(text, style.copy(fontWeight = weight), maxLines = 1, softWrap = false).size.width
+        return widthOf(name, FontWeight.Medium) + (effort?.let { spaceWidth + effortWidth { widthOf(it, FontWeight.Normal) } } ?: 0)
     }
 
     fun effortWidth(measure: (String) -> Int): Int = effortLabels.maxOfOrNull(measure) ?: 0
@@ -61,7 +62,7 @@ internal fun ModelCatalog.chatTriggerLabel(entry: Pair<ProviderModel, Provider>?
 internal fun ChatTriggerText(label: ChatTriggerLabel, dark: Boolean, style: TextStyle, gapPx: Int, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     Layout(modifier = modifier, content = {
-        Text(label.name, style = style, color = if (dark) Color.White else colors.onSurface,
+        Text(label.name, style = style, fontWeight = FontWeight.Medium, color = if (dark) Color.White else colors.onSurface,
             textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis)
         label.effort?.let { effort ->
             val ink = when {
@@ -70,7 +71,7 @@ internal fun ChatTriggerText(label: ChatTriggerLabel, dark: Boolean, style: Text
                 dark -> Color(0xFFAFAFAF)
                 else -> colors.onSurfaceVariant
             }
-            Text(effort, style = style, color = ink,
+            Text(effort, style = style, fontWeight = FontWeight.Normal, color = ink,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }) { children, limits ->

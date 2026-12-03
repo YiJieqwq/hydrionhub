@@ -13,6 +13,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.TextStyle
 import androidx.lifecycle.ViewModelProvider
 import io.hydrion.hub.MainActivity
@@ -30,11 +32,13 @@ import io.hydrion.hub.ui.messages.MessageStyle
 import io.hydrion.hub.ui.messages.MessageStyleStore
 import java.util.Locale
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "en-rUS-w393dp-h880dp-xhdpi")
@@ -64,7 +68,12 @@ class ComposerEffortColorTest {
         val suffix = source(level).assertIsDisplayed()
         val style = suffix.style()
         assertEquals(level, expected[index], style.color)
-        RowSample(source("Atlas").style(), style.copy(color = Color.Unspecified), suffix.fetchSemanticsNode().boundsInRoot, pickerInk)
+        val modelStyle = source("Atlas").style()
+        assertEquals(15.sp, modelStyle.fontSize)
+        assertEquals(FontWeight.Medium, modelStyle.fontWeight)
+        assertEquals(modelStyle.fontSize, style.fontSize)
+        assertEquals(FontWeight.Normal, style.fontWeight)
+        RowSample(modelStyle, style.copy(color = Color.Unspecified), suffix.fetchSemanticsNode().boundsInRoot, pickerInk)
     }
 
     private fun toggleInAppearance(enable: Boolean) {
@@ -95,6 +104,43 @@ class ComposerEffortColorTest {
         assertEquals(original, checkLevels(listOf(gray, gray, peak)))
         toggleInAppearance(false)
         assertEquals(original, checkLevels(white))
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w320dp-h800dp-xhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun longModelReservesTheEffortAndThePanelSearchUsesTheComposerSize() {
+        val name = "Lantern Vision Research 模型 Extended Context"
+        val model = ProviderModel("long-label", name, listOf(Capability("effort", "Effort", levels)))
+        val provider = deepSeekProvider.copy(id = "compact-label-fixture", models = listOf(model))
+        screen.runOnIdle {
+            val vm = ViewModelProvider(screen.activity)[HubViewModel::class.java]
+            vm.providers.save(provider, "", null)
+            vm.providers.configure(Mode.Chat, RemoteModel(provider.id, model.id), mapOf("effort" to "High"))
+            vm.setDraft("A draft")
+        }
+        val title = source(name).assertIsDisplayed()
+        val effort = source("High").assertIsDisplayed()
+        fun layout(node: SemanticsNodeInteraction): TextLayoutResult {
+            val layouts = mutableListOf<TextLayoutResult>()
+            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            return layouts.single()
+        }
+        assertEquals(1, layout(effort).lineCount)
+        assertTrue("Long model must ellipsize within its allocated width: ${layout(title).size}", layout(title).isLineEllipsized(0))
+        println("Parked model row at 320dp: model=${layout(title).size}, effort=${layout(effort).size}, " +
+            "effort ellipsis=${layout(effort).isLineEllipsized(0)}, trigger=${tag("chat-model-trigger").fetchSemanticsNode().boundsInRoot}")
+        val titleBounds = title.fetchSemanticsNode().boundsInRoot
+        val effortBounds = effort.fetchSemanticsNode().boundsInRoot
+        val trigger = tag("chat-model-trigger")
+        val area = trigger.fetchSemanticsNode().boundsInRoot
+        assertTrue(area.left <= titleBounds.left && titleBounds.right <= effortBounds.left && effortBounds.right <= area.right)
+        trigger.performClick()
+        tag("chat-model-select").performClick()
+        val hint = screen.activity.getString(R.string.chat_panel_model_search_hint)
+        assertEquals(15.sp, screen.onNode(hasText(hint) and hasAnyAncestor(hasTestTag("chat-model-search-field")), useUnmergedTree = true).style().fontSize)
+        val field = tag("chat-model-search-field").performClick()
+        field.performTextReplacement("Lantern")
+        assertEquals(15.sp, field.style().fontSize)
     }
 
     @Test fun lightComposerRestoresItsOriginalSecondaryInkWhenEnabled() {

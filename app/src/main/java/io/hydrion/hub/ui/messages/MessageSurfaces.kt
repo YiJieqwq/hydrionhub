@@ -166,16 +166,20 @@ internal fun AssistantBody(text: String, query: String, mode: Mode,
     val colors = style.renderPalette.assistant
     val chat = mode == Mode.Chat
     val type = MaterialTheme.typography.bodyLarge
-    val body = if (chat) type.copy(fontSize = 15.7.sp, lineHeight = 23.55.sp, letterSpacing = 0.sp) else type
+    val body = if (chat) type.copy(lineHeight = 23.55.sp, letterSpacing = 0.sp) else type
+    val detailSize = if (chat) 15.7.sp else body.fontSize
     if (style.assistantBubble) {
         val shape = if (chat) chatTintedShape else HubShapes.Small
         MessageCard(colors, Modifier.testTag("message-assistant-body"), shape = shape) {
             Box(Modifier.padding(horizontal = if (chat) 12.dp else 14.dp, vertical = if (chat) 12.dp else 10.dp)) {
-                MarkdownBody(text, query, if (chat) Modifier else Modifier.fillMaxWidth(), body, chat, fragments, images, pageItem)
+                MarkdownBody(text, query, if (chat) Modifier else Modifier.fillMaxWidth(), body, chat, fragments, images, pageItem,
+                    detailSize = detailSize)
             }
         }
     } else CompositionLocalProvider(LocalContentColor provides colors.text.messageColor()) {
-        Box(Modifier.testTag("message-assistant-body")) { MarkdownBody(text, query, Modifier.fillMaxWidth(), body, chat, fragments, images, pageItem) }
+        Box(Modifier.testTag("message-assistant-body")) {
+            MarkdownBody(text, query, Modifier.fillMaxWidth(), body, chat, fragments, images, pageItem, detailSize)
+        }
     }
 }
 
