@@ -489,14 +489,14 @@ internal fun SemanticsNodeInteraction.assertGlyphGray(label: String, expectedGra
         solidPixels >= 2 && abs(brightest - expectedGray) <= tolerance)
 }
 
-internal const val ExpectedChatToolInk = Color.WHITE
+internal val ExpectedChatToolInk = Color.rgb(174, 174, 174)
 
 internal fun SemanticsNodeInteraction.assertToolInk(enabled: Boolean, mode: Mode = Mode.Chat) {
     if (enabled) assertIsEnabled() else assertIsNotEnabled()
     val bitmap = captureToImage().asAndroidBitmap()
     if (mode == Mode.Chat) {
-        assertGlyphGray("chat tool rings", Color.red(ExpectedChatToolInk))
-        bitmap.assertToolRingPositions()
+        assertGlyphGray("chat tool gear", Color.red(ExpectedChatToolInk))
+        bitmap.assertToolGearSection()
         return
     }
     val shift = -3f
@@ -509,20 +509,14 @@ internal fun SemanticsNodeInteraction.assertToolInk(enabled: Boolean, mode: Mode
     }
 }
 
-// The widest row through each rail crosses a dark hole inside its contrasting ring.
-private fun Bitmap.assertToolRingPositions() {
-    fun ringCenter(rows: IntRange): Float {
-        val rail = rows.map { y ->
-            (0 until width).filter { x -> Color.red(getPixel(x, y)) > 145 }
-        }.maxBy { it.size }
-        assertTrue("Each rail should span the glyph", rail.size >= 2 && rail.last() - rail.first() > width * .3f)
-        val (left, right) = rail.zipWithNext().maxBy { (a, b) -> b - a }
-        assertTrue("The rail must leave the ring interior hollow", right - left > 1)
-        return (left + right) / 2f
-    }
-    val topRing = ringCenter(height / 4 until height / 2)
-    val bottomRing = ringCenter(height / 2 until height * 3 / 4)
-    assertTrue("The upper ring sits to the right of the lower ring", topRing > bottomRing + width * .05f)
+// The horizontal diameter crosses the outer outline and the hollow hub on each side.
+private fun Bitmap.assertToolGearSection() {
+    val y = height / 2
+    val background = Color.red(getPixel(0, y))
+    val threshold = (Color.red(ExpectedChatToolInk) + background) / 2
+    fun isStroke(x: Int) = Color.red(getPixel(x, y)) > threshold
+    val crossings = (1 until width).count { x -> isStroke(x) && !isStroke(x - 1) }
+    assertEquals("Two strokes on either side of the gear center", 4, crossings)
 }
 
 // Sample small regions of the glyph in its own 42dp control. The window contains the

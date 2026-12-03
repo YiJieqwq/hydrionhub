@@ -1422,6 +1422,42 @@ class ComposerPanelJourneyTest {
         }
     }
 
+    @Test @Config(qualifiers = "zh-rCN-w393dp-h851dp-night-xxhdpi")
+    fun composerToolGearRendersSixTeethAndOpensTheToolsPanel() {
+        val tools = ui.onNodeWithContentDescription("打开工具箱").assertIsEnabled().assertHasClickAction()
+        val area = tools.fetchSemanticsNode().boundsInRoot
+        val density = ui.density.density
+        assertEquals(42f * density, area.width, 1f)
+        assertEquals(48f * density, area.height, 1f)
+        assertTrue(bounds("chat-composer-attach").right <= area.left + 1f)
+
+        val frame = windowFrame()
+        val cx = area.center.x - 3f * density
+        val cy = area.center.y
+        val unit = density * 18f / 24f
+        // Sample inside the painted button, including the empty space between adjacent teeth.
+        fun pixel(radius: Double, degrees: Int): Int {
+            val angle = Math.toRadians(degrees.toDouble())
+            val x = (cx + unit * radius * Math.sin(angle)).toInt()
+            val y = (cy - unit * radius * Math.cos(angle)).toInt()
+            return frame.getPixel(x, y)
+        }
+        val background = pixel(0.0, 0)
+        val ink = Color.rgb(174, 174, 174)
+        assertEquals(pixel(11.8, 0), background)
+        for (degrees in 0 until 360 step 60) {
+            assertEquals("Tooth at $degrees", ink, pixel(9.95, degrees))
+            assertEquals("Gap after tooth $degrees", background, pixel(9.95, degrees + 30))
+            assertEquals("Hollow hub rim at $degrees", ink, pixel(3.2, degrees))
+        }
+        capture("composer-tool-gear")
+        tools.performTouchInput { click(center) }
+        tag("chat-tools-page").assertIsDisplayed()
+        back()
+        tools.assertIsDisplayed()
+        editor.assertTextEquals(draft)
+    }
+
     @Test @Config(qualifiers = "zh-rCN-w393dp-h851dp-night-xhdpi")
     fun orderedGroupsAndTracksUseOnlyTheExistingDraftModes() {
         ui.runOnIdle {
