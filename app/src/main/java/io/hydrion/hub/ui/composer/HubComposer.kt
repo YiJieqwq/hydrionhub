@@ -732,7 +732,7 @@ internal fun HubComposer(
                                         if (chat) {
                                             Icon(
                                                 painterResource(R.drawable.ic_chat_toolbox), contentDescription = null,
-                                                modifier = glyph.size(ComposerGlyphSize), tint = ChatToolInk,
+                                                modifier = glyph.size(ComposerGlyphSize), tint = Color.Unspecified,
                                             )
                                         } else {
                                             val track = if (darkComposer && !toolsAvailable) ComposerSecondary else glyphLine

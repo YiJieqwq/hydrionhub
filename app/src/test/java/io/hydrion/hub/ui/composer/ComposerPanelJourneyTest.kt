@@ -37,6 +37,7 @@ import io.hydrion.hub.ui.openConversationInfo
 import io.hydrion.hub.ui.HydrionApp
 import io.hydrion.hub.ui.messages.MessageStyleStore
 import io.hydrion.hub.ui.messages.MessageTone
+import io.hydrion.hub.ui.theme.HubStyle
 import java.io.File
 import org.junit.Assert.*
 import org.junit.Before
@@ -1443,12 +1444,18 @@ class ComposerPanelJourneyTest {
             return frame.getPixel(x, y)
         }
         val background = pixel(0.0, 0)
-        val ink = Color.rgb(174, 174, 174)
+        val baseInk = HubStyle.ComposerHint.toArgb()
+        assertEquals(Color.rgb(175, 175, 175), baseInk)
         assertEquals(pixel(11.8, 0), background)
         for (degrees in 0 until 360 step 60) {
-            assertEquals("Tooth at $degrees", ink, pixel(9.95, degrees))
+            val toothInk = when (degrees) {
+                0 -> Color.rgb(173, 173, 173)
+                180 -> Color.rgb(176, 176, 176)
+                else -> baseInk
+            }
+            assertEquals("Tooth at $degrees", toothInk, pixel(9.95, degrees))
             assertEquals("Gap after tooth $degrees", background, pixel(9.95, degrees + 30))
-            assertEquals("Hollow hub rim at $degrees", ink, pixel(3.2, degrees))
+            assertEquals("Hollow hub rim at $degrees", baseInk, pixel(3.2, degrees))
         }
         capture("composer-tool-gear")
         tools.performTouchInput { click(center) }

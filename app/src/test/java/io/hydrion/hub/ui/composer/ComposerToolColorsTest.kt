@@ -6,7 +6,6 @@ import org.junit.Test
 
 class ComposerToolColorsTest {
     @Test fun onlyAnEnabledSmartTerminalUsesTheAmberInk() {
-        assertEquals(0xFFAEAEAE.toInt(), ChatToolInk.toArgb())
         assertEquals(0xFFB6C4FF.toInt(), chatTerminalInk(false).toArgb())
         assertEquals(0xFFC27B13.toInt(), chatTerminalInk(true).toArgb())
     }
