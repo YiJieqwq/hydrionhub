@@ -34,7 +34,9 @@ class HubViewModel internal constructor(app: Application, internal val timeline:
     internal constructor(app: Application, stream: ChatStream) : this(app, null, stream)
     constructor(app: Application) : this(app, ChatTransports::stream)
 
-    private val historyFile = HistoryFile(app)
+    private val historyFile = if (timeline != null) HistoryFile(app) else null
+    internal val threadStore = if (timeline == null) ThreadChatStore(AppRestoreStore.current(app).threads(app.filesDir)) else null
+    private fun writeHistory(batch: HistoryWrite) = threadStore?.write(batch) ?: requireNotNull(historyFile).write(batch)
     private val changes = HistoryChanges()
     private val writes = Channel<Pair<Long, HistoryWrite>>(Channel.CONFLATED)
     private val historyLock = Mutex()
@@ -66,7 +68,8 @@ class HubViewModel internal constructor(app: Application, internal val timeline:
         checkpoint = { chat, reply ->
             if (!loaded) changedDuringLoad = true
             else changes.checkpoint(chat, reply)?.let { writes.trySend(storageEpoch to it) }
-        }, commitAnswers = ::commitAnswerHistory, textTimeline = timeline)
+        }, commitAnswers = ::commitAnswerHistory, textTimeline = timeline, threadStore = threadStore,
+        onStorageFailure = { mutableNotice.value = app.getString(io.hydrion.hub.R.string.chat_timeline_save_failed) })
     internal val translations = ReplyTranslations(viewModelScope, session, chatGeneration)
     internal val questions get() = session.questions
     val state = session.state
@@ -89,7 +92,7 @@ class HubViewModel internal constructor(app: Application, internal val timeline:
     val notice = mutableNotice.asStateFlow()
 
     init {
-        val previousRoutes = providers.legacyRoutes()
+        val previousRoutes = if (threadStore == null) providers.legacyRoutes() else null
         providers.onModelPicked = session::selectModel
         providers.onAssistantModelPicked = { route ->
             state.value.assistants.find { it.id == state.value.current.assistantId }?.let {
@@ -101,7 +104,7 @@ class HubViewModel internal constructor(app: Application, internal val timeline:
         CoroutineScope(Dispatchers.IO).launch {
             for ((epoch, snapshot) in writes) {
                 try {
-                    historyLock.withLock { if (epoch == storageEpoch) historyFile.write(snapshot) }
+                    historyLock.withLock { if (epoch == storageEpoch) writeHistory(snapshot) }
                 } catch (_: Exception) {
                     mutableNotice.value = "本地历史保存失败，请检查设备存储空间。"
                 }
@@ -109,8 +112,8 @@ class HubViewModel internal constructor(app: Application, internal val timeline:
         }
         viewModelScope.launch {
             try {
-                val saved = withContext(Dispatchers.IO) { historyFile.load() }
-                val scoped = saved.withLegacyModelRoutes(previousRoutes)
+                val saved = withContext(Dispatchers.IO) { threadStore?.load() ?: requireNotNull(historyFile).load() }
+                val scoped = previousRoutes?.let(saved::withLegacyModelRoutes) ?: saved
                 session.restore(scoped)
                 val recovered = saved.history.any { chat -> chat.messages.any { it.status.isActive } }
                 if (changedDuringLoad || scoped != saved || recovered) writes.trySend(storageEpoch to changes.full(session.snapshot()))
@@ -141,7 +144,7 @@ class HubViewModel internal constructor(app: Application, internal val timeline:
             val batch = changes.latest ?: return false
             try {
                 if (withContext(Dispatchers.IO) {
-                    historyLock.withLock { epoch == storageEpoch && historyFile.write(batch) }
+                    historyLock.withLock { epoch == storageEpoch && writeHistory(batch) }
                 }) return true
                 // A concurrent full save (for example a draft edit) includes the receipt too.
                 if (changes.latest === batch) return false
@@ -177,7 +180,7 @@ class HubViewModel internal constructor(app: Application, internal val timeline:
                 val rollback = backups.export(scratch, before, oldSettings)
                 rollback.inputStream().use { backups.inspect(scratch, it, application = true) }
                 backups.withMedia(preview) { incoming ->
-                    appRestores.prepare(dest, incoming, settings, rollback)
+                    appRestores.prepare(dest, incoming, settings, rollback, sqlite = threadStore != null)
                     withContext(Dispatchers.Main.immediate) {
                         check(backupSnapshot() == before && appBackupSettings() == oldSettings)
                         appRestores.publish(dest)
@@ -213,16 +216,34 @@ class HubViewModel internal constructor(app: Application, internal val timeline:
 
     private suspend fun commitBackup(before: SavedWorkspace, after: SavedWorkspace, rollback: java.io.File?) {
         historyLock.withLock {
-            val staged = stageBackupHistory(historyFile.path, after)
-            try {
-                withContext(Dispatchers.Main.immediate) {
-                    check(loaded && session.snapshot(includeUnsent = true) == before)
-                    rollback?.let(backups::publishRollback)
-                    publishBackupFile(staged, historyFile.path)
-                    storageEpoch++
-                    session.adoptBackup(after)
-                }
-            } finally { staged.delete() }
+            val store = threadStore
+            if (store != null) {
+                // Prepare on IO. Publish the small decision file in the same Main turn as
+                // the in-memory replacement, so intervening user edits cannot be overwritten.
+                val staged = store.prepareReplacement(after)
+                try {
+                    withContext(Dispatchers.Main.immediate) {
+                        check(loaded && backupSnapshot() == before)
+                        rollback?.let(backups::publishRollback)
+                        staged.commit()
+                        storageEpoch++
+                        session.adoptBackup(after)
+                    }
+                    store.load()
+                } finally { staged.close() }
+            } else {
+                val path = requireNotNull(historyFile).path
+                val staged = stageBackupHistory(path, after)
+                try {
+                    withContext(Dispatchers.Main.immediate) {
+                        check(loaded && backupSnapshot() == before)
+                        rollback?.let(backups::publishRollback)
+                        publishBackupFile(staged, path)
+                        storageEpoch++
+                        session.adoptBackup(after)
+                    }
+                } finally { staged.delete() }
+            }
         }
     }
 

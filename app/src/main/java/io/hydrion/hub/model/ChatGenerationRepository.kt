@@ -48,6 +48,7 @@ internal class ChatGenerationRepository(
             val key = sessionKey(provider)
             provider.chatKeyIssue(model, key)?.let { error(it) }
             val transcript = history.responsesHistory(request.continuesAssistant)
+            kotlinx.coroutines.currentCoroutineContext()[ChatDispatch]?.inputs = transcript
             val prepared = withContext(Dispatchers.IO) {
                 val attachments = transcript.filter { it.role == Role.User }.flatMap { it.attachments }
                 val sources = attachmentSources(attachments, provider)

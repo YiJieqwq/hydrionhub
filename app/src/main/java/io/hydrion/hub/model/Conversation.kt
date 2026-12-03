@@ -80,6 +80,9 @@ data class Message(
     val continuesAssistant: Boolean = false,
     val replySteps: List<ReplyStep> = emptyList(),
     val requestTimeline: List<RequestTimeline> = emptyList(),
+    val sourceId: String = id,
+    val sourceCreatedAt: Long = createdAt,
+    val promptSourceId: String? = null,
 ) {
     val reportedUsage: TokenUsage? get() = usage ?: totalTokens?.let { TokenUsage(totalTokens = it) }
 }
@@ -117,6 +120,7 @@ data class Conversation(
     val versions: Map<String, MessageVersions> = emptyMap(),
     val archived: Boolean = false,
     val panelActionsDenied: Boolean = false,
+    val titleSourceId: String? = null,
 ) {
     internal val hasToolPanelSettings get() = environmentId != null || panelActionsDenied
 }

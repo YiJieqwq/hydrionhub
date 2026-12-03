@@ -69,12 +69,18 @@ internal class OpenAiImagesTransport(
         body.keys().forEach { key -> wire.put(key, body.get(key)) }
         wire.put("output_format", "png")
         val bytes = wire.toString().toByteArray(Charsets.UTF_8)
+        val dispatch = kotlinx.coroutines.currentCoroutineContext()[ChatDispatch]
         val payload = object : RequestBody() {
             override fun contentType() = "application/json; charset=utf-8".toMediaType()
             override fun contentLength() = bytes.size.toLong()
             // Includes the 503 / Retry-After: 0 follow-up path in OkHttp.
             override fun isOneShot() = true
-            override fun writeTo(sink: BufferedSink) { sink.write(bytes) }
+            override fun writeTo(sink: BufferedSink) {
+                val id = dispatch?.let { kotlinx.coroutines.runBlocking { it.beforeWrite() } }
+                sink.write(bytes)
+                sink.flush()
+                if (id != null) kotlinx.coroutines.runBlocking { dispatch.written(id) }
+            }
         }
         val builder = Request.Builder().url(IMAGE_ENDPOINT).post(payload).header("Accept", "application/json")
         val seen = mutableSetOf<String>()

@@ -55,11 +55,14 @@ internal class ResponsesTransport(
                 val bytes = prepared.body.toString().toByteArray(Charsets.UTF_8)
                 connection.setFixedLengthStreamingMode(bytes.size)
                 ensureActive()
+                val dispatch = coroutineContext[ChatDispatch]
+                val requestId = dispatch?.beforeWrite()
                 wire?.start()
                 connection.outputStream.use {
                     ensureActive()
                     it.write(bytes)
                 }
+                if (requestId != null) dispatch.written(requestId)
                 timeline?.dispatched(prepared.body)
                 ensureActive()
                 val status = connection.responseCode

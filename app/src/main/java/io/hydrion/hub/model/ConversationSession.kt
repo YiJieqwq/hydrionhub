@@ -41,6 +41,8 @@ internal class ConversationSession(
     private val checkpoint: ((String, Message) -> Unit)? = null,
     private val commitAnswers: suspend () -> Boolean = { true },
     private val textTimeline: PlainChatTimeline? = null,
+    private val threadStore: ThreadChatStore? = null,
+    private val onStorageFailure: () -> Unit = {},
 ) {
     private fun newChat(owner: String = LocalAssistant.Default.id) =
         Conversation(assistantId = owner, modelRoutes = newRoutes())
@@ -91,7 +93,7 @@ internal class ConversationSession(
             assistants = saved.assistants)
         restoreLocations(saved)
         if (restoredUnsentId == null) restoredUnsentId = saved.unsent?.id
-        if (untouched && (hasSeveral || saved.unsent != null || assistant(saved.selectedAssistant)?.chatModel != null)) {
+        if (untouched && (threadStore != null || hasSeveral || saved.unsent != null || assistant(saved.selectedAssistant)?.chatModel != null)) {
             choose(rememberedLocation(saved.selectedAssistant) ?: newChat(saved.selectedAssistant))
         }
     }
@@ -115,11 +117,11 @@ internal class ConversationSession(
         val emptyThreads = parked.toMutableMap()
         if (!screen.modeLocked) emptyThreads[owner] = screen.current
         val pending = emptyThreads.values.filter { item ->
-            item.hasToolPanelSettings || (hasSeveral || includeUnsent || item.id == restoredUnsentId) &&
+            item.hasToolPanelSettings || (threadStore != null || hasSeveral || includeUnsent || item.id == restoredUnsentId) &&
                 (item.id in drafts || item.id == restoredUnsentId || (hasSeveral && item.mode != Mode.Chat))
         }
         pending.forEach { savedDrafts[it.id] = drafts[it.id] ?: Draft() }
-        val resume = if (hasSeveral || includeUnsent || pending.isNotEmpty()) history.filter { lastThreads[it.assistantId] == it.id }
+        val resume = if (threadStore != null || hasSeveral || includeUnsent || pending.isNotEmpty()) history.filter { lastThreads[it.assistantId] == it.id }
             .associate { it.assistantId to it.id } else emptyMap()
         return SavedWorkspace(history, savedDrafts, pending.find { it.assistantId == owner }, screen.assistants,
             owner, pending.filter { it.assistantId != owner }.sortedBy { it.assistantId }, resume)
@@ -329,7 +331,7 @@ internal class ConversationSession(
         val cleaned = title.trim()
         if (cleaned.isEmpty()) return
         val item = conversation(id) ?: return
-        update(item.copy(title = cleaned))
+        update(item.copy(title = cleaned, titleSourceId = null))
         save()
     }
 
@@ -408,7 +410,7 @@ internal class ConversationSession(
         dictatedDrafts.remove(screen.current.id)
         if (draft == Draft()) drafts.remove(screen.current.id) else drafts[screen.current.id] = draft
         mutable.value = screen.copy(draft = draft)
-        if (hasSeveral || screen.modeLocked || screen.current.id == restoredUnsentId) save()
+        if (threadStore != null || hasSeveral || screen.modeLocked || screen.current.id == restoredUnsentId) save()
     }
 
     fun setDraft(text: String) = changeDraft(screen.draft.copy(text = text))
@@ -457,12 +459,12 @@ internal class ConversationSession(
         changeDraft(draft.copy(text = "", attachments = emptyList()))
         if (restoreDraftOnError) dictatedDrafts[s.current.id] = s.draft
         lastThreads[s.current.assistantId] = s.current.id
-        generate(s.current.copy(title = title, messages = s.current.messages + user + response), response, freshSend = true)
+        generate(s.current.copy(title = title, titleSourceId = if (!s.modeLocked && s.current.title == "新会话") user.sourceId else s.current.titleSourceId, messages = s.current.messages + user + response), response, freshSend = true)
     }
 
     private fun pendingReply(mode: Mode, draft: Draft, user: Message): Message {
         val image = user.imageInvocation
-        return Message(role = Role.Assistant, status = Generation.Sending, prompt = user.text,
+        return Message(role = Role.Assistant, status = Generation.Sending, prompt = user.text, promptSourceId = user.sourceId,
             model = image?.model ?: user.model, parameters = image?.parameters ?: user.parameters,
             replyTo = user.id, createdAt = now(), remoteModel = user.remoteModel, imageInvocation = image,
             attachments = user.attachments, tool = if (user.remoteModel == null) selectedTool(mode, draft, allowSearch()) else null)
@@ -482,11 +484,16 @@ internal class ConversationSession(
         if (meter != null) inputMeters[id] = meter else inputMeters.remove(id)
         val capture = if (freshSend && profile != null && profile.systemPrompt.isBlank())
             textTimeline?.turn(chat, response, history) else null
-        val job = scope.launch((meter ?: EmptyCoroutineContext) + (capture ?: EmptyCoroutineContext), start = CoroutineStart.LAZY) {
+        val dispatch = threadStore?.let { ChatDispatch(it, id, response, commitAnswers) }
+        val job = scope.launch((dispatch ?: EmptyCoroutineContext) + (meter ?: EmptyCoroutineContext) + (capture ?: EmptyCoroutineContext), start = CoroutineStart.LAZY) {
             val generation = coroutineContext[Job]
             var localOutcome: Outcome? = null
             try {
                 capture?.begin()
+                if (dispatch != null && response.remoteModel == null) {
+                    dispatch.inputs = listOfNotNull(history.lastOrNull { it.sourceId == response.promptSourceId })
+                    if (response.imageInvocation?.remoteModel == null) dispatch.beforeWrite(local = true)
+                }
                 val events = if (response.remoteModel != null && profile != null && !chat.panelActionsDenied &&
                     ManualPanelTool.AskUser in profile.manualPanelTools) {
                     repository.chatWithQuestions(response, retry, history, profile.systemPrompt, AskUserTurn(id, response.id, questions,
@@ -496,6 +503,7 @@ internal class ConversationSession(
                 } else repository.generate(mode, response, retry, history, profile?.systemPrompt.orEmpty())
                 events.collect { message ->
                     when (message.status) {
+                        Generation.Error -> localOutcome = Outcome.FAILED
                         Generation.Stopped -> localOutcome = Outcome.CANCELLED
                         Generation.Completed -> localOutcome = Outcome.COMPLETED
                         else -> Unit
@@ -511,7 +519,16 @@ internal class ConversationSession(
                 val partial = conversation(id)?.messages?.find { it.id == response.id } ?: return@launch
                 val detail = if (failure is AskUserFailure) describeAskFailure(failure) else failure.localizedMessage?.takeIf { it.isNotBlank() } ?: "生成中断，请重新生成。"
                 replaceReply(id, response.id, partial.endUnanswered(Generation.Error).copy(error = detail))
-            } finally { capture?.finish(localOutcome) }
+            } finally {
+                capture?.finish(localOutcome)
+                try {
+                    dispatch?.finish(localOutcome)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    onStorageFailure()
+                }
+            }
         }
         // An observer of Sending can stop or retry synchronously, before transport startup.
         if (mode == Mode.Chat && response.remoteModel != null && response.imageInvocation == null)
@@ -660,7 +677,7 @@ internal class ConversationSession(
             thought = "", tool = null, totalTokens = null, usage = null, timing = null, requestTimeline = emptyList(),
             toolCalls = emptyList(), replySteps = emptyList(),
             translation = null, status = Generation.Completed, error = null)
-        return appendVersion(source, edited)
+        return appendVersion(source, edited.copy(sourceId = newId(), sourceCreatedAt = now()))
     }
 
     fun continueEditedReply(chatId: String, source: Message, text: String, model: String,
@@ -668,7 +685,7 @@ internal class ConversationSession(
         val chat = screen.current
         if (chat.id != chatId || screen.isGenerating || text.isBlank() || model.isBlank() || !chat.canContinueAfter(source)) return false
         val edited = chat.appendEdit(source, text)
-        val reply = Message(role = Role.Assistant, status = Generation.Sending, prompt = text, model = model,
+        val reply = Message(role = Role.Assistant, status = Generation.Sending, prompt = text, promptSourceId = edited.messages.first { it.id == source.id }.sourceId, model = model,
             parameters = parameters.toMap(), remoteModel = route, replyTo = source.replyTo, continuesAssistant = true, createdAt = now())
         val messages = edited.messages.toMutableList()
         messages.add(messages.indexOfFirst { it.id == source.id } + 1, reply)
@@ -689,7 +706,7 @@ internal class ConversationSession(
         val item = screen.current
         if (item.id != conversationId) return
         val next = item.deleteSelection(ids, allVersions)
-        if (next !== item) { touch(next); save() }
+        if (next !== item) { touch(next.removeDeletedReferences(item)); save() }
     }
 
     fun deleteChatVersion(id: String, otherVersions: Boolean = false, expectedGroup: MessageVersions? = null) {
@@ -698,9 +715,9 @@ internal class ConversationSession(
         val group = item.versions[id]
         if (otherVersions) {
             if (group == null || (expectedGroup != null && group != expectedGroup)) return
-            touch(item.copy(versions = item.versions - id))
+            touch(item.copy(versions = item.versions - id).removeDeletedReferences(item))
         } else if (group != null) {
-            touch(item.withVersion(id, group.selected.coerceAtMost(group.others.lastIndex), deleteCurrent = true))
+            touch(item.withVersion(id, group.selected.coerceAtMost(group.others.lastIndex), deleteCurrent = true).removeDeletedReferences(item))
         } else {
             deleteMessage(id)
             return
@@ -717,7 +734,7 @@ internal class ConversationSession(
             attempts.remove(item.id)?.job?.cancel()
             dictatedDrafts.remove(item.id)
         }
-        touch(item.copy(messages = item.messages.filterNot { it.id == id || it.replyTo == id }, versions = item.versions - removed.map { it.id }.toSet()))
+        touch(item.copy(messages = item.messages.filterNot { it.id == id || it.replyTo == id }, versions = item.versions - removed.map { it.id }.toSet()).removeDeletedReferences(item))
         save()
     }
 
@@ -731,7 +748,7 @@ internal class ConversationSession(
         if (item.mode == Mode.Chat && !item.canRetryChatMessage(target)) return
         if (target.continuesAssistant && item.mode == Mode.Chat && target.role == Role.Assistant) {
             val previous = item.messages[item.messages.indexOf(target) - 1]
-            val response = Message(id = target.id, role = Role.Assistant, status = Generation.Sending, prompt = previous.text,
+            val response = Message(id = target.id, role = Role.Assistant, status = Generation.Sending, sourceId = newId(), prompt = previous.text, promptSourceId = previous.sourceId,
                 model = target.model, parameters = target.parameters, remoteModel = target.remoteModel,
                 replyTo = target.replyTo, continuesAssistant = true, createdAt = now())
             generate(item.appendVersion(target, response), response, retry = true)
@@ -771,11 +788,11 @@ internal class ConversationSession(
                 return null
             }
         } else null
-        return Message(id = replyId, role = Role.Assistant, status = Generation.Sending,
+        return Message(id = replyId, role = Role.Assistant, status = Generation.Sending, sourceId = newId(),
             remoteModel = if (image == null) original?.remoteModel ?: user.remoteModel else null,
             model = image?.model ?: original?.model ?: user.model,
             parameters = image?.parameters ?: original?.parameters ?: user.parameters,
-            prompt = user.text, attachments = user.attachments, replyTo = user.id, imageInvocation = image,
+            prompt = user.text, promptSourceId = user.sourceId, attachments = user.attachments, replyTo = user.id, imageInvocation = image,
             imageKeys = if (original?.id == replyId && image?.remoteModel != null && original.imageInvocation == image)
                 original.imageKeys else emptyList(),
             tool = if (image != null && item.mode == Mode.Chat) "图片生成 · $CUSTOM_IMAGE_TOOL" else original?.tool?.takeUnless {

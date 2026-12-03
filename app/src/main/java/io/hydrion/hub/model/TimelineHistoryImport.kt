@@ -1,12 +1,10 @@
 package io.hydrion.hub.model
 
 import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteDatabaseCorruptException
 import io.hydrion.hub.timeline.ThreadDirectory
 import io.hydrion.hub.timeline.TimelineSettings
 import io.hydrion.hub.timeline.digest
 import io.hydrion.hub.timeline.query
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
@@ -159,39 +157,7 @@ internal class TimelineHistoryImport private constructor(private val root: File)
     }
 }
 
-private fun openDb(file: File, readOnly: Boolean = true): SQLiteDatabase =
-    SQLiteDatabase.openDatabase(file.path, null, if (readOnly) SQLiteDatabase.OPEN_READONLY else SQLiteDatabase.OPEN_READWRITE) {
-        throw SQLiteDatabaseCorruptException("Invalid thread migration database")
-    }.apply { if (!readOnly) setForeignKeyConstraintsEnabled(true) }
-
 private fun SQLiteDatabase.verifyImport() {
     rawQuery("PRAGMA integrity_check", null).use { check(it.moveToFirst() && it.getString(0) == "ok" && !it.moveToNext()) }
     rawQuery("PRAGMA foreign_key_check", null).use { check(!it.moveToFirst()) }
 }
-
-// Message bodies and draft text may exceed an Android CursorWindow. Read and write bounded rows.
-// Content ownership is by source, including when two revisions have byte-identical text.
-private fun SQLiteDatabase.installParts() = execSQL("""CREATE TABLE saved_part(owner TEXT NOT NULL,
-    part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(owner,part))""")
-
-private fun SQLiteDatabase.writeJson(owner: String, data: JSONObject) {
-    val bytes = data.toString().toByteArray(Charsets.UTF_8)
-    for (start in bytes.indices step 65536) {
-        val end = minOf(start.toLong() + 65536, bytes.size.toLong()).toInt()
-        execSQL("INSERT INTO saved_part VALUES(?,?,?)", arrayOf(owner, start / 65536, bytes.copyOfRange(start, end)))
-    }
-}
-
-private fun SQLiteDatabase.readOptionalJson(owner: String): JSONObject? =
-    query("SELECT part,bytes FROM saved_part WHERE owner=? ORDER BY part", owner).use { rows ->
-        if (!rows.moveToFirst()) return@use null
-        val output = ByteArrayOutputStream()
-        var expected = 0
-        do {
-            check(rows.getInt(0) == expected++)
-            output.write(rows.getBlob(1))
-        } while (rows.moveToNext())
-        JSONObject(output.toString(Charsets.UTF_8.name()))
-    }
-
-private fun SQLiteDatabase.readJson(owner: String) = requireNotNull(readOptionalJson(owner)) { "Missing stored record" }

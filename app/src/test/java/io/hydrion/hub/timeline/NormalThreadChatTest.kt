@@ -1,0 +1,188 @@
+package io.hydrion.hub.timeline
+
+import android.os.Looper
+import androidx.compose.ui.test.*
+import io.hydrion.hub.model.*
+import io.hydrion.hub.provider.ChatProtocol
+import io.hydrion.hub.provider.Provider
+import io.hydrion.hub.provider.ProviderModel
+import io.hydrion.hub.timeline.preview.page
+import io.hydrion.hub.ui.openConversationTimeline
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.time.ZoneOffset
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import org.robolectric.Shadows.shadowOf
+import java.util.zip.ZipFile
+
+class NormalThreadChatTest : PlainChatFixture() {
+    @Test fun deletingOnePublishedSourceKeepsIndependentlyTypedIdenticalInput() {
+        val app = isolatedApp()
+        val vm = attach(app, null, ResponsesTransport { error("Local generation opened a transport") })
+        val thread = vm.state.value.current.id
+        val store = requireNotNull(vm.threadStore)
+        val text = "same words"
+        repeat(2) { n ->
+            screen.runOnIdle { vm.setDraft(text); vm.send("Local fixture", mapOf("speed" to "Fast")) }
+            screen.waitUntil(15_000) {
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(200))
+                vm.state.value.current.messages.size == (n + 1) * 2 && !vm.state.value.isGenerating
+            }
+        }
+        val first = vm.state.value.current.messages[0]
+        val second = vm.state.value.current.messages[2]
+        assertNotEquals(first.sourceId, second.sourceId)
+        val before = runBlocking { store.page(thread, null, Long.MAX_VALUE, app.resources, ZoneOffset.UTC) }
+        screen.runOnIdle { vm.deleteChatMessage(first.id) }
+        screen.waitUntil(15_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            store.load().history.singleOrNull()?.messages?.size == 2
+        }
+        val after = runBlocking { store.page(thread, before.at, Long.MAX_VALUE, app.resources, ZoneOffset.UTC) }
+        assertEquals(listOf(before.cards[0].turn, before.cards[1].turn),after.cards.map { it.turn })
+        assertEquals("Deleted", after.cards[0].labels.heading)
+        assertEquals(text, after.cards[1].labels.heading)
+        store.database(thread).use { db ->
+            val facts = db.query("SELECT eid,observed,data FROM evt WHERE eid IN (?,?) ORDER BY seq",
+                "source:" + first.sourceId,"delete:" + first.sourceId).use { rows ->
+                buildList { while (rows.moveToNext()) add(Triple(rows.getString(0),rows.getLong(1),rows.getString(2))) }
+            }
+            assertEquals(2,facts.size)
+            assertEquals(first.sourceCreatedAt,facts[0].second)
+            assertTrue(org.json.JSONObject(facts[0].third).getBoolean("deleted"))
+            assertEquals("delete:" + first.sourceId,facts[1].first)
+        }
+        screen.runOnIdle { owner.viewModelStore.clear() }
+    }
+
+    @Test fun normalComposerAndTimelineReadTheSameDurableRevisions() {
+        val app = isolatedApp()
+        val requests = AtomicInteger()
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val transport = ResponsesTransport { url ->
+            val run = requests.incrementAndGet()
+            object : HttpURLConnection(url) {
+                override fun connect() = Unit
+                override fun disconnect() { if (run == 3) release.countDown() }
+                override fun usingProxy() = false
+                override fun getOutputStream() = ByteArrayOutputStream()
+                override fun getResponseCode(): Int {
+                    if (run == 3) { started.countDown(); check(release.await(20, TimeUnit.SECONDS)) }
+                    return 200
+                }
+                override fun getContentType() = "text/event-stream"
+                override fun getInputStream(): InputStream = frames("answer-" + run, true).byteInputStream()
+            }
+        }
+        var vm = attach(app, null, transport)
+        val route = ProviderModel("fixture-model", "Fixture text")
+        screen.runOnIdle {
+            vm.providers.save(Provider("fixture-provider", Mode.Chat, "Fixture", ChatProtocol.ResponsesHttp.label,
+                "https://fixture.invalid/v1", listOf(route)), "fixture-key", route.id)
+        }
+        fun idleUntil(condition: () -> Boolean) = screen.waitUntil(20_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            condition()
+        }
+        fun send(text: String) {
+            screen.onNodeWithContentDescription("消息输入框").performClick().performTextReplacement(text)
+            screen.onNodeWithContentDescription("发送消息").performClick()
+        }
+        val store = requireNotNull(vm.threadStore)
+        val thread = vm.state.value.current.id
+        val secret = "removed-revision-only"
+        try {
+            send("kept input")
+            idleUntil { vm.state.value.current.messages.lastOrNull()?.text == "answer-1" && !vm.state.value.isGenerating }
+            val input = vm.state.value.current.messages.first()
+            val answer = vm.state.value.current.messages.last()
+            screen.runOnIdle { vm.regenerate(answer.id) }
+            idleUntil { vm.state.value.current.messages.lastOrNull()?.text == "answer-2" && !vm.state.value.isGenerating }
+            screen.runOnIdle {
+                vm.chooseMessageVersion(answer.id, 0)
+                check(vm.editMessage(input.id, "unpublished edit"))
+                vm.deleteChatVersion(input.id)
+                check(vm.editMessage(input.id, secret))
+                vm.regenerate(answer.id)
+            }
+            idleUntil { started.count == 0L }
+            val sentSource = vm.state.value.current.messages.first().sourceId
+            val killed = File(app.cacheDir, "cold-" + newId()).apply { check(mkdir()) }
+            File(store.root, "index.json").copyTo(File(killed, "index.json"))
+            crashImage(store.directory(thread), File(killed, store.directory(thread).name))
+            val restart = ThreadChatStore(killed, "different-fixture-process")
+            repeat(2) {
+                val disk = restart.load().history.single()
+                assertEquals(secret, disk.messages.first().text)
+                val card = runBlocking { restart.page(thread, null, Long.MAX_VALUE, app.resources, ZoneOffset.UTC) }.cards.single()
+                assertEquals(Outcome.INTERRUPTED,card.outcome)
+                assertEquals(Origin.RECOVERY,card.terminalOrigin)
+                assertNull(card.end)
+            }
+            assertEquals(3, requests.get())
+            val frozen = runBlocking { store.page(thread, null, Long.MAX_VALUE, app.resources, ZoneOffset.UTC) }
+            assertEquals(1, frozen.cards.size)
+            screen.runOnIdle {
+                vm.stop()
+                vm.deleteChatVersion(input.id)
+                vm.chooseMessageVersion(answer.id, 0)
+                vm.setDraft("saved draft")
+                vm.addAttachment(Attachment("file", "test.txt", uri="content://fixture/test"))
+            }
+            idleUntil {
+                val disk = store.load()
+                disk.drafts[thread]?.attachments?.size == 1 && disk.history.single().messages.first().sourceId == input.sourceId
+            }
+            val oldPage = runBlocking { store.page(thread, frozen.at, Long.MAX_VALUE, app.resources, ZoneOffset.UTC) }
+            val current = runBlocking { store.page(thread, null, Long.MAX_VALUE, app.resources, ZoneOffset.UTC) }
+            assertFalse(oldPage.toString().contains(secret))
+            assertFalse(current.toString().contains(secret))
+            assertTrue(oldPage.cards.single().labels.lines.any { it.body.contains("source:" + sentSource + " (deleted)") })
+            store.database(thread).use { db ->
+                fun count(sql: String, vararg args: Any) = db.query(sql,*args).use { check(it.moveToFirst()); it.getInt(0) }
+                assertEquals(1,count("SELECT count(*) FROM chat_source WHERE source=? AND deleted=1",sentSource))
+                assertEquals(1,count("SELECT count(*) FROM evt WHERE eid=?", "delete:" + sentSource))
+                assertTrue(count("SELECT count(*) FROM chat_input_ref WHERE source=?",sentSource)>0)
+                assertEquals(0,count("SELECT count(*) FROM saved_part WHERE owner=?", "body:" + sentSource))
+                assertEquals(3,count("SELECT count(*) FROM evt WHERE kind='REQUEST'"))
+                assertEquals(1,count("SELECT count(*) FROM evt WHERE kind='ENTITY_END' AND data LIKE '%CANCELLED%'"))
+            }
+            screen.runOnIdle { vm.newConversation() }
+            val other = vm.state.value.current.id
+            send("kept input")
+            idleUntil { vm.state.value.current.messages.lastOrNull()?.text == "answer-4" && !vm.state.value.isGenerating }
+            idleUntil { store.load().history.size == 2 && store.load().history.first { it.id == other }.messages.last().text == "answer-4" }
+            val saved = store.load()
+            assertFalse(encodeWorkspace(saved).toString().contains(secret))
+            val archiveDir = File(app.cacheDir,"archive-" + newId()).apply { mkdirs() }
+            val archive = runBlocking { ChatArchive.export(archiveDir,saved,{ "sample".byteInputStream() },{ _,_ -> error("unexpected image") }) }
+            ZipFile(archive).use { zip -> zip.entries().asSequence().forEach { e ->
+                assertFalse(zip.getInputStream(e).bufferedReader().use { it.readText() }.contains(secret))
+            } }
+            screen.runOnIdle { owner.viewModelStore.clear() }
+            vm = attach(app, null, transport)
+            screen.runOnIdle { vm.openConversation(thread) }
+            assertEquals("answer-1",vm.state.value.current.messages.last().text)
+            assertEquals("saved draft",vm.state.value.draft.text)
+            assertEquals("content://fixture/test",vm.state.value.draft.attachments.single().uri)
+            screen.openConversationTimeline()
+            val id = current.cards.single().turn.id
+            idleUntil { screen.onAllNodesWithTag("preview-card:" + id, true).fetchSemanticsNodes().size == 1 }
+            screen.onNodeWithTag("preview-toggle:" + id,true).performClick()
+            screen.onNode(hasText("answer-1") and hasAnyAncestor(hasTestTag("preview-card:" + id)), useUnmergedTree = true).assertIsDisplayed()
+            assertEquals(4,requests.get())
+            assertFalse(File(app.filesDir,"conversation-history-v1.json").exists())
+        } finally {
+            release.countDown()
+            screen.runOnIdle { owner.viewModelStore.clear() }
+        }
+    }
+}

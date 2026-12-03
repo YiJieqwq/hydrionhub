@@ -123,6 +123,8 @@ internal class ResponsesWebSocketTransport(
             withTimeoutOrNull(handshakeTimeoutMs) { opened.await() } ?: throw IOException("OpenAI WebSocket 握手超时。")
             currentCoroutineContext().ensureActive()
             withContext(Dispatchers.IO) {
+                // Queue acceptance alone is not evidence of network delivery.
+                currentCoroutineContext()[ChatDispatch]?.beforeWrite()
                 val accepted = wire?.enqueue { socket.send(payload) } ?: socket.send(payload)
                 if (!accepted) throw IOException("未能发送 WebSocket 对话请求。")
             }

@@ -70,6 +70,7 @@ private fun SavedWorkspace.transform(application: Boolean, attachment: (Attachme
     fun portableAttachment(a: Attachment) = attachment(Attachment(a.id, a.name, a.uri, a.imageKey, a.mimeType, a.width, a.height))
     fun message(m: Message) = Message(
         id = m.id, role = m.role, text = m.text, createdAt = m.createdAt, model = m.model,
+        sourceId = m.sourceId, sourceCreatedAt = m.sourceCreatedAt, promptSourceId = m.promptSourceId,
         status = if (m.status.isActive) Generation.Stopped else m.status,
         attachments = m.attachments.map(::portableAttachment), prompt = m.prompt, thought = m.thought,
         parameters = if (m.remoteModel != null && m.imageInvocation == null) portableChatParameters(m.parameters::get) else emptyMap(),
@@ -82,7 +83,7 @@ private fun SavedWorkspace.transform(application: Boolean, attachment: (Attachme
     )
     fun conversation(c: Conversation) = Conversation(id = c.id, title = c.title, mode = c.mode,
         pinned = c.pinned, archived = c.archived, panelActionsDenied = c.panelActionsDenied, updatedAt = c.updatedAt, messages = c.messages.map(::message), assistantId = c.assistantId,
-        contextStart = c.contextStart, versions = c.versions.mapValues { (_, group) -> group.copy(others = group.others.map(::message)) },
+        contextStart = c.contextStart, titleSourceId = c.titleSourceId, versions = c.versions.mapValues { (_, group) -> group.copy(others = group.others.map(::message)) },
         modelRoutes = c.modelRoutes?.mapValues { (_, r) -> RemoteModel(r.providerId, r.modelId) })
     return SavedWorkspace(history.map(::conversation), drafts.mapValues { (_, d) ->
         Draft(d.text, d.attachments.map(::portableAttachment), d.search, d.imageTool)

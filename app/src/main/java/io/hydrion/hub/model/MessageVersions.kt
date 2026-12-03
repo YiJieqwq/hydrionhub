@@ -12,7 +12,8 @@ internal fun Conversation.allStoredMessages() = messages.asSequence() +
 
 internal fun Conversation.appendVersion(previous: Message, replacement: Message): Conversation {
     val history = versions[previous.id]?.ordered(previous) ?: listOf(previous)
-    return copy(messages = messages.map { if (it.id == previous.id) replacement else it },
+    val next = if (history.any { it.sourceId == replacement.sourceId }) replacement.copy(sourceId = newId()) else replacement
+    return copy(messages = messages.map { if (it.id == previous.id) next else it },
         versions = versions + (previous.id to MessageVersions(history.size, history)))
 }
 
@@ -54,11 +55,19 @@ internal fun Conversation.canContinueAfter(message: Message): Boolean {
 internal fun Conversation.copyThrough(end: Int, name: String, time: Long, keepVersions: Boolean): Conversation {
     val prefix = messages.take(end + 1)
     val ids = prefix.associate { it.id to newId() }
-    fun independent(m: Message) = m.copy(id = ids.getValue(m.id), replyTo = ids[m.replyTo], requestTimeline = emptyList())
+    val sources = prefix.flatMap { row ->
+        if (keepVersions) versions[row.id]?.ordered(row) ?: listOf(row) else listOf(row)
+    }.associate { row -> row.sourceId to newId() }
+    fun independent(m: Message): Message {
+        val promptSource = m.promptSourceId?.let(sources::get)
+        return m.copy(id = ids.getValue(m.id), sourceId = sources.getValue(m.sourceId), replyTo = ids[m.replyTo],
+            promptSourceId = promptSource, prompt = if (m.promptSourceId != null && promptSource == null) "" else m.prompt,
+            requestTimeline = emptyList())
+    }
     val copied = if (!keepVersions) emptyMap() else versions.filterKeys { it in ids }.map { (id, group) ->
         ids.getValue(id) to group.copy(others = group.others.map(::independent))
     }.toMap()
-    return copy(id = newId(), title = name, pinned = false, updatedAt = time,
+    return copy(id = newId(), title = name, titleSourceId = null, pinned = false, updatedAt = time,
         messages = prefix.map(::independent), contextStart = ids[contextStart], versions = copied)
 }
 
@@ -84,4 +93,18 @@ internal fun Conversation.deleteSelection(ids: Set<String>, allVersions: Boolean
         next
     }
     return copy(messages = surviving, versions = revised)
+}
+
+
+/** A copied prompt and the auto-title are references to a particular revision. Independently
+ * authored equal text belongs to its own source. Apply the same rule to non-selected replies. */
+internal fun Conversation.removeDeletedReferences(before: Conversation): Conversation {
+    val retained = allStoredMessages().mapTo(mutableSetOf()) { it.sourceId }
+    val removed = before.allStoredMessages().map { it.sourceId }.filterNot(retained::contains).toSet()
+    if (removed.isEmpty()) return this
+    fun scrub(row: Message) = if (row.promptSourceId in removed)
+        row.copy(prompt = "", attachments = emptyList(), promptSourceId = null) else row
+    val clearTitle = titleSourceId in removed
+    return copy(title = if (clearTitle) "新会话" else title, titleSourceId = titleSourceId.takeUnless { clearTitle },
+        messages = messages.map(::scrub), versions = versions.mapValues { (_, group) -> group.copy(others = group.others.map(::scrub)) })
 }

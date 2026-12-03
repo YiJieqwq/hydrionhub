@@ -167,7 +167,7 @@ internal fun readConversation(item: JSONObject, parameters: (JSONObject) -> Map<
     environmentId = item.optional("environmentId"), assistantId = item.optString("assistantId", LocalAssistant.Default.id),
     archived = item.opt("archived")?.let { value -> require(value is Boolean); value } ?: false,
     panelActionsDenied = item.opt("panelActionsDenied")?.let { value -> require(value is Boolean); value } ?: false,
-    contextStart = item.optional("contextStart"),
+    contextStart = item.optional("contextStart"), titleSourceId = item.optional("titleSource"),
     versions = if (item.isNull("messageVersions")) emptyMap() else item.getJSONObject("messageVersions").let { groups ->
         groups.keys().asSequence().associateWith { id ->
             val group = groups.getJSONObject(id)
@@ -185,7 +185,7 @@ internal fun writeConversation(c: Conversation) = JSONObject().put("id", c.id).p
         if (c.archived) put("archived", true)
         if (c.panelActionsDenied) put("panelActionsDenied", true)
     }
-    .put("contextStart", c.contextStart)
+    .put("contextStart", c.contextStart).put("titleSource", c.titleSourceId)
     .put("messageVersions", c.versions.takeIf { it.isNotEmpty() }?.let { groups ->
         JSONObject().apply { groups.forEach { (id, group) ->
             put(id, JSONObject().put("selected", group.selected).put("others", JSONArray(group.others.map(::writeMessage))))
@@ -246,6 +246,7 @@ private fun JSONObject.readRoute(key: String): RemoteModel? =
     if (isNull(key)) null else getJSONObject(key).let { RemoteModel(it.getString("providerId"), it.getString("modelId")) }
 
 internal fun writeMessage(m: Message): JSONObject = JSONObject().put("id", m.id).put("role", m.role.name)
+    .put("source", m.sourceId).put("sourceAt", m.sourceCreatedAt).put("promptSource", m.promptSourceId)
     .put("text", m.text).put("status", m.status.name).put("createdAt", m.createdAt).put("model", m.model)
     .put("parameters", JSONObject(m.parameters)).put("attachments", writeAttachments(m.attachments)).put("prompt", m.prompt)
     .put("thought", m.thought).put("tool", m.tool).put("imageKeys", JSONArray(m.imageKeys))
@@ -276,6 +277,8 @@ internal fun readMessage(j: JSONObject, readParams: (JSONObject) -> Map<String, 
     val parameters = j.optJSONObject("parameters") ?: JSONObject()
     return Message(id = j.getString("id"), role = Role.valueOf(j.getString("role")), text = j.optString("text"),
         status = Generation.valueOf(j.getString("status")), createdAt = j.getLong("createdAt"),
+        sourceId = j.optional("source") ?: j.getString("id"), sourceCreatedAt = j.optLong("sourceAt", j.getLong("createdAt")),
+        promptSourceId = j.optional("promptSource"),
         model = j.optString("model"), parameters = readParams(parameters),
         attachments = readAttachments(j.optJSONArray("attachments")), prompt = j.optString("prompt"),
         thought = j.optString("thought"), tool = j.optional("tool"), imageKeys = (0 until keys.length()).map { keys.getString(it) },

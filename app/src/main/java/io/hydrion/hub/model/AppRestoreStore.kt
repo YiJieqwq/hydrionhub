@@ -17,6 +17,7 @@ internal class AppRestoreStore(private val root: File, private val switchPointer
     val directory = generation?.let { File(root, it) }
     val previousBackup get() = directory?.let { File(it, "previous.zip") }?.takeIf { it.isFile }
     fun history(files: File) = File(directory ?: files, "conversation-history-v1.json")
+    fun threads(files: File) = File(directory ?: files, "threads")
     fun preference(name: String) = generation?.let { "${name}_$it" } ?: name
     fun pendingRestart() = readGeneration() != generation
 
@@ -33,8 +34,12 @@ internal class AppRestoreStore(private val root: File, private val switchPointer
         return Files.createTempDirectory(root.toPath(), "stage-").toFile()
     }
 
-    fun prepare(stage: File, state: SavedWorkspace, settings: AppBackupSettings, rollback: File) {
-        File(stage, "conversation-history-v1.json").writeSynced(encodeWorkspace(state).toString().toByteArray())
+    fun prepare(stage: File, state: SavedWorkspace, settings: AppBackupSettings, rollback: File, sqlite: Boolean = false) {
+        if (sqlite) {
+            val store = ThreadChatStore(File(stage, "threads"))
+            store.write(HistoryChanges().full(state))
+            check(store.load() == state)
+        } else File(stage, "conversation-history-v1.json").writeSynced(encodeWorkspace(state).toString().toByteArray())
         File(stage, "settings.json").writeSynced(settings.encode().toString().toByteArray())
         rollback.inputStream().use { input -> File(stage, "previous.zip").outputStream().use { out ->
             input.copyTo(out); out.fd.sync()
@@ -49,7 +54,8 @@ internal class AppRestoreStore(private val root: File, private val switchPointer
     fun publish(stage: File) = synchronized(publicationLock) {
         check(!pendingRestart())
         require(stage.parentFile == root && stage.name.startsWith("stage-"))
-        require(listOf("conversation-history-v1.json", "settings.json", "previous.zip").all {
+        require(File(stage, "threads/index.json").isFile || File(stage, "conversation-history-v1.json").isFile)
+        require(listOf("settings.json", "previous.zip").all {
             Files.isRegularFile(File(stage, it).toPath(), NOFOLLOW_LINKS)
         })
         val id = UUID.randomUUID().toString()
