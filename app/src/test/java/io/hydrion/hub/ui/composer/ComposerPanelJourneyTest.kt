@@ -23,6 +23,8 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -33,6 +35,7 @@ import io.hydrion.hub.MainActivity
 import io.hydrion.hub.R
 import io.hydrion.hub.model.*
 import io.hydrion.hub.provider.*
+import io.hydrion.hub.ui.assertChatTextStyle
 import io.hydrion.hub.ui.openConversationInfo
 import io.hydrion.hub.ui.HydrionApp
 import io.hydrion.hub.ui.messages.MessageStyleStore
@@ -1435,7 +1438,7 @@ class ComposerPanelJourneyTest {
         val frame = windowFrame()
         val cx = area.center.x - 3f * density
         val cy = area.center.y
-        val unit = density * 18f / 24f
+        val unit = density * 23f / 24f
         // Sample inside the painted button, including the empty space between adjacent teeth.
         fun pixel(radius: Double, degrees: Int): Int {
             val angle = Math.toRadians(degrees.toDouble())
@@ -1463,6 +1466,76 @@ class ComposerPanelJourneyTest {
         back()
         tools.assertIsDisplayed()
         editor.assertTextEquals(draft)
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w400dp-h869dp-night-xxhdpi")
+    fun astraLabelAndHintInTheExpandedComposer() = checkAstraComposer(raised = true)
+
+    @Test @Config(qualifiers = "en-rUS-w320dp-h800dp-night-xxhdpi")
+    fun astraLabelWithAParkedDraftOnNarrowScreens() = checkAstraComposer(raised = false)
+
+    private fun checkAstraComposer(raised: Boolean) {
+        val name = "6.2 Astra"
+        val level = "Medium"
+        val model = ProviderModel("astra", name, listOf(Capability("effort", "Effort", listOf("Low", level, "High"))))
+        val provider = deepSeekProvider.copy(id = "composer-sample", models = listOf(model))
+        ui.runOnIdle {
+            vm.providers.save(provider, "", null)
+            vm.providers.configure(Mode.Chat, RemoteModel(provider.id, model.id), mapOf("effort" to level))
+            vm.setDraft(if (raised) "" else draft)
+        }
+        if (raised) {
+            editor.performClick()
+            keyboard(260)
+            editor.assertIsFocused()
+        } else editor.assertIsNotFocused().assertTextEquals(draft)
+        fun layout(node: SemanticsNodeInteraction): TextLayoutResult {
+            val result = mutableListOf<TextLayoutResult>()
+            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(result) }
+            return result.single()
+        }
+        val field = if (raised) ui.onNodeWithText("Message HydrionHub", useUnmergedTree = true) else editor
+        val fieldLayout = layout(field.assertIsDisplayed())
+        assertChatTextStyle(fieldLayout.layoutInput.style)
+        assertEquals(1, fieldLayout.lineCount)
+        assertFalse(fieldLayout.isLineEllipsized(0))
+        assertFalse(fieldLayout.didOverflowHeight)
+        assertEquals(fieldLayout.layoutInput.text.length, fieldLayout.getLineEnd(0, true))
+        assertTrue("The field must fit to pixel rounding", fieldLayout.getLineRight(0) <= fieldLayout.size.width + 1f)
+
+        fun source(text: String) = ui.onNode(hasText(text) and hasAnyAncestor(hasTestTag("chat-model-source-label")),
+            useUnmergedTree = true).assertIsDisplayed()
+        val title = source(name)
+        val effort = source(level)
+        val titleLayout = layout(title)
+        val effortLayout = layout(effort)
+        assertEquals(15.sp, titleLayout.layoutInput.style.fontSize)
+        assertEquals(FontWeight(450), titleLayout.layoutInput.style.fontWeight)
+        assertEquals(15.sp, effortLayout.layoutInput.style.fontSize)
+        assertEquals(FontWeight(350), effortLayout.layoutInput.style.fontWeight)
+        if (raised) {
+            assertFalse(titleLayout.isLineEllipsized(0))
+            assertFalse(effortLayout.isLineEllipsized(0))
+        }
+        val density = ui.density.density
+        val root = ui.onRoot().fetchSemanticsNode().boundsInRoot
+        val inset = (if (raised) 12f else 35f) * density
+        assertEquals(root.left + inset, shell.left, 1f)
+        assertEquals(root.right - inset, shell.right, 1f)
+        val trigger = bounds("chat-model-trigger")
+        val gear = ui.onNodeWithContentDescription("打开工具箱").fetchSemanticsNode().boundsInRoot
+        val titleBounds = title.fetchSemanticsNode().boundsInRoot
+        val effortBounds = effort.fetchSemanticsNode().boundsInRoot
+        assertEquals(1, titleLayout.lineCount)
+        assertEquals(1, effortLayout.lineCount)
+        assertTrue(gear.right <= trigger.left && trigger.right <= bounds("chat-composer-dictate").left)
+        assertTrue(trigger.left <= titleBounds.left && titleBounds.right <= effortBounds.left && effortBounds.right <= trigger.right)
+        val state = if (raised) "expanded" else "parked"
+        println("Astra $state: shell=$shell gear=$gear trigger=$trigger fieldBox=${field.fetchSemanticsNode().boundsInRoot} " +
+            "fieldWidthOverflow=${fieldLayout.didOverflowWidth} fieldHeightOverflow=${fieldLayout.didOverflowHeight} fieldEllipsis=${fieldLayout.isLineEllipsized(0)} fieldEnd=${fieldLayout.getLineEnd(0, true)} " +
+            "nameEnd=${titleLayout.getLineEnd(0, true)} effortEnd=${effortLayout.getLineEnd(0, true)} " +
+            "nameEllipsis=${titleLayout.isLineEllipsized(0)} effortEllipsis=${effortLayout.isLineEllipsized(0)}")
+        capture("astra-$state")
     }
 
     @Test @Config(qualifiers = "zh-rCN-w393dp-h851dp-night-xhdpi")

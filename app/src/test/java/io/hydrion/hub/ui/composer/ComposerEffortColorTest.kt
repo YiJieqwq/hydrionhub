@@ -70,10 +70,10 @@ class ComposerEffortColorTest {
         val style = suffix.style()
         assertEquals(level, expected[index], style.color)
         val modelStyle = source("Atlas").style()
-        assertEquals(16.sp, modelStyle.fontSize)
-        assertEquals(FontWeight.Medium, modelStyle.fontWeight)
+        assertEquals(15.sp, modelStyle.fontSize)
+        assertEquals(FontWeight(450), modelStyle.fontWeight)
         assertEquals(modelStyle.fontSize, style.fontSize)
-        assertChatTextStyle(style)
+        assertEquals(FontWeight(350), style.fontWeight)
         RowSample(modelStyle, style.copy(color = Color.Unspecified), suffix.fetchSemanticsNode().boundsInRoot, pickerInk)
     }
 

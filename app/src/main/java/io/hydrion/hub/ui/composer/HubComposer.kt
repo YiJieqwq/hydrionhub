@@ -102,6 +102,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -733,7 +734,7 @@ internal fun HubComposer(
                                         if (chat) {
                                             Icon(
                                                 painterResource(R.drawable.ic_chat_toolbox), contentDescription = null,
-                                                modifier = glyph.size(ComposerGlyphSize), tint = Color.Unspecified,
+                                                modifier = glyph, tint = Color.Unspecified,
                                             )
                                         } else {
                                             val track = if (darkComposer && !toolsAvailable) ComposerSecondary else glyphLine
@@ -765,7 +766,7 @@ internal fun HubComposer(
                                     val actionLabel = if (chatPicker != null) stringResource(R.string.chat_controls_select_model)
                                         else "配置模型"
                                     val closePickerLabel = stringResource(R.string.chat_picker_close)
-                                    val labelStyle = if (chat) MaterialTheme.typography.labelLarge.copy(fontSize = editorTextStyle.fontSize)
+                                    val labelStyle = if (chat) MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight(450))
                                         else MaterialTheme.typography.labelLarge
                                     val measurer = rememberTextMeasurer()
                                     val modelWordGap = if (modelLabel.effort == null) 0 else remember(measurer, labelStyle) {
