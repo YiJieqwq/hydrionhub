@@ -134,6 +134,7 @@ private fun Workspace(vm: HubViewModel) {
     val current = state.current
     val contextWindow = remember(current.id, current.mode) { ContextWindowState() }
     val pager = key(current.id) { rememberPagerState { if (current.mode == Mode.Chat) 2 else 1 } }
+    val swipeOwner = remember(pager) { ChatSwipeOwner(pager) }
     val threadViewport = remember(pager) { ThreadChatViewport(pager) }
     val timelineSearch = key(current.id) { rememberThreadPageSearch() }
     var environmentSettings by key(current.id) { rememberSaveable { mutableStateOf(false) } }
@@ -234,7 +235,8 @@ private fun Workspace(vm: HubViewModel) {
     } else {
         WorkspaceDrawer(
             mode = current.mode, drawer = drawer, onClose = ::closeDrawer, workspaceCovered = blockEditorFocus,
-            gesturesEnabled = !toolsActive && !modelBrowse.active && pager.settledPage == 0,
+            modifier = if (current.mode == Mode.Chat) swipeOwner.observe else Modifier,
+            gesturesEnabled = !toolsActive && !modelBrowse.active && swipeOwner.isChat,
             drawerContent = { width, visible ->
                 ConversationDrawer(
                     width = width,
@@ -433,7 +435,7 @@ private fun Workspace(vm: HubViewModel) {
                         bottomBar = { Spacer(Modifier.height(timelineDock)) },
                         snackbarHost = { SnackbarHost(snackbar) }
                     ) { bars ->
-                        ConversationPages(pager, allowSwipe, bars, timeline = {
+                        ConversationPages(pager, allowSwipe && !swipeOwner.isChat, bars, timeline = {
                             CompositionLocalProvider(LocalThreadPageSearch provides timelineSearch.takeIf {
                                 pager.settledPage == 1 && !pager.isScrollInProgress
                             }) {

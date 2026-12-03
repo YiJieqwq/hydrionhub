@@ -12,12 +12,14 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -61,6 +63,28 @@ internal class ThreadChatViewport(private val pager: PagerState) {
     suspend fun awaitEditor(imeShown: () -> Boolean) {
         // A cancelled or missing software keyboard must not keep extra space in the chat.
         withTimeoutOrNull(1_800) { snapshotFlow { imeShown() && liveBottom >= homeBottom }.first { it } }
+    }
+}
+
+/** A pointer stream can open the drawer only if it began on the stationary chat page. */
+internal class ChatSwipeOwner(private val pager: PagerState) {
+    private var startedOnChat by mutableStateOf<Boolean?>(null)
+    private val chatAtRest get() = !pager.isScrollInProgress && pager.settledPage == 0 && pager.currentPage == 0
+    val isChat by derivedStateOf(structuralEqualityPolicy()) { startedOnChat ?: chatAtRest }
+
+    // Observe before either recognizer, without consuming moves from the pager, rail or message content.
+    val observe = Modifier.pointerInput(pager) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            startedOnChat = chatAtRest
+            try {
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Final)
+                } while (event.changes.any { it.pressed })
+            } finally {
+                startedOnChat = null
+            }
+        }
     }
 }
 
@@ -121,11 +145,11 @@ internal fun Modifier.chatPageSwipe(pager: PagerState, enabled: Boolean): Modifi
 }
 
 @Composable
-internal fun ConversationPages(pager: PagerState, allowSwipe: Boolean, bars: PaddingValues,
+internal fun ConversationPages(pager: PagerState, pagerSwipeEnabled: Boolean, bars: PaddingValues,
     timeline: @Composable () -> Unit, chat: @Composable () -> Unit) {
     HorizontalPager(state = pager, modifier = Modifier.fillMaxSize().testTag("conversation-pages"),
         beyondViewportPageCount = pager.pageCount - 1,
-        userScrollEnabled = allowSwipe && pager.settledPage != 0) { index ->
+        userScrollEnabled = pagerSwipeEnabled) { index ->
         if (index == 0) chat() else {
             val visible by remember(pager, index) { derivedStateOf { abs(pager.getOffsetDistanceInPages(index)) < 1f } }
             val holder = rememberSaveableStateHolder()

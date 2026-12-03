@@ -339,6 +339,84 @@ class ContextWindowInteractionTest {
         draft.assertIsNotFocused().assertTextContains("Existing draft")
     }
 
+    @Test @Config(qualifiers = "en-rUS-w407dp-h915dp-mdpi")
+    fun aRightSwipeStartingOnTimelineNeverRevealsTheDrawer() {
+        openFixture("Reading")
+        val clock = screen.mainClock
+        val root = screen.onRoot()
+        val width = root.fetchSemanticsNode().size.width.toFloat()
+        val timeline = screen.activity.getString(R.string.conversation_timeline)
+        fun drawerOffset() = tag("drawer-workspace").fetchSemanticsNode().boundsInWindow.left
+        fun enterDuringSlide() {
+            screen.onNodeWithContentDescription(timeline).performClick()
+            clock.advanceTimeUntil(1_000) {
+                val node = screen.onAllNodesWithTag("thread-timeline", useUnmergedTree = true).fetchSemanticsNodes().singleOrNull()
+                node != null && node.boundsInWindow.left in width * .08f..width * .35f
+            }
+        }
+        fun returnSwipe(start: Float, stepMs: Long) {
+            val offsets = mutableListOf<Float>()
+            root.performTouchInput { down(percentOffset(start, .55f)) }
+            repeat(8) { index ->
+                val x = start + (.96f - start) * (index + 1) / 8
+                root.performTouchInput { moveTo(percentOffset(x, .55f), stepMs) }
+                clock.advanceTimeByFrame()
+                offsets.add(drawerOffset())
+            }
+            root.performTouchInput { up() }
+            repeat(30) {
+                clock.advanceTimeByFrame()
+                offsets.add(drawerOffset())
+            }
+            assertTrue("Drawer exposed during Timeline swipe from $start at $stepMs ms/step: $offsets",
+                offsets.all { it == 0f })
+            tag("header-drawer-capsule").assertIsDisplayed()
+            tag("thread-timeline").assertDoesNotExist()
+        }
+        clock.autoAdvance = false
+        try {
+            // Touch the visible Timeline while the opening slide still has Chat as its settled page.
+            enterDuringSlide()
+            returnSwipe(.40f, 12)
+            enterDuringSlide()
+            root.performTouchInput {
+                down(percentOffset(.45f, .55f))
+                moveTo(percentOffset(.51f, .55f), 24)
+            }
+            clock.advanceTimeByFrame()
+            assertEquals(0f, drawerOffset(), 0f)
+            root.performTouchInput { cancel() }
+            repeat(30) {
+                clock.advanceTimeByFrame()
+                assertEquals("Drawer after a cancelled transition", 0f, drawerOffset(), 0f)
+            }
+            if (screen.onAllNodesWithTag("thread-timeline").fetchSemanticsNodes().isNotEmpty()) {
+                returnSwipe(.19f, 20)
+            }
+            tag("header-drawer-capsule").assertIsDisplayed()
+            for ((start, ms) in listOf(.13f to 80L, .28f to 10L, .20f to 30L)) {
+                screen.onNodeWithContentDescription(timeline).performClick()
+                clock.advanceTimeBy(600)
+                returnSwipe(start, ms)
+            }
+            // Cancelling a slight drag never grants the drawer the rest of the pointer stream.
+            screen.onNodeWithContentDescription(timeline).performClick()
+            clock.advanceTimeBy(600)
+            root.performTouchInput {
+                down(percentOffset(.25f, .55f))
+                moveTo(percentOffset(.29f, .55f), 120)
+                cancel()
+            }
+            clock.advanceTimeBy(600)
+            assertEquals(0f, drawerOffset(), 0f)
+            tag("thread-timeline").assertIsDisplayed()
+            returnSwipe(.22f, 20)
+            root.performTouchInput { swipe(percentOffset(.18f, .55f), percentOffset(.94f, .55f), 350) }
+            clock.advanceTimeBy(600)
+            assertTrue("A new Chat swipe opens the drawer", drawerOffset() > width * .7f)
+        } finally { clock.autoAdvance = true }
+    }
+
     @Test fun sideSearchFindsOriginalRowsAndRevealsOffscreenToolsInTheirOwnTurns() {
         openFixture("search-thread")
         val original = screen.runOnIdle { model().state.value.current.messages }

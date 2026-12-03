@@ -41,12 +41,12 @@ import kotlin.math.roundToInt
 @Composable
 internal fun WorkspaceDrawer(
     mode: Mode, drawer: DrawerState, onClose: () -> Unit, workspaceCovered: Boolean = false,
-    gesturesEnabled: Boolean = true,
+    gesturesEnabled: Boolean = true, modifier: Modifier = Modifier,
     drawerContent: @Composable (width: Dp, visible: Boolean) -> Unit,
     content: @Composable () -> Unit
 ) {
     val chat = mode == Mode.Chat
-    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
+    BoxWithConstraints(modifier.fillMaxSize().clipToBounds()) {
         val width = if (chat) minOf(maxWidth * 0.80f, 348.dp)
             else (LocalConfiguration.current.screenWidthDp.dp - 44.dp).coerceIn(220.dp, 348.dp)
         val widthPx = with(LocalDensity.current) { width.roundToPx() }
