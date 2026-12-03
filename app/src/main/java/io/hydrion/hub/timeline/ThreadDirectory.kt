@@ -26,6 +26,14 @@ private val revisionPattern = Regex("[a-f0-9]{64}")
 
 /** An explicitly supplied app-owned directory. There is no default path into live chat storage. */
 internal class ThreadDirectory private constructor(val root: File, val id: String, val initialSettings: String) {
+    fun verifyDatabase(db: SQLiteDatabase) {
+        check(db.version == 1)
+        db.query("SELECT thread,initial_settings FROM thread_meta").use {
+            check(it.moveToFirst() && it.getString(0) == id && it.getString(1) == initialSettings &&
+                !it.moveToNext()) { "Manifest and database disagree" }
+        }
+    }
+
     fun register(settings: TimelineSettings): String {
         listOf(settings.assistant, settings.provider, settings.model).forEach(::checkId)
         val bytes = JSONObject().put("assistant", settings.assistant).put("provider", settings.provider)

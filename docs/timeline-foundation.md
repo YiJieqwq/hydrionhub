@@ -5,6 +5,15 @@ The offline entry points are `ThreadTimeline.create(parent, threadId, settings)`
 does not open this format on startup. The normal application constructor supplies no Timeline writer. Live chat history and
 backup continue to use the existing files.
 
+For read-only navigation, `ThreadTurnSnapshot.open(directory, expectedThread, readAt)`
+validates the manifest and database identities and opens an existing store read-only.
+Omitting `readAt` pins the latest committed event sequence. Reuse that sequence with
+the same thread after reopening. Both page directions return turns in chronological
+order and exclude the cursor sequence. `windowAt(turnId, limit)` includes the anchor.
+The shared reader only loads turn headers for these queries. The debug card projection
+reads details on the same connection. Capture recovery remains an explicit writer
+operation. The normal release chat and Timeline still use their existing history.
+
 An internal `HubViewModel(app, timeline, stream)` constructor accepts a
 `PlainChatTimeline` with an explicit private test root. New unversioned text sends
 using Responses HTTP can record the local turn, generation and input, connection

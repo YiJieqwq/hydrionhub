@@ -30,11 +30,7 @@ internal class ThreadTimeline private constructor(
                 SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING)
             try {
                 db.setForeignKeyConstraintsEnabled(true)
-                check(db.version == 1)
-                db.query("SELECT thread,initial_settings FROM thread_meta").use {
-                    check(it.moveToFirst() && it.getString(0) == dir.id && it.getString(1) == dir.initialSettings &&
-                        !it.moveToNext()) { "Manifest and database disagree" }
-                }
+                dir.verifyDatabase(db)
                 return ThreadTimeline(dir, db)
             } catch (error: Throwable) {
                 db.close()
@@ -261,8 +257,11 @@ internal fun SQLiteDatabase.olderTurns(at: Long, beforeSeq: Long, limit: Int): L
     // Event sequences start at one. Check before subtracting so even Long.MIN_VALUE is an empty page.
     if (at < 1 || beforeSeq <= 1) return emptyList()
     val upper = minOf(at, beforeSeq - 1)
-    return query(TURN_PAGE_SQL, upper, limit).use { it.mapRows(Cursor::head) }
+    return turnHeads(TURN_PAGE_SQL, upper, limit)
 }
+
+internal fun SQLiteDatabase.turnHeads(sql: String, vararg args: Any): List<EventHead> =
+    query(sql, *args).use { it.mapRows(Cursor::head) }
 
 internal const val TURN_PAGE_SQL =
     "SELECT * FROM evt WHERE kind='TURN' AND seq<=? ORDER BY seq DESC LIMIT ?"

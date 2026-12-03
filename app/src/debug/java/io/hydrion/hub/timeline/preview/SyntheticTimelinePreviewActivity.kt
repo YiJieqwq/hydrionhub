@@ -70,15 +70,17 @@ class SyntheticTimelinePreviewActivity : ComponentActivity() {
     }
 }
 
+internal const val FieldNotesThread = "tidal-notes"
+
 /** Only writes to a fresh caller-owned fixture directory. No providers, tools or network clients are created. */
 private data class SeededTimeline(val directory: File, val events: List<Observation>, val connections: List<RecordedPhase>)
 
 private suspend fun seedPreviewTimeline(parent: File): SeededTimeline {
     val settings = TimelineSettings("Field assistant", "fixture", "field-notes")
-    return ThreadTimeline.create(parent, "tidal-notes", settings).use { store ->
+    return ThreadTimeline.create(parent, FieldNotesThread, settings).use { store ->
         val events = fieldNotesObservations(store.initialSettings)
         store.append(events)
-        SeededTimeline(File(parent, "tidal-notes"), events, fieldNotesConnectionTrace())
+        SeededTimeline(File(parent, FieldNotesThread), events, fieldNotesConnectionTrace())
     }
 }
 

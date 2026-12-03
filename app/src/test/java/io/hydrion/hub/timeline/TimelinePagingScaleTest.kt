@@ -43,6 +43,43 @@ class TimelinePagingScaleTest {
         }
     }
 
+    @Test fun readOnlySnapshotsCheckTheThreadAndNeverCreateOrRepairAStore() = runBlocking<Unit> {
+        val settings = TimelineSettings("assistant", "fixture", "model")
+        val a = File(temp.root, "a")
+        val b = File(temp.root, "b")
+        val missing = File(temp.root, "missing")
+        assertThrows(java.io.IOException::class.java) { runBlocking { ThreadTurnSnapshot.open(missing, "missing") } }
+        assertFalse(missing.exists())
+
+        ThreadTimeline.create(temp.root, "b", settings).use {
+            it.append(listOf(Observation("shared-id", F.Turn, 200)))
+        }
+        ThreadTimeline.create(temp.root, "a", settings).use { writer ->
+            ThreadTurnSnapshot.open(a, "a").use { empty ->
+                assertTrue(empty.readConnection.isReadOnly)
+                assertNull(empty.firstId)
+                assertNull(empty.lastId)
+                writer.append(listOf(Observation("shared-id", F.Turn, 100)))
+                assertTrue(empty.newer(0, 10).isEmpty())
+            }
+        }
+        ThreadTurnSnapshot.open(a, "a").use { first ->
+            ThreadTurnSnapshot.open(b, "b").use { second ->
+                assertEquals(100L, first.windowAt("shared-id", 1).single().observedAtMs)
+                assertEquals(200L, second.windowAt("shared-id", 1).single().observedAtMs)
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { ThreadTurnSnapshot.open(b, "a") } }
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { ThreadTurnSnapshot.open(a, "a", 2) } }
+
+        // An unreadable synthetic store remains available for inspection. Opening it must never repair or delete it.
+        val file = File(b, "timeline.db")
+        val damaged = ByteArray(4096) { 42 }
+        file.writeBytes(damaged)
+        assertThrows(android.database.sqlite.SQLiteException::class.java) { runBlocking { ThreadTurnSnapshot.open(b, "b") } }
+        assertArrayEquals(damaged, file.readBytes())
+    }
+
     // Android's query API does not expose VM-step counts. This optional host probe uses the same
     // committed native SQLite fixture, SQL, string bindings and expected rows as the store reader.
     private fun measureFrozenPage(dbFile: File, at: Long, expected: List<EventHead>): Long? {
@@ -85,7 +122,10 @@ class TimelinePagingScaleTest {
                 store.append(rows)
                 if (batch == 0) {
                     early = store.watermark()
-                    frozen = store.turns(early, limit = 23)
+                    frozen = ThreadTurnSnapshot.open(dir, "scale", early).use { snapshot ->
+                        snapshot.older(Long.MAX_VALUE, 23).asReversed()
+                    }
+                    assertEquals(store.turns(early, limit = 23), frozen)
                     assertEquals((250L downTo 228L).toList(), frozen.map { it.number })
                     initialSteps = measureFrozenPage(dbFile, early, frozen)
                 }
@@ -94,7 +134,17 @@ class TimelinePagingScaleTest {
         ThreadTimeline.open(dir).use { reopened ->
             val end = reopened.watermark()
             assertEquals(225_000L, end)
-            val oldPage = reopened.turns(early, limit = 23)
+            val oldPage = ThreadTurnSnapshot.open(dir, "scale", early).use { snapshot ->
+                assertEquals("t1", snapshot.firstId)
+                assertEquals("t250", snapshot.lastId)
+                val page = snapshot.older(Long.MAX_VALUE, 23)
+                assertEquals(page, snapshot.windowAt("t250", 23))
+                val older = snapshot.older(page.first().seq, 23)
+                assertEquals((205L..227L).toList(), older.map { it.number })
+                assertEquals(page, snapshot.newer(older.last().seq, 23))
+                assertTrue(snapshot.windowAt("t251", 23).isEmpty())
+                page.asReversed()
+            }
             assertEquals(frozen, oldPage)
             val next = reopened.turns(early, beforeSeq = oldPage.last().seq, limit = 23)
             assertEquals((227L downTo 205L).toList(), next.map { it.number })

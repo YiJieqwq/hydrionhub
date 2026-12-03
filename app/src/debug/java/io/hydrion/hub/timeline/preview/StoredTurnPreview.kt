@@ -1,7 +1,6 @@
 package io.hydrion.hub.timeline.preview
 
 import android.content.res.Resources
-import android.database.sqlite.SQLiteDatabase
 import io.hydrion.hub.R
 import io.hydrion.hub.timeline.*
 import kotlinx.coroutines.Dispatchers
@@ -110,34 +109,26 @@ internal fun startStamp(observedAtMs: Long, origin: Origin, zone: ZoneId): Strin
 
 /** Debug-only view of one immutable read horizon. There is no writer, transport or tool in this API. */
 internal class StoredTurnPreview private constructor(
-    private val db: SQLiteDatabase, val at: Long, val firstId: String?, val lastId: String?,
+    private val snapshot: ThreadTurnSnapshot,
     private val connections: Map<String, RecordedPhase>, private val recorded: Boolean,
 ) : Closeable {
+    private val db get() = snapshot.readConnection
+    val at get() = snapshot.at
+    val firstId get() = snapshot.firstId
+    val lastId get() = snapshot.lastId
+
     companion object {
         suspend fun open(root: File, connectionTrace: List<RecordedPhase> = emptyList(), expectedThread: String? = null,
-            readAt: Long? = null): StoredTurnPreview = withContext(Dispatchers.IO) {
-            val dir = ThreadDirectory.read(root, expectedThread)
-            val db = SQLiteDatabase.openDatabase(File(root, "timeline.db").path, null, SQLiteDatabase.OPEN_READONLY)
-            try {
-                check(db.isReadOnly && db.version == 1)
-                db.query("SELECT thread,initial_settings FROM thread_meta").use {
-                    check(it.moveToFirst() && it.getString(0) == dir.id && it.getString(1) == dir.initialSettings && !it.moveToNext())
-                }
-                val latest = db.query("SELECT ifnull(max(seq),0) FROM evt").use { it.moveToFirst(); it.getLong(0) }
-                val at = readAt?.also { check(it in 0..latest) } ?: latest
-                fun edge(order: String) = db.query("SELECT eid FROM evt WHERE kind='TURN' AND seq<=? ORDER BY seq $order LIMIT 1", at)
-                    .use { if (it.moveToFirst()) it.getString(0) else null }
-                StoredTurnPreview(db, at, edge("ASC"), edge("DESC"), connectionTrace.associateBy { it.event }, expectedThread != null)
-            } catch (error: Throwable) {
-                db.close()
-                throw error
-            }
+            readAt: Long? = null): StoredTurnPreview {
+            val connections = connectionTrace.associateBy { it.event }
+            val snapshot = ThreadTurnSnapshot.open(root, expectedThread ?: FieldNotesThread, readAt)
+            return StoredTurnPreview(snapshot, connections, expectedThread != null)
         }
     }
 
     fun needsRecovery(process: PlainChatProcess) = db.deadCaptures(process).isNotEmpty()
 
-    override fun close() = db.close()
+    override fun close() = snapshot.close()
 
     private fun heads(sql: String, vararg args: Any): List<EventHead> = db.query(sql, *args).use { rows ->
         buildList { while (rows.moveToNext()) add(rows.head()) }
@@ -273,19 +264,13 @@ internal class StoredTurnPreview private constructor(
 
     suspend fun page(edge: Long, older: Boolean, limit: Int, resources: Resources, zone: ZoneId): List<StoredTurnCard> =
         withContext(Dispatchers.IO) {
-            require(limit in 1..128)
-            val window = if (older) db.olderTurns(at, edge, limit).asReversed()
-                else heads("SELECT * FROM evt WHERE kind='TURN' AND seq>? AND seq<=? ORDER BY seq LIMIT ?", edge, at, limit)
+            val window = if (older) snapshot.older(edge, limit) else snapshot.newer(edge, limit)
             window.map { project(it, resources, zone) }
         }
 
     suspend fun windowAt(turnId: String, limit: Int, resources: Resources, zone: ZoneId): List<StoredTurnCard> =
         withContext(Dispatchers.IO) {
-            require(limit in 1..128)
-            val found = heads("SELECT * FROM evt WHERE eid=? AND kind='TURN' AND seq<=?", turnId, at).singleOrNull()
-                ?: return@withContext emptyList()
-            heads(TURN_PAGE_SQL, found.seq, limit)
-                .asReversed().map { project(it, resources, zone) }
+            snapshot.windowAt(turnId, limit).map { project(it, resources, zone) }
         }
 }
 
