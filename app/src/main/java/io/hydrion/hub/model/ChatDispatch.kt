@@ -58,6 +58,14 @@ internal class ChatDispatch(private val store: ThreadChatStore, private val thre
 internal val chatProcessClock = newId()
 private fun elapsed() = android.os.SystemClock.elapsedRealtime()
 
+internal fun SQLiteDatabase.hasForkIndex(): Boolean =
+    query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_fork_turn'").use { it.moveToFirst() }
+
+internal fun SQLiteDatabase.reserveForkTurn(turn: String): Long {
+    execSQL("INSERT OR IGNORE INTO chat_fork_turn(turn) VALUES(?)", arrayOf(turn))
+    return query("SELECT number FROM chat_fork_turn WHERE turn=?", turn).use { check(it.moveToFirst()); it.getLong(0) }
+}
+
 private fun SQLiteDatabase.publishSource(source: String): String {
     val eid = "source:" + source
     query("SELECT deleted FROM chat_source WHERE source=?", source).use {
@@ -65,19 +73,26 @@ private fun SQLiteDatabase.publishSource(source: String): String {
     }
     val turn = query("SELECT turn_id FROM chat_revision WHERE source=?", source).use { check(it.moveToFirst()); it.getString(0) }
     val msg = readMessage(readJson("body:" + source))
+    val forkedThread = hasForkIndex()
+    val copied = forkedThread && query("SELECT 1 FROM chat_fork_source WHERE source=?", source).use { it.moveToFirst() }
     val root = turn.removePrefix("turn:")
     if (!query("SELECT 1 FROM evt WHERE eid=?", turn).use { it.moveToFirst() }) {
         val rootSource = query("SELECT source FROM chat_revision WHERE slot=? ORDER BY version LIMIT 1", root)
             .use { if (it.moveToFirst()) it.getString(0) else null }
-        val stamp = rootSource?.let { readMessage(readJson("body:" + it)).createdAt } ?: msg.createdAt
+        val copiedRoot = forkedThread && rootSource != null &&
+            query("SELECT 1 FROM chat_fork_source WHERE source=?", rootSource).use { it.moveToFirst() }
+        val stamp = if (copiedRoot) System.currentTimeMillis() else rootSource?.let { readMessage(readJson("body:" + it)).createdAt } ?: msg.createdAt
+        val number = if (forkedThread) reserveForkTurn(turn) else null
         execSQL("""INSERT INTO evt(eid,kind,turn,ordinal,observed,origin,data)
-            SELECT ?, 'TURN', ?, coalesce(max(ordinal),0)+1, ?, 'CLIENT','{}' FROM evt WHERE kind='TURN'""",
-            arrayOf(turn,turn,stamp))
+            SELECT ?, 'TURN', ?, coalesce(?,max(ordinal)+1,1), ?, 'CLIENT','{}' FROM evt WHERE kind='TURN'""",
+            arrayOf(turn,turn,number,stamp))
     }
     val kind = if (msg.role == Role.User) "INPUT" else "GENERATION"
     execSQL("""INSERT INTO evt(eid,kind,turn,gen,parent,subject,observed,origin,data,clock_run,elapsed)
-        VALUES(?,?,?,?,?,?,?,'CLIENT','{}',?,?)""", arrayOf(eid, kind, turn, if (msg.role == Role.Assistant) eid else null, turn,
-        source, msg.sourceCreatedAt, chatProcessClock, elapsed()))
+        VALUES(?,?,?,?,?,?,?,'CLIENT',?,?,?)""", arrayOf(eid, kind, turn, if (msg.role == Role.Assistant) eid else null, turn,
+        source, if (copied) System.currentTimeMillis() else msg.sourceCreatedAt,
+        if (copied) JSONObject().put("localCopy", true).toString() else "{}",
+        if (copied) null else chatProcessClock, if (copied) null else elapsed()))
     execSQL("INSERT INTO chat_source(source,event) VALUES(?,?)", arrayOf(source,eid))
     return eid
 }

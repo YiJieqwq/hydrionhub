@@ -65,20 +65,25 @@ class NormalThreadChatTest : PlainChatFixture() {
         screen.runOnIdle { owner.viewModelStore.clear() }
     }
 
+    private fun simulatedReplies(reply: () -> String) = ResponsesTransport { url ->
+        val text = reply()
+        object : HttpURLConnection(url) {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override fun usingProxy() = false
+            override fun getOutputStream() = ByteArrayOutputStream()
+            override fun getResponseCode() = 200
+            override fun getContentType() = "text/event-stream"
+            override fun getInputStream() = frames(text, true).byteInputStream()
+        }
+    }
+
     @Test fun chatForkOwnsItsCopyAfterTheSourceVersionAndThreadAreDeleted() {
         val app = isolatedApp()
         val requests = AtomicInteger()
-        val transport = ResponsesTransport { url ->
+        val transport = simulatedReplies {
             check(requests.incrementAndGet() == 1) { "Reading a fork issued another request" }
-            object : HttpURLConnection(url) {
-                override fun connect() = Unit
-                override fun disconnect() = Unit
-                override fun usingProxy() = false
-                override fun getOutputStream() = ByteArrayOutputStream()
-                override fun getResponseCode() = 200
-                override fun getContentType() = "text/event-stream"
-                override fun getInputStream() = frames("recorded response", true).byteInputStream()
-            }
+            "recorded response"
         }
         var vm = attach(app, null, transport)
         val original = vm.state.value.current.id
@@ -125,6 +130,31 @@ class NormalThreadChatTest : PlainChatFixture() {
             assertNotEquals(reply.sourceId, copiedReply.sourceId)
             assertEquals(copy.sourceId, copiedReply.promptSourceId)
             assertEquals(text, copiedReply.prompt)
+            await { store.load().history.any { it.id == fork.id && it.messages.size == 2 } }
+            fun inspectForkTimeline(stage: String) {
+                screen.openConversationTimeline()
+                val tag = "preview-card:turn:" + copy.id
+                await { screen.onAllNodesWithTag(tag, true).fetchSemanticsNodes().size == 1 }
+                val card = hasAnyAncestor(hasTestTag(tag))
+                screen.onNode(card and hasText(text), true).assertIsDisplayed()
+                screen.onNode(card and hasText(app.getString(R.string.chat_fork_local_copy)), true).assertIsDisplayed()
+                screen.onNodeWithTag("preview-toggle:turn:" + copy.id, true).performClick()
+                screen.onNode(card and hasText("recorded response"), true).assertIsDisplayed()
+                val branchStore = requireNotNull(vm.threadStore)
+                val projected = runBlocking { branchStore.page(fork.id, null, Long.MAX_VALUE, app.resources, ZoneOffset.UTC) }
+                assertEquals(stage, 0L, projected.at)
+                val only = projected.cards.single()
+                assertNull(stage, only.start)
+                assertNull(stage, only.end)
+                assertNull(stage, only.outcome)
+                assertEquals(stage, 1, only.labels.lines.size)
+                branchStore.database(fork.id).use { db ->
+                    assertEquals(stage, 0, db.query("SELECT COUNT(*) FROM evt").use { it.moveToFirst(); it.getInt(0) })
+                }
+                screen.runOnUiThread { screen.activity.onBackPressedDispatcher.onBackPressed() }
+                screen.onNodeWithTag("message-timeline").assertIsDisplayed()
+            }
+            inspectForkTimeline("just forked")
 
             screen.runOnIdle {
                 vm.openConversation(original)
@@ -167,11 +197,75 @@ class NormalThreadChatTest : PlainChatFixture() {
                     useUnmergedTree = true).assertIsDisplayed()
             }
             assertForkDisplayed()
+            inspectForkTimeline("reopened after source redaction")
             screen.runOnIdle { vm.deleteConversation(original) }
             await { disk.load().history.map { it.id } == listOf(fork.id) }
             reopen()
             assertForkDisplayed()
+            inspectForkTimeline("reopened after source thread deletion")
             assertEquals(1, requests.get())
+        } finally {
+            screen.runOnIdle { owner.viewModelStore.clear() }
+        }
+    }
+
+    @Test fun sendingFromAForkKeepsItsCopiedTurnsAndFrozenPageCursor() {
+        val app = isolatedApp()
+        val requests = AtomicInteger()
+        val vm = attach(app, null, simulatedReplies { "fixture reply " + requests.incrementAndGet() })
+        val store = requireNotNull(vm.threadStore)
+        fun send(text: String, expected: Int) {
+            screen.onNodeWithContentDescription("消息输入框").performClick().performTextReplacement(text)
+            screen.onNodeWithContentDescription("发送消息").performClick()
+            screen.waitUntil(20_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                vm.state.value.current.messages.lastOrNull()?.text == "fixture reply " + expected && !vm.state.value.isGenerating
+            }
+        }
+        try {
+            val route = ProviderModel("fixture-model", "Fixture text")
+            screen.runOnIdle {
+                vm.providers.save(Provider("fixture-provider", Mode.Chat, "Fixture", ChatProtocol.ResponsesHttp.label,
+                    "https://fixture.invalid/v1", listOf(route)), "fixture-key", route.id)
+            }
+            send("first copied question", 1)
+            send("second copied question", 2)
+            screen.runOnIdle { check(vm.forkMessage(vm.state.value.current.messages.last().id)) }
+            val fork = vm.state.value.current
+            screen.waitUntil(20_000) { store.load().history.any { it.id == fork.id } }
+            fun page(at: Long?, before: Long = Long.MAX_VALUE, limit: Int = 1) = runBlocking {
+                store.page(fork.id, at, before, app.resources, ZoneOffset.UTC, limit)
+            }
+            val frozen = page(null)
+            val second = frozen.cards.single()
+            assertEquals(2L, second.turn.number)
+            assertEquals("second copied question", second.labels.heading)
+            assertEquals(0L, frozen.at)
+            send("branch input", 3)
+            val first = page(frozen.at, requireNotNull(frozen.nextBefore)).cards.single()
+            assertEquals("first copied question", first.labels.heading)
+            assertEquals(first.turn.id, frozen.first)
+            assertEquals(second.turn.id, page(frozen.at).cards.single().turn.id)
+            val live = page(null, limit = 3)
+            assertEquals(listOf(1L, 2L, 3L), live.cards.map { it.turn.number })
+            assertEquals(listOf(first.turn.id, second.turn.id), live.cards.take(2).map { it.turn.id })
+            assertEquals("branch input", live.cards.last().labels.heading)
+            assertEquals(Outcome.COMPLETED, live.cards.last().outcome)
+            for ((i, card) in live.cards.take(2).withIndex()) {
+                assertEquals(listOf("fixture reply " + (i + 1)), card.labels.lines.map { it.body })
+                assertNull(card.start)
+                assertNull(card.end)
+                assertNull(card.outcome)
+            }
+            store.database(fork.id).use { db ->
+                val refs = db.query("SELECT source FROM chat_input_ref").use { rows ->
+                    buildSet { while (rows.moveToNext()) add(rows.getString(0)) }
+                }
+                assertTrue(refs.containsAll(fork.messages.map { it.sourceId }))
+                val recorded = db.query("SELECT count(*) FROM evt WHERE kind='REQUEST'").use { it.moveToFirst(); it.getInt(0) }
+                assertEquals(1, recorded)
+            }
+            assertEquals(3, requests.get())
         } finally {
             screen.runOnIdle { owner.viewModelStore.clear() }
         }

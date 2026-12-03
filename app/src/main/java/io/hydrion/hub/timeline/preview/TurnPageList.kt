@@ -21,7 +21,8 @@ import io.hydrion.hub.ui.PageSearchItem
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 
-internal data class RecordedPage(val at: Long, val first: String?, val last: String?, val cards: List<StoredTurnCard>)
+internal data class RecordedPage(val at: Long, val first: String?, val last: String?, val cards: List<StoredTurnCard>,
+    val nextBefore: Long? = cards.firstOrNull()?.turn?.seq)
 
 @Composable
 internal fun TurnPageList(thread: String, read: suspend (Long?, Long, Resources, ZoneId) -> RecordedPage,
@@ -75,7 +76,7 @@ internal fun TurnPageList(thread: String, read: suspend (Long?, Long, Resources,
     Column(Modifier.fillMaxSize()) {
         if (hasEarlier && !failed) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { before = cards.first().turn.seq }, enabled = !loading) {
+                TextButton(onClick = { window?.nextBefore?.let { before = it } }, enabled = !loading) {
                     Text(stringResource(R.string.timeline_preview_older))
                 }
                 Text(stringResource(R.string.recorded_search_scope), style = MaterialTheme.typography.bodySmall)

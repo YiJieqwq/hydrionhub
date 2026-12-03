@@ -45,4 +45,6 @@
     <string name="chat_request_unconfirmed">Request delivery unconfirmed</string>
     <string name="chat_deleted_reference">%1$s (deleted)</string>
     <string name="chat_timeline_save_failed">The timeline update could not be saved. Check available storage.</string>
+    <string name="chat_fork_local_copy">Local copy</string>
+    <string name="chat_fork_reply">Copied reply</string>
 </resources>

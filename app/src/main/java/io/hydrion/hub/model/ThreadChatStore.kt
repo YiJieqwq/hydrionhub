@@ -17,6 +17,13 @@ import org.json.JSONObject
  * prepares a delta inside each participating directory before publishing the commit record.
  * Restart finishes a published transaction before reading. It never replays a chat or tool. */
 internal class ThreadChatStore(val root: File, internal val processId: String = chatProcessClock) {
+    // Retain the explicit fork intent across conflated writes until the new thread is committed.
+    // A discarded, never-saved thread need not be kept alive by this staging map.
+    private val pendingForks = java.util.Collections.synchronizedMap(java.util.WeakHashMap<String, Map<String, List<String>>>())
+    fun stageFork(fork: Conversation) {
+        pendingForks[fork.id] = fork.slots().values.groupBy({ it.turn }, { it.message.sourceId })
+    }
+
     private class Publication {
         var saved: SavedWorkspace? = null
         var order = 0L
@@ -88,6 +95,7 @@ internal class ThreadChatStore(val root: File, internal val processId: String = 
             prepare(snapshot, old, changed, removed, index, journal)
             recover()
         }
+        changed.forEach { pendingForks.remove(it.id) }
         publication.order = batch.order
         publication.saved = snapshot
         publication.revision.value++
@@ -257,6 +265,11 @@ internal class ThreadChatStore(val root: File, internal val processId: String = 
                     .apply { if (slot.message != prior?.message) put("body", writeMessage(slot.message)) })
             }
         }
+        pendingForks[chat.id]?.let { prefix ->
+            val turns = JSONArray()
+            prefix.forEach { (turn, sources) -> turns.put(JSONObject().put("turn", turn).put("sources", JSONArray(sources))) }
+            data.put("forkPrefix", turns)
+        }
         return data.put("changes", changes).put("removed", removed).put("observed", System.currentTimeMillis())
     }
 }
@@ -296,6 +309,16 @@ private fun SQLiteDatabase.applyDelta(data: JSONObject) = transaction {
         execSQL("INSERT OR REPLACE INTO chat_revision VALUES(?,?,?,?,?,?)", arrayOf(id, row.getString("slot"), row.getInt("position"),
             row.getInt("version"), row.getInt("selected"), row.getString("turn")))
         row.optJSONObject("body")?.let { replaceRecord("body:" + id, it) }
+    }
+    data.optJSONArray("forkPrefix")?.let { turns ->
+        // This navigation index contains only the new thread's IDs. Copied text is not a dispatch.
+        execSQL("CREATE TABLE IF NOT EXISTS chat_fork_turn(number INTEGER PRIMARY KEY, turn TEXT NOT NULL UNIQUE)")
+        execSQL("CREATE TABLE IF NOT EXISTS chat_fork_source(source TEXT PRIMARY KEY)")
+        for (turn in turns.rows()) {
+            reserveForkTurn(turn.getString("turn"))
+            for (source in turn.getJSONArray("sources").strings()) execSQL(
+                "INSERT OR IGNORE INTO chat_fork_source SELECT source FROM chat_revision WHERE source=?", arrayOf(source))
+        }
     }
 }
 

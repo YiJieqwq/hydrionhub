@@ -44,4 +44,6 @@
     <string name="chat_request_unconfirmed">请求是否发出未确认</string>
     <string name="chat_deleted_reference">%1$s（已删除）</string>
     <string name="chat_timeline_save_failed">时间轴更新保存失败，请检查可用存储空间。</string>
+    <string name="chat_fork_local_copy">本地副本</string>
+    <string name="chat_fork_reply">复制的回复</string>
 </resources>

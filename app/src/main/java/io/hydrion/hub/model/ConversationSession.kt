@@ -618,6 +618,7 @@ internal class ConversationSession(
         val end = source.messages.indexOfFirst { it.id == id }
         if (source.mode != Mode.Chat || screen.isGenerating || end < 0 || title.isBlank()) return false
         val fork = source.copyThrough(end, title, now(), keepVersions = false)
+        threadStore?.stageFork(fork)
         choose(fork, listOf(fork) + screen.history)
         save()
         return true
