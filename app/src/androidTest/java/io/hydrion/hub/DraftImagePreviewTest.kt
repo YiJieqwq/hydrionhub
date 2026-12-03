@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -137,7 +138,8 @@ class DraftImagePreviewTest {
             val layouts = mutableListOf<TextLayoutResult>()
             editor.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             val text = layouts.single()
-            assertEquals("Actual input size", 15.sp, text.layoutInput.style.fontSize)
+            assertEquals("Actual input size", 16.sp, text.layoutInput.style.fontSize)
+            assertEquals(FontWeight(350), text.layoutInput.style.fontWeight)
             assertEquals("Chat draft line height", 24.sp, text.layoutInput.style.lineHeight)
             assertEquals("Chat draft letter spacing", 0.1.sp, text.layoutInput.style.letterSpacing)
             assertTrue("There is room for a complete line of real input",

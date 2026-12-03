@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import io.hydrion.hub.ui.messages.LocalMessageStyle
+import io.hydrion.hub.ui.theme.ChatTextWeight
 
 internal val PeakEffortLabelColor = Color(0xFF924FF7)
 
@@ -29,7 +30,7 @@ internal data class ChatTriggerLabel(
 
     fun width(measurer: TextMeasurer, style: TextStyle, spaceWidth: Int): Int {
         fun widthOf(text: String, weight: FontWeight) = measurer.measure(text, style.copy(fontWeight = weight), maxLines = 1, softWrap = false).size.width
-        return widthOf(name, FontWeight.Medium) + (effort?.let { spaceWidth + effortWidth { widthOf(it, FontWeight.Normal) } } ?: 0)
+        return widthOf(name, FontWeight.Medium) + (effort?.let { spaceWidth + effortWidth { widthOf(it, ChatTextWeight) } } ?: 0)
     }
 
     fun effortWidth(measure: (String) -> Int): Int = effortLabels.maxOfOrNull(measure) ?: 0
@@ -71,7 +72,7 @@ internal fun ChatTriggerText(label: ChatTriggerLabel, dark: Boolean, style: Text
                 dark -> Color(0xFFAFAFAF)
                 else -> colors.onSurfaceVariant
             }
-            Text(effort, style = style, fontWeight = FontWeight.Normal, color = ink,
+            Text(effort, style = style, fontWeight = ChatTextWeight, color = ink,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }) { children, limits ->

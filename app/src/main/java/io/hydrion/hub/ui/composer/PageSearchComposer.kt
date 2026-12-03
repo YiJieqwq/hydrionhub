@@ -32,6 +32,7 @@ import io.hydrion.hub.R
 import io.hydrion.hub.ui.ThreadPageSearch
 import io.hydrion.hub.ui.theme.HubShapes
 import io.hydrion.hub.ui.theme.HubStyle
+import io.hydrion.hub.ui.theme.forChatText
 
 internal object ChatFieldMetrics {
     val SingleRowHeight = 48.dp
@@ -106,7 +107,7 @@ internal fun PageSearchComposer(search: ThreadPageSearch, @StringRes hintRes: In
     val gap = lerp(ChatFieldMetrics.dockGap(rest, with(density) { nav.toDp() }), 12.25.dp, opened)
     val colors = MaterialTheme.colorScheme
     val hint = stringResource(hintRes)
-    val style = MaterialTheme.typography.bodyLarge.copy(letterSpacing = .1.sp, color = colors.onSurface)
+    val style = MaterialTheme.typography.bodyLarge.forChatText().copy(letterSpacing = .1.sp, color = colors.onSurface)
     Box(Modifier.fillMaxWidth().padding(start = side, end = side, bottom = gap)) {
         Surface(Modifier.fillMaxWidth().testTag("composer-capsule").border(.66.dp, HubStyle.ComposerBorder, HubShapes.Large),
             shape = HubShapes.Large, color = colors.surfaceContainerHigh) {

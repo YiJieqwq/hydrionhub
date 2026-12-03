@@ -43,6 +43,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import io.hydrion.hub.localtools.LocalMcpFixture
+import io.hydrion.hub.ui.assertChatTextStyle
 import io.hydrion.hub.MainActivity
 import org.json.JSONObject
 import io.hydrion.hub.R
@@ -316,18 +317,18 @@ class ReplyBubbleInteractionTest {
         open(initial = usageChat(answer))
         screen.onNodeWithContentDescription(label(R.string.turn_edit)).performScrollTo().performClick()
         val userEditor = screen.onNode(hasSetTextAction() and hasText(question.text))
-        assertEquals(15.sp, layoutOf(userEditor).layoutInput.style.fontSize)
+        assertChatTextStyle(layoutOf(userEditor).layoutInput.style)
         userEditor.performTextReplacement("Edited prompt")
         confirm(R.string.settings_save)
         screen.onNodeWithText("Edited prompt").assertIsDisplayed()
-        assertEquals(15.sp, textLayout("Edited prompt").layoutInput.style.fontSize)
+        assertChatTextStyle(textLayout("Edited prompt").layoutInput.style)
         more()
         tap(R.string.turn_edit)
         val assistantEditor = screen.onNode(hasSetTextAction() and hasText(answer.text)).assertIsDisplayed()
-        assertEquals(15.sp, layoutOf(assistantEditor).layoutInput.style.fontSize)
+        assertChatTextStyle(layoutOf(assistantEditor).layoutInput.style)
         assistantEditor.performTextReplacement("已编辑 Edited")
         confirm(R.string.settings_save)
-        assertEquals(15.sp, textLayout("已编辑 Edited").layoutInput.style.fontSize)
+        assertChatTextStyle(textLayout("已编辑 Edited").layoutInput.style)
     }
 
     private fun usageChat(reply: Message, vararg revisions: Message) = Conversation(title = "Usage fixture",
@@ -446,11 +447,15 @@ class ReplyBubbleInteractionTest {
                 val expectedGap = if (!user) 16.89f else if (chinese) 17.87f else 18.89f
                 near(expectedGap, baselineGap)
                 val layout = textLayout(msg.text)
-                assertEquals(15.sp, layout.layoutInput.style.fontSize)
+                assertChatTextStyle(layout.layoutInput.style)
                 assertEquals(if (user) 21.7.sp else 23.55.sp, layout.layoutInput.style.lineHeight)
                 if (user) {
                     val bubble = node(hasTestTag("message-user-bubble")).fetchSemanticsNode().boundsInWindow
-                    val lines = if (msg == first) 1 else 2
+                    val lines = when {
+                        msg == first -> 1
+                        narrow -> 3
+                        else -> 2
+                    }
                     assertEquals(lines, textLayout(msg.text).lineCount)
                     val inkWidth = (0 until lines).maxOf(layout::getLineRight) - (0 until lines).minOf(layout::getLineLeft)
                     assertEquals("12dp padding on both sides of the shaped text", inkWidth + 24 * density, bubble.width, 2f)
@@ -1207,8 +1212,10 @@ class ReplyBubbleInteractionTest {
         open(fontScale = 1.5f, initial = Conversation(messages = listOf(reply)))
         fun size(text: String) = textLayout(text).layoutInput.style.fontSize.value
         val paragraph = textLayout("Paragraph body with inline").layoutInput
-        assertEquals(15.sp, paragraph.style.fontSize)
-        assertEquals(15.7f * .86f, paragraph.text.spanStyles.single { it.item.fontFamily == androidx.compose.ui.text.font.FontFamily.Monospace }.item.fontSize.value, .001f)
+        assertChatTextStyle(paragraph.style)
+        val code = paragraph.text.spanStyles.single { it.item.fontFamily == androidx.compose.ui.text.font.FontFamily.Monospace }.item
+        assertEquals(15.7f * .86f, code.fontSize.value, .001f)
+        assertEquals(androidx.compose.ui.text.font.FontWeight.Normal, code.fontWeight)
         for ((name, reference) in headings.zip(listOf(22.765f, 19.939f, 17.741f, 15.7f, 14.758f, 13.816f)))
             assertEquals(name, reference, size(name), .002f)
         assertEquals(13f, size("plain_sample"), .01f)

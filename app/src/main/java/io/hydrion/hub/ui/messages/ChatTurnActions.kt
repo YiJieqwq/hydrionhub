@@ -34,6 +34,7 @@ import io.hydrion.hub.provider.chatProtocol
 import io.hydrion.hub.ui.continueEditedReply
 import io.hydrion.hub.ui.sendEditedBranch
 import io.hydrion.hub.ui.theme.HubShapes
+import io.hydrion.hub.ui.theme.forChatText
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
 
@@ -197,7 +198,8 @@ private fun AssistantReplyEditor(msg: Message, chat: Conversation, vm: HubViewMo
                 }) { Text(stringResource(R.string.settings_save)) }
             }
             issue?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), enabled = !submitting, minLines = 4, maxLines = 16)
+            OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), enabled = !submitting, minLines = 4, maxLines = 16,
+                textStyle = if (chat.mode == Mode.Chat) LocalTextStyle.current.forChatText() else LocalTextStyle.current)
         }
     }
 }
@@ -314,7 +316,8 @@ internal fun ChatTurnOverlay(msg: Message, chat: Conversation, vm: HubViewModel,
             AlertDialog(onDismissRequest = dismiss, title = { Text(stringResource(R.string.turn_edit)) },
                 text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = input, onValueChange = { input = it }, enabled = !preparing, minLines = 2, maxLines = 8,
-                        textStyle = LocalTextStyle.current.copy(fontSize = MaterialTheme.typography.bodyLarge.fontSize))
+                        textStyle = if (chat.mode == Mode.Chat) LocalTextStyle.current.forChatText()
+                            else LocalTextStyle.current.copy(fontSize = MaterialTheme.typography.bodyLarge.fontSize))
                     if (chat.mode == Mode.Chat && chat.messages.lastOrNull()?.id != msg.id) {
                         val chatModel = catalog.selectedEntry(Mode.Chat)
                         val editedDraft = before.draft.copy(text = input, attachments = msg.attachments)

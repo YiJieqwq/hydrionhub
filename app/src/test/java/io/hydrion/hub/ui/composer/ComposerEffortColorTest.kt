@@ -17,6 +17,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.TextStyle
 import androidx.lifecycle.ViewModelProvider
+import io.hydrion.hub.ui.assertChatTextStyle
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.R
 import io.hydrion.hub.model.HubViewModel
@@ -69,10 +70,10 @@ class ComposerEffortColorTest {
         val style = suffix.style()
         assertEquals(level, expected[index], style.color)
         val modelStyle = source("Atlas").style()
-        assertEquals(15.sp, modelStyle.fontSize)
+        assertEquals(16.sp, modelStyle.fontSize)
         assertEquals(FontWeight.Medium, modelStyle.fontWeight)
         assertEquals(modelStyle.fontSize, style.fontSize)
-        assertEquals(FontWeight.Normal, style.fontWeight)
+        assertChatTextStyle(style)
         RowSample(modelStyle, style.copy(color = Color.Unspecified), suffix.fetchSemanticsNode().boundsInRoot, pickerInk)
     }
 
@@ -137,10 +138,10 @@ class ComposerEffortColorTest {
         trigger.performClick()
         tag("chat-model-select").performClick()
         val hint = screen.activity.getString(R.string.chat_panel_model_search_hint)
-        assertEquals(15.sp, screen.onNode(hasText(hint) and hasAnyAncestor(hasTestTag("chat-model-search-field")), useUnmergedTree = true).style().fontSize)
+        assertChatTextStyle(screen.onNode(hasText(hint) and hasAnyAncestor(hasTestTag("chat-model-search-field")), useUnmergedTree = true).style())
         val field = tag("chat-model-search-field").performClick()
         field.performTextReplacement("Lantern")
-        assertEquals(15.sp, field.style().fontSize)
+        assertChatTextStyle(field.style())
     }
 
     @Test fun lightComposerRestoresItsOriginalSecondaryInkWhenEnabled() {

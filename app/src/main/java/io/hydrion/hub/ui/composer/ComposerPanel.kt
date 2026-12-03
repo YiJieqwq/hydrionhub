@@ -65,6 +65,7 @@ import io.hydrion.hub.R
 import io.hydrion.hub.provider.ChatModelPickerState
 import io.hydrion.hub.ui.behindToolsPage
 import io.hydrion.hub.ui.theme.HubShapes
+import io.hydrion.hub.ui.theme.forChatText
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -382,6 +383,7 @@ internal fun ToolPanelHeading(onBack: () -> Unit, countLabel: String) {
 @Composable
 internal fun PanelModelSearch(picker: ChatModelPickerState, enabled: Boolean, atFavorites: Boolean, onFavorites: (() -> Unit)?) {
     val hint = stringResource(R.string.chat_panel_model_search_hint)
+    val searchStyle = MaterialTheme.typography.bodyLarge.forChatText()
     val colors = MaterialTheme.colorScheme
     var focused by remember { mutableStateOf(false) }
     var lastQuery by remember(picker) { mutableStateOf(picker.searchQuery) }
@@ -408,7 +410,7 @@ internal fun PanelModelSearch(picker: ChatModelPickerState, enabled: Boolean, at
                         }
                     }, Modifier.weight(1f).focusProperties { canFocus = enabled }.onFocusChanged { focused = it.isFocused }
                         .testTag("chat-model-search-field").semantics { contentDescription = hint },
-                        readOnly = !enabled, singleLine = true, textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+                        readOnly = !enabled, singleLine = true, textStyle = searchStyle.copy(color = colors.onSurface),
                         cursorBrush = SolidColor(colors.primary), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { if (enabled) picker.submitSearch() }),
                         decorationBox = { field ->
@@ -418,7 +420,7 @@ internal fun PanelModelSearch(picker: ChatModelPickerState, enabled: Boolean, at
                                 }
                                 Box(Modifier.weight(1f).padding(end = if (onFavorites == null) 12.dp else 0.dp,
                                     top = 12.dp, bottom = 12.dp), contentAlignment = Alignment.CenterStart) {
-                                    if (value.text.isEmpty()) PanelPromptText(hint, colors.onSurfaceVariant, MaterialTheme.typography.bodyLarge)
+                                    if (value.text.isEmpty()) PanelPromptText(hint, colors.onSurfaceVariant, searchStyle)
                                     field()
                                 }
                             }

@@ -134,6 +134,7 @@ import io.hydrion.hub.ui.messages.rememberGeneratedPreview
 import io.hydrion.hub.ui.theme.HubShapes
 import io.hydrion.hub.ui.theme.HubStyle
 import io.hydrion.hub.ui.theme.capsuleEdge
+import io.hydrion.hub.ui.theme.forChatText
 import io.hydrion.hub.ui.ThreadPageSearch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -532,7 +533,7 @@ internal fun HubComposer(
     val foldedHeight = if (chat) ChatFieldMetrics.SingleRowHeight else FoldedEditorMinHeight
     val editorMinHeight = lerp(foldedHeight, 46.5.dp, toolbar)
     val controlRowHeight = 47.75.dp
-    val editorTextStyle = MaterialTheme.typography.bodyLarge
+    val editorTextStyle = if (chat) MaterialTheme.typography.bodyLarge.forChatText() else MaterialTheme.typography.bodyLarge
     val textTop = lerp(FoldedTextTop, OpenTextTop, toolbar)
     val safeArea = WindowInsets.safeDrawing
     // Keep the same measured node between the capsule and its parent when the picker opens.

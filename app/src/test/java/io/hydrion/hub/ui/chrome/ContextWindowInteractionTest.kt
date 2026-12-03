@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import io.hydrion.hub.ui.HydrionApp
 import io.hydrion.hub.ui.openConversationInfo
+import io.hydrion.hub.ui.assertChatTextStyle
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.R
 import io.hydrion.hub.model.*
@@ -352,7 +353,7 @@ class ContextWindowInteractionTest {
         assertEquals(12f, countSp(), 0f)
         fun checkHint(hint: String) {
             val node = screen.onNode(hasText(hint) and hasAnyAncestor(hasTestTag("page-search-editor")), useUnmergedTree = true)
-            assertEquals(15f, layoutStyle(node.assertIsDisplayed()).fontSize.value, 0f)
+            assertChatTextStyle(layoutStyle(node.assertIsDisplayed()))
         }
         checkHint("Search objects")
         val parts = screen.onAllNodes(SemanticsMatcher("context categories") {
@@ -364,7 +365,7 @@ class ContextWindowInteractionTest {
         keyboard(240)
         val files = screen.activity.getString(io.hydrion.hub.R.string.panel_files)
         field.performTextReplacement(files)
-        assertEquals(15f, layoutStyle(field).fontSize.value, 0f)
+        assertChatTextStyle(layoutStyle(field))
         count.assertTextEquals("1/1")
         assertEquals(14f, countSp(), 0f)
         tag("page-match:env:Files").assertIsDisplayed()
@@ -465,9 +466,9 @@ class ContextWindowInteractionTest {
         panel.assertDoesNotExist()
         val search = tag("chat-find-editor")
         val hint = screen.onNode(hasText("Find in page") and hasAnyAncestor(hasTestTag("chat-find-editor")), useUnmergedTree = true)
-        assertEquals(15f, layoutStyle(hint).fontSize.value, 0f)
+        assertChatTextStyle(layoutStyle(hint))
         search.performClick().performTextInput("fixture")
-        assertEquals(15f, layoutStyle(search).fontSize.value, 0f)
+        assertChatTextStyle(layoutStyle(search))
         screen.onNodeWithText("1/2").assertIsDisplayed()
         screen.onNodeWithContentDescription("下一处").performTouchInput { click() }
         screen.onNodeWithText("2/2").assertIsDisplayed()
@@ -551,9 +552,9 @@ class ContextWindowInteractionTest {
         tag("header-drawer-capsule").performTouchInput { click() }
         val hint = screen.activity.getString(io.hydrion.hub.R.string.drawer_search)
         val field = screen.onNode(hasSetTextAction() and hasContentDescription(hint))
-        assertEquals(15f, layoutStyle(screen.onNodeWithText(hint, useUnmergedTree = true)).fontSize.value, 0f)
+        assertChatTextStyle(layoutStyle(screen.onNodeWithText(hint, useUnmergedTree = true)))
         field.performClick().performTextInput("Reading")
-        assertEquals(15f, layoutStyle(field).fontSize.value, 0f)
+        assertChatTextStyle(layoutStyle(field))
     }
 
     @Test fun drawerLongPressOffersRenamePinAndDeleteForTheOpenChat() {

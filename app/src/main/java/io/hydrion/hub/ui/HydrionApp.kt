@@ -91,6 +91,7 @@ import io.hydrion.hub.ui.sidebar.WorkspaceDrawer
 import io.hydrion.hub.ui.theme.HydrionTheme
 import io.hydrion.hub.ui.theme.HubStyle
 import io.hydrion.hub.ui.theme.ProviderTheme
+import io.hydrion.hub.ui.theme.forChatText
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
@@ -640,7 +641,8 @@ private fun FindBar(query: String, onQuery: (String) -> Unit, index: Int, count:
         verticalAlignment = Alignment.CenterVertically
     ) {
         OutlinedTextField(query, onQuery, Modifier.weight(1f).testTag("chat-find-editor"),
-            placeholder = { Text(stringResource(R.string.chat_find_in_page)) }, singleLine = true)
+            textStyle = LocalTextStyle.current.forChatText(), singleLine = true,
+            placeholder = { Text(stringResource(R.string.chat_find_in_page), style = LocalTextStyle.current.forChatText()) })
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (query.isNotBlank()) Text(if (count == 0) "0/0" else "${index + 1}/$count",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

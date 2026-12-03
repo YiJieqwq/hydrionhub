@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import io.hydrion.hub.R
 import io.hydrion.hub.ui.theme.HubShapes
 import io.hydrion.hub.ui.theme.HubStyle
+import io.hydrion.hub.ui.theme.forChatText
 import io.hydrion.hub.model.Conversation
 import io.hydrion.hub.ui.profile.LocalProfileStore
 import io.hydrion.hub.ui.profile.ProfileAvatar
@@ -380,17 +381,17 @@ internal fun DrawerSearch(query: String, onQuery: (String) -> Unit, modifier: Mo
                     Modifier.size(18.dp), tint = colors.onSurfaceVariant)
             }
         } else Icon(Icons.Outlined.Search, null, Modifier.padding(start = 12.dp).size(18.dp), tint = colors.onSurfaceVariant)
-        val inputSize = MaterialTheme.typography.bodyLarge.fontSize
+        val searchStyle = MaterialTheme.typography.bodyMedium.forChatText()
         BasicTextField(value = query, onValueChange = onQuery, singleLine = true,
             modifier = Modifier.weight(1f).semantics { contentDescription = hint },
-            textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = inputSize, color = colors.onSurface),
+            textStyle = searchStyle.copy(color = colors.onSurface),
             keyboardOptions = KeyboardOptions(imeAction = if (global) ImeAction.Search else ImeAction.Default),
             keyboardActions = if (global) KeyboardActions(onSearch = { onSubmit() }) else KeyboardActions.Default,
             cursorBrush = SolidColor(colors.primary),
             decorationBox = { field ->
                 Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) Text(hint, Modifier.align(Alignment.Center), color = colors.onSurfaceVariant,
-                        fontSize = inputSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        style = LocalTextStyle.current.forChatText(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     field()
                 }
             })
