@@ -1,7 +1,8 @@
 <resources>
     <string name="assistant_detail">Agent Configuration</string>
-    <string name="assistant_basic">Basic Configuration</string>
+    <string name="assistant_basic">Basic</string>
     <string name="assistant_prompts">Prompts</string>
+    <string name="assistant_custom">Custom</string>
     <string name="assistant_persona">System prompt</string>
     <string name="assistant_persona_help">Included when this assistant sends a chat request to the selected provider.</string>
     <string name="assistant_avatar_text">Avatar emoji or initials</string>

@@ -5,7 +5,7 @@
     <string name="panel_persistent_memory">Persistent Memory</string>
     <string name="panel_persistent_memory_detail">Local notes for this agent, kept outside automatic compression.</string>
     <string name="panel_interaction_context">Interaction Context</string>
-    <string name="panel_interaction_context_detail">Open Basic Configuration for this agent and view the current thread’s context usage.</string>
+    <string name="panel_interaction_context_detail">Open this agent’s Basic tab to view context usage for the current thread.</string>
     <string name="panel_mode_count">Modes %1$d/2</string>
     <string name="panel_work">Work environment</string>
     <string name="panel_environment">Environment</string>

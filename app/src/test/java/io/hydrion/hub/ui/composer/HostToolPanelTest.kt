@@ -171,13 +171,13 @@ class HostToolPanelTest {
 
     @Test @Config(qualifiers = "en-rUS-w320dp-h640dp")
     fun agentPanelOpensOnlyTheCurrentMemoryAndThreadContextAndPreservesTheDraft() =
-        checkAgentConfiguration("Agent Configuration", "Control Panel")
+        checkAgentConfiguration("Agent Configuration", "Control Panel", listOf("Basic", "Prompts", "Memory", "Custom"))
 
     @Test @Config(qualifiers = "zh-rCN-w320dp-h640dp")
     fun agentConfigurationAndControlPanelUseTheCurrentThreadInChinese() =
-        checkAgentConfiguration("智能体配置", "控制面板")
+        checkAgentConfiguration("智能体配置", "控制面板", listOf("基础", "提示词", "记忆", "自定义"))
 
-    private fun checkAgentConfiguration(configurationTitle: String, panelTitle: String) {
+    private fun checkAgentConfiguration(configurationTitle: String, panelTitle: String, tabs: List<String>) {
         val defaultId = screen.runOnIdle {
             val id = vm.state.value.current.assistantId
             vm.setDraft("Archived fixture ".repeat(28))
@@ -209,6 +209,47 @@ class HostToolPanelTest {
         selectedTab(R.string.assistant_basic).assertIsDisplayed()
         screen.onNode(hasText(configurationTitle) and hasAnyAncestor(config)).assertIsDisplayed()
         screen.onNodeWithTag("assistant-detail-" + defaultId).assertDoesNotExist()
+        val tab = SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Tab) and hasAnyAncestor(config)
+        screen.onAllNodes(tab).assertCountEquals(4)
+        val pageBounds = screen.onNode(config).getUnclippedBoundsInRoot()
+        var previousEnd = pageBounds.left
+        tabs.forEach { title ->
+            val button = screen.onNode(tab and hasText(title)).assertIsDisplayed()
+            val bounds = button.getUnclippedBoundsInRoot()
+            assertTrue("$title fits in order", bounds.left >= previousEnd && bounds.right <= pageBounds.right)
+            previousEnd = bounds.right
+            val layouts = mutableListOf<TextLayoutResult>()
+            button.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            assertEquals(1, layout.lineCount)
+            assertEquals(title.length, layout.getLineEnd(0, visibleEnd = true))
+            assertTrue("All glyphs in $title fit", layout.getLineLeft(0) >= 0f && layout.getLineRight(0) <= layout.size.width)
+            assertFalse(layout.isLineEllipsized(0))
+        }
+        screen.onNode(tab and hasText(tabs[1])).performClick().assertIsSelected()
+        screen.onNodeWithTag("assistant-system-prompt").assertIsDisplayed()
+        screen.onNode(tab and hasText(tabs[3])).performClick().assertIsSelected()
+        fun extension(title: Int) = screen.onNode(hasText(label(title)) and hasClickAction() and hasAnyAncestor(config))
+        fun closeExtension() = screen.onNode(hasContentDescription(label(R.string.settings_back)) and
+            hasAnyAncestor(isDialog()) and !hasAnyAncestor(config)).performClick()
+        extension(R.string.settings_skill).performClick()
+        waitForText(label(R.string.skill_paste))
+        screen.onNodeWithText(label(R.string.skill_paste)).performClick()
+        screen.onNodeWithText("SKILL.md").assertIsDisplayed()
+        screen.onNodeWithText(label(R.string.settings_cancel)).performClick()
+        closeExtension()
+        extension(R.string.settings_mcp).performClick()
+        waitForText(label(R.string.mcp_add_fixture))
+        screen.onNodeWithText(label(R.string.mcp_add_fixture)).performClick()
+        waitForText(label(R.string.mcp_fixture))
+        runBlocking {
+            val added = mcpFile(noteFiles, chat.assistantId).read().servers.single()
+            assertFalse(added.trusted)
+            assertFalse(added.enabled)
+            assertTrue(mcpFile(noteFiles, defaultId).read().servers.isEmpty())
+        }
+        closeExtension()
+        screen.onNode(tab and hasText(tabs[3])).assertIsSelected()
         leaveAgent()
         screen.onNode(hasContentDescription("消息输入框") and hasSetTextAction()).assertTextContains("Panel draft")
         open()
@@ -220,7 +261,7 @@ class HostToolPanelTest {
         assertTrue(act("InteractionContext").getUnclippedBoundsInRoot().top < act("PersistentMemory").getUnclippedBoundsInRoot().top)
         act("PersistentMemory").performScrollTo().assertTextContains(label(R.string.panel_persistent_memory_detail))
         tap("PersistentMemory")
-        selectedTab(R.string.panel_persistent_memory).assertIsDisplayed()
+        selectedTab(R.string.settings_memory).assertIsDisplayed()
         waitForText("Visible fixture note")
         screen.onNodeWithText("Visible fixture note").performScrollTo().assertIsDisplayed()
         screen.onNodeWithText("Other fixture note").assertDoesNotExist()

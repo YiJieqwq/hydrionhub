@@ -9,6 +9,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.semantics.semantics
@@ -35,6 +36,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.hydrion.hub.R
 import io.hydrion.hub.model.*
 import io.hydrion.hub.provider.ModelCatalog
+import io.hydrion.hub.provider.ModelSettingsFrame
+import io.hydrion.hub.provider.ModelSettingsRow
+import io.hydrion.hub.ui.composer.PanelWindow
 import io.hydrion.hub.provider.ModelSelectionSheet
 import io.hydrion.hub.provider.route
 import io.hydrion.hub.ui.sidebar.AssistantAvatar
@@ -42,8 +46,8 @@ import io.hydrion.hub.ui.theme.HubShapes
 import kotlinx.coroutines.launch
 
 internal enum class AssistantTab(val label: Int) {
-    Basic(R.string.assistant_basic), Prompt(R.string.assistant_prompts), Memory(R.string.panel_persistent_memory),
-    Skills(R.string.settings_skill), Mcp(R.string.settings_mcp)
+    Basic(R.string.assistant_basic), Prompt(R.string.assistant_prompts), Memory(R.string.settings_memory),
+    Custom(R.string.assistant_custom)
 }
 
 @Composable
@@ -63,9 +67,38 @@ internal fun AssistantDetail(vm: HubViewModel, id: String, initialTab: Assistant
         }, close = close, initialTab = initialTab, openAtContextLimit = openAtContextLimit, onThreadContext = onThreadContext) { tab ->
             when (tab) {
                 AssistantTab.Memory -> MemorySettings(vm, close, id)
-                AssistantTab.Skills -> SkillSettings(vm, close, id)
-                AssistantTab.Mcp -> McpSettings(vm, close, id)
+                AssistantTab.Custom -> AssistantCustomSettings(vm, id)
                 else -> error("Unexpected assistant tool tab")
+            }
+        }
+    }
+}
+
+private enum class AgentExtension(val title: Int, val icon: Int) {
+    Skills(R.string.settings_skill, R.drawable.lucide_wand_sparkles),
+    Mcp(R.string.settings_mcp, R.drawable.lucide_server)
+}
+
+@Composable
+private fun AssistantCustomSettings(vm: HubViewModel, ownerId: String) {
+    var editing by rememberSaveable { mutableStateOf<AgentExtension?>(null) }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        DetailCard {
+            for (extension in AgentExtension.entries) {
+                ModelSettingsRow(stringResource(extension.title), { editing = extension }, leading = {
+                    Icon(painterResource(extension.icon), null, Modifier.size(20.dp))
+                })
+            }
+        }
+    }
+    editing?.let { extension ->
+        val back = { editing = null }
+        PanelWindow(back) {
+            ModelSettingsFrame(stringResource(extension.title), back) {
+                when (extension) {
+                    AgentExtension.Skills -> SkillSettings(vm, back, ownerId)
+                    AgentExtension.Mcp -> McpSettings(vm, back, ownerId)
+                }
             }
         }
     }
@@ -101,7 +134,7 @@ internal fun AssistantEditor(
     val scope = rememberCoroutineScope()
     val back: () -> Unit = { if (dirty) discard = true else close() }
     LaunchedEffect(pager.currentPage) {
-        if (tabs.layoutInfo.visibleItemsInfo.none { it.index == pager.currentPage }) tabs.animateScrollToItem(pager.currentPage)
+        tabs.animateScrollToItem(pager.currentPage)
     }
     Dialog(onDismissRequest = back, properties = DialogProperties(usePlatformDefaultWidth = false,
         decorFitsSystemWindows = false, dismissOnClickOutside = false)) {
@@ -124,16 +157,17 @@ internal fun AssistantEditor(
                 val colors = MaterialTheme.colorScheme
                 BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 8.dp)) {
                     val n = AssistantTab.entries.size
-                    val width = maxOf(88.dp, (maxWidth - 8.dp - 6.dp * (n - 1)) / n)
-                    LazyRow(Modifier.fillMaxWidth().clip(HubShapes.Large).background(colors.surfaceContainer),
+                    val available = maxWidth
+                    val width = maxOf(48.dp, (available - 8.dp - 6.dp * (n - 1)) / n)
+                    LazyRow(Modifier.fillMaxWidth().selectableGroup().clip(HubShapes.Large).background(colors.surfaceContainer),
                         state = tabs, horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(4.dp)) {
                         items(AssistantTab.entries.size) { i ->
                             val active = pager.currentPage == i
-                            Box(Modifier.width(width).clip(HubShapes.Small)
+                            Box(Modifier.widthIn(min = width, max = maxOf(width, available)).clip(HubShapes.Small)
                                 .then(if (active) Modifier.background(colors.primary.copy(alpha = .14f)) else Modifier)
                                 .selectable(active, role = Role.Tab, onClick = { scope.launch { pager.animateScrollToPage(i) } })
                                 .heightIn(min = 36.dp).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
-                                Text(stringResource(AssistantTab.entries[i].label), fontSize = 14.sp,
+                                Text(stringResource(AssistantTab.entries[i].label), fontSize = 14.sp, maxLines = 1,
                                     color = if (active) colors.primary else colors.onSurface.copy(alpha = .82f))
                             }
                         }

@@ -1,7 +1,8 @@
 <resources>
     <string name="assistant_detail">智能体配置</string>
-    <string name="assistant_basic">基础配置</string>
+    <string name="assistant_basic">基础</string>
     <string name="assistant_prompts">提示词</string>
+    <string name="assistant_custom">自定义</string>
     <string name="assistant_persona">系统提示词</string>
     <string name="assistant_persona_help">此助手发起聊天请求时，系统提示词会一同发送给所选供应商。</string>
     <string name="assistant_avatar_text">头像表情或缩写</string>

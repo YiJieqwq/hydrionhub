@@ -5,7 +5,7 @@
     <string name="panel_persistent_memory">持久记忆</string>
     <string name="panel_persistent_memory_detail">保存在本机的智能体笔记，不参与自动压缩。</string>
     <string name="panel_interaction_context">交互上下文</string>
-    <string name="panel_interaction_context_detail">打开此智能体的基础配置，查看当前线程的上下文用量。</string>
+    <string name="panel_interaction_context_detail">打开此智能体的「基础」页，查看当前线程的上下文用量。</string>
     <string name="panel_mode_count">模式 %1$d/2</string>
     <string name="panel_work">工作环境</string>
     <string name="panel_environment">环境</string>
