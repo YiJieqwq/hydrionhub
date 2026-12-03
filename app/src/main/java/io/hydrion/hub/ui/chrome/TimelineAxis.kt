@@ -63,28 +63,46 @@ internal fun Modifier.localTurnAxis(bands: TurnAxisBands, first: Boolean, last: 
 }
 
 /** Preview on down. Only a committed tap or an intentional vertical drag moves the list. */
-private fun Modifier.seekRail(threadId: String, list: LazyListState, count: Int, onHold: (RailHold?) -> Unit) =
-    pointerInput(threadId, list, count) {
+@Composable
+private fun Modifier.seekRail(threadId: String, list: LazyListState, count: Int, onHold: (RailHold?) -> Unit): Modifier {
+    var lastIndex by remember(threadId, list, count) { mutableIntStateOf(-1) }
+    fun index(fraction: Float) = (fraction.toDouble() * count).toInt().coerceIn(0, count - 1)
+    fun seek(target: Int) {
+        if (target != lastIndex) {
+            list.requestScrollToItem(target)
+            lastIndex = target
+        }
+    }
+    return railPointer(threadId, count, onPoint = { fraction, moving ->
+        val target = index(fraction)
+        onHold(RailHold(target, fraction))
+        if (moving) seek(target)
+    }, onFinish = { fraction ->
+        if (fraction != null) seek(index(fraction))
+        lastIndex = -1
+        onHold(null)
+    })
+}
+
+/** A down previews. A horizontal exit or OS cancellation is never a committed seek. */
+@Composable
+internal fun Modifier.railPointer(threadId: String, identity: Any,
+    onPoint: (Float, Boolean) -> Unit, onFinish: (Float?) -> Unit): Modifier {
+    val point by rememberUpdatedState(onPoint)
+    val finish by rememberUpdatedState(onFinish)
+    return pointerInput(threadId, identity) {
         awaitEachGesture {
             val down = awaitFirstDown()
-            // Exclude the platform's extended minimum hit bounds outside this gutter.
-            if (down.position.x !in 0f..size.width.toFloat()) return@awaitEachGesture
-            var target = -1
-            var dragging = false
-            fun point(y: Float, scroll: Boolean) {
-                val fraction = (y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                val index = when {
-                    y <= 1.dp.toPx() -> 0
-                    y >= size.height - 1.dp.toPx() -> count - 1
-                    else -> (fraction.toDouble() * count).toInt().coerceIn(0, count - 1)
-                }
-                onHold(RailHold(index, fraction))
-                if (scroll && index != target) {
-                    list.requestScrollToItem(index)
-                    target = index
-                }
+            if (down.position.x !in 0f..size.width.toFloat() || down.position.y !in 0f..size.height.toFloat())
+                return@awaitEachGesture
+            fun fraction(y: Float) = when {
+                y <= 1.dp.toPx() -> 0f
+                y >= size.height - 1.dp.toPx() -> 1f
+                else -> y / size.height.coerceAtLeast(1)
             }
-            point(down.position.y, false)
+            var committed: Float? = null
+            var dragging = false
+            point(fraction(down.position.y), false)
             try {
                 while (true) {
                     val event = awaitPointerEvent()
@@ -93,15 +111,21 @@ private fun Modifier.seekRail(threadId: String, list: LazyListState, count: Int,
                     val delta = move.position - down.position
                     if (!dragging && abs(delta.x) > viewConfiguration.touchSlop && abs(delta.x) > abs(delta.y)) break
                     if (abs(delta.y) > viewConfiguration.touchSlop) dragging = true
-                    point(move.position.y, dragging || !move.pressed)
-                    if (dragging || !move.pressed) move.consume()
-                    if (!move.pressed) break
+                    val target = fraction(move.position.y)
+                    if (!move.pressed) {
+                        committed = target
+                        move.consume()
+                        break
+                    }
+                    point(target, dragging)
+                    if (dragging) move.consume()
                 }
             } finally {
-                onHold(null)
+                finish(committed)
             }
         }
     }
+}
 
 internal data class RailHold(val index: Int, val fraction: Float)
 

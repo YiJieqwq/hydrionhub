@@ -1,0 +1,148 @@
+package io.hydrion.hub.timeline
+
+import android.os.Looper
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.dp
+import io.hydrion.hub.R
+import io.hydrion.hub.timeline.preview.RecordedRailIndex
+import io.hydrion.hub.model.*
+import io.hydrion.hub.ui.openConversationTimeline
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import org.robolectric.Shadows.shadowOf
+
+class ChatTimelineRailTest : PlainChatFixture() {
+    @Test fun pointerSeeksAcrossWindowsRestoresOnCancelAndReturnsToTheSelectedChatTurn() {
+        val app = isolatedApp()
+        val store = ThreadChatStore(AppRestoreStore.current(app).threads(app.filesDir))
+        val count = 241
+        val rows = buildList {
+            repeat(count) { i ->
+                val input = Message(role = Role.User, text = "Observation $i", createdAt = 1_700_000_000_000 + 1_000L * i)
+                add(input)
+                add(Message(role = Role.Assistant, text = "Local answer $i", replyTo = input.id))
+            }
+        }
+        val chat = Conversation(title = "Source", messages = rows)
+        val fork = chat.copyThrough(rows.lastIndex, "Local fork", chat.updatedAt, false)
+        store.stageFork(fork)
+        assertTrue(store.write(HistoryChanges().full(SavedWorkspace(history = listOf(chat, fork),
+            drafts = mapOf(chat.id to Draft(text = "Saved before reading"))))))
+        for ((user, assistant) in rows.chunked(2)) {
+            val dispatch = ChatDispatch(store, chat.id, assistant) { true }
+            dispatch.inputs = listOf(user)
+            runBlocking {
+                dispatch.beforeWrite(local = true)
+                dispatch.finish(if (assistant == rows.last()) Outcome.INTERRUPTED else Outcome.COMPLETED)
+            }
+        }
+        for (source in listOf(chat, fork)) runBlocking {
+            val at = ThreadTurnSnapshot.open(store.directory(source.id), source.id).use { it.at }
+            val boundaries = RecordedRailIndex(store, source.id).landmarks(at, listOf(1L, count.toLong()))
+            assertEquals(listOf(source.messages.first().chatTurnId(), source.messages[source.messages.size - 2].chatTurnId()),
+                boundaries.map { it.point.id })
+            assertEquals(listOf(source.id == chat.id, false), boundaries.map { it.complete })
+        }
+        val vm = attach(app, null, ResponsesTransport { error("Navigation opened a transport") })
+        fun tag(id: String) = screen.onNodeWithTag(id, true)
+        fun awaitTag(id: String) {
+            screen.waitUntil(12_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                screen.onAllNodesWithTag(id, true).fetchSemanticsNodes().isNotEmpty()
+            }
+            tag(id).assertIsDisplayed()
+        }
+        fun card(chat: Conversation, n: Int) = "preview-card:" + chat.messages[n * 2].chatTurnId()
+        fun home() {
+            screen.runOnUiThread { screen.activity.onBackPressedDispatcher.onBackPressed() }
+            tag("message-timeline").assertIsDisplayed()
+        }
+        val rail = tag("timeline-rail")
+        val time = tag("timeline-rail-time")
+        val stamp = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss.SSS", Locale.US).withZone(ZoneId.systemDefault())
+        fun expectTime(n: Int) {
+            val label = stamp.format(Instant.ofEpochMilli(rows[n * 2].createdAt))
+            screen.waitUntil(12_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                screen.onAllNodes(hasTestTag("timeline-rail-time") and hasText(label), true).fetchSemanticsNodes().isNotEmpty()
+            }
+            time.assertIsDisplayed().assertTextEquals(label)
+        }
+        try {
+            screen.runOnIdle { vm.openConversation(chat.id) }
+            tag("message-timeline").performScrollToKey(rows[100 * 2].id)
+            screen.openConversationTimeline()
+            awaitTag(card(chat, 100))
+            val originalY = tag(card(chat, 100)).fetchSemanticsNode().boundsInRoot.top
+            rail.performTouchInput { down(center) }
+            tag("timeline-full-rail").assertIsDisplayed()
+            expectTime(120)
+            rail.performTouchInput { moveTo(Offset(centerX, 0f)) }
+            expectTime(0)
+            awaitTag(card(chat, 0))
+            rail.performTouchInput { cancel() }
+            time.assertDoesNotExist()
+            awaitTag(card(chat, 100))
+            assertEquals(originalY, tag(card(chat, 100)).fetchSemanticsNode().boundsInRoot.top, 1f)
+            tag("timeline-rail-mode").assertDoesNotExist()
+
+            val search = tag("page-search-editor")
+            search.performClick().performTextReplacement("Observation 101")
+            tag("page-search-count").assertTextEquals("1/1")
+            rail.performTouchInput { down(percentOffset(.5f, .52f)) }
+            expectTime(125)
+            screen.waitUntil(10_000) {
+                screen.onAllNodesWithTag("timeline-rail-date-mark", true).fetchSemanticsNodes().count { it.boundsInRoot.height > 0f } >= 2
+            }
+            rail.performTouchInput { moveTo(Offset(centerX, height - 1f)) }
+            expectTime(count - 1)
+            awaitTag(card(chat, count - 1))
+            rail.performTouchInput { moveTo(Offset(centerX, 0f)) }
+            expectTime(0)
+            awaitTag(card(chat, 0))
+            rail.performTouchInput { up() }
+            time.assertDoesNotExist()
+            tag("page-search-count").assertTextEquals("1/1")
+            search.assertTextContains("Observation 101")
+            home()
+            tag("message-turn-" + rows.first().id).assertIsDisplayed()
+            assertEquals("Saved before reading", vm.state.value.draft.text)
+
+            screen.onNodeWithContentDescription(app.getString(R.string.conversation_timeline)).performClick()
+            awaitTag("timeline-rail")
+            screen.onNodeWithContentDescription("Clear search").performClick()
+            rail.performTouchInput { down(center); moveTo(Offset(centerX, height - 1f)); up() }
+            awaitTag(card(chat, count - 1))
+            home()
+            tag("message-turn-" + rows[rows.size - 2].id).assertIsDisplayed()
+
+            screen.runOnIdle { vm.openConversation(fork.id) }
+            screen.openConversationTimeline()
+            awaitTag("timeline-rail")
+            rail.performTouchInput { down(center); moveTo(Offset(centerX, 0f)) }
+            awaitTag(card(fork, 0))
+            time.assertTextEquals(app.getString(R.string.thread_not_recorded))
+            rail.performTouchInput { up() }
+            val list = tag("thread-timeline-list")
+            val before = tag(card(fork, 0)).fetchSemanticsNode().boundsInRoot.top
+            list.performTouchInput { down(Offset(44.dp.toPx(), height * .82f)); moveTo(Offset(44.dp.toPx(), height * .3f), 400) }
+            time.assertDoesNotExist()
+            list.performTouchInput { up() }
+            val first = screen.onAllNodesWithTag(card(fork, 0), true).fetchSemanticsNodes().firstOrNull()
+            assertTrue(first == null || first.boundsInRoot.top < before)
+            assertEquals(0f, tag("drawer-workspace").fetchSemanticsNode().boundsInWindow.left, .5f)
+            rail.performTouchInput { click(Offset(centerX, height - 1f)) }
+            awaitTag(card(fork, count - 1))
+            home()
+            tag("message-turn-" + fork.messages[fork.messages.size - 2].id).assertIsDisplayed()
+        } finally {
+            screen.runOnIdle { owner.viewModelStore.clear() }
+        }
+    }
+}

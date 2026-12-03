@@ -55,7 +55,7 @@ private fun Modifier.railSpine(first: Boolean, last: Boolean) = drawBehind {
     drawRect(neutralInk, Offset(railCenter() - width / 2, top), Size(width, bottom - top))
 }
 
-private fun PhaseInk?.color(): Color = when (this) {
+internal fun PhaseInk?.color(): Color = when (this) {
     PhaseInk.CONNECTION -> Color(0xFF74D6C5)
     PhaseInk.REASONING -> Color(0xFFBCA2EB)
     PhaseInk.TOOL -> Color(0xFFE7B66F)

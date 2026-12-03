@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import io.hydrion.hub.R
 import io.hydrion.hub.model.*
 import io.hydrion.hub.timeline.*
@@ -22,7 +23,7 @@ internal fun ChatTimelinePage(store: ThreadChatStore, thread: String) {
     val revision by store.revision.collectAsState()
     TurnPageList(thread, refresh = revision, read = { at, before, resources, zone ->
         store.page(thread, at, before, resources, zone)
-    }, navigate = { at, move, resources, zone ->
+    }, rail = remember(store, thread) { RecordedRailIndex(store, thread) }, navigate = { at, move, resources, zone ->
         store.page(thread, at, Long.MAX_VALUE, resources, zone, move = move)
     })
 }
@@ -55,7 +56,15 @@ internal suspend fun ThreadChatStore.page(thread: String, at: Long?, before: Lon
             }
         }
         val cards = heads.map { reader.readConnection.projectChatTurn(it, reader.at, resources, zone) }
-        RecordedPage(reader.at, reader.firstId, reader.lastId, cards)
+        fun number(id: String?) = id?.let {
+            reader.readConnection.query("SELECT ordinal FROM evt WHERE eid=?", it).use { row ->
+                if (row.moveToFirst()) row.getLong(0) else null
+            }
+        }
+        val first = number(reader.firstId)
+        val last = number(reader.lastId)
+        RecordedPage(reader.at, reader.firstId, reader.lastId, cards,
+            railRange = if (first != null && last != null) first..last else null)
     }
 }
 
@@ -65,8 +74,7 @@ private fun ThreadTurnSnapshot.forkPage(limit: Int, resources: Resources, zone: 
         val order = if (ascending) "ASC" else "DESC"
         val comparison = if (ascending) ">" else if (inclusive) "<=" else "<"
         return readConnection.query("""SELECT f.number,f.turn FROM chat_fork_turn f WHERE f.number $comparison ? AND
-            (EXISTS(SELECT 1 FROM evt WHERE eid=f.turn AND seq<=?) OR EXISTS(
-                SELECT 1 FROM chat_revision r JOIN chat_fork_source c USING(source) WHERE r.turn_id=f.turn))
+            $FORK_VISIBLE
             ORDER BY f.number $order LIMIT ?""", bound, at, count).use { rows ->
             buildList { while (rows.moveToNext()) add(rows.getLong(0) to rows.getString(1)) }
         }
@@ -96,8 +104,10 @@ private fun ThreadTurnSnapshot.forkPage(limit: Int, resources: Resources, zone: 
             elapsedMs = null, subject = null, outcome = null, endedAtMs = null)
         readConnection.projectChatTurn(header, at, resources, zone, copies)
     }
-    return RecordedPage(at, turns(0, 1, ascending = true).firstOrNull()?.second,
-        turns(Long.MAX_VALUE, 1).firstOrNull()?.second, cards, nextBefore = window.firstOrNull()?.first, nextAfter = window.lastOrNull()?.first)
+    val first = turns(0, 1, ascending = true).firstOrNull()
+    val last = turns(Long.MAX_VALUE, 1, inclusive = true).firstOrNull()
+    return RecordedPage(at, first?.second, last?.second, cards, nextBefore = window.firstOrNull()?.first,
+        nextAfter = window.lastOrNull()?.first, railRange = if (first != null && last != null) first.first..last.first else null)
 }
 
 private val spacing = Regex("""\s+""")

@@ -74,26 +74,35 @@ internal fun railDateMarks(count: Int, timeAt: (Int) -> Long?, limit: Int, zone:
 @Composable
 internal fun RailDateOverlay(hold: RailHold?, count: Int, timeAt: (Int) -> Long?, zone: ZoneId, modifier: Modifier) {
     val locale = LocalConfiguration.current.locales[0]
-    val stamp = remember(zone, locale) { DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss.SSS", locale).withZone(zone) }
+    if (hold == null) return
     BoxWithConstraints(modifier) {
         val limit = (maxHeight / 64.dp).toInt().coerceIn(2, 5)
-        val recordedMarks = remember(count, timeAt, zone, locale, limit) {
-            lazy(LazyThreadSafetyMode.NONE) { railDateMarks(count, timeAt, limit, zone, locale) }
+        val marks = remember(count, timeAt, zone, locale, limit) {
+            railDateMarks(count, timeAt, limit, zone, locale).map { RailLabel((it.turn + .5f) / count, it.label) }
         }
-        if (hold == null) return@BoxWithConstraints
-        val marks = recordedMarks.value
-        val time = timeAt(hold.index)
-        val bubble = remember(time, stamp) { time?.let { stamp.format(Instant.ofEpochMilli(it)) } }
-            ?: stringResource(R.string.thread_not_recorded)
+        RailHints(hold.fraction, timeAt(hold.index), marks, zone, Modifier.matchParentSize())
+    }
+}
+
+internal data class RailLabel(val fraction: Float, val label: String)
+
+@Composable
+internal fun RailHints(fraction: Float, time: Long?, marks: List<RailLabel>, zone: ZoneId,
+    modifier: Modifier, pending: Boolean = false) {
+    val locale = LocalConfiguration.current.locales[0]
+    val stamp = remember(zone, locale) { DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss.SSS", locale).withZone(zone) }
+    val bubble = if (pending) stringResource(R.string.panel_loading)
+        else time?.let { stamp.format(Instant.ofEpochMilli(it)) } ?: stringResource(R.string.thread_not_recorded)
+    Box(modifier) {
         Canvas(Modifier.matchParentSize().testTag("timeline-rail-dates")) {
             val x = if (layoutDirection == LayoutDirection.Ltr) 24.dp.toPx() else size.width - 24.dp.toPx()
             for (mark in marks) {
-                val y = size.height * ((mark.turn + .5f) / count)
+                val y = size.height * mark.fraction
                 drawCircle(Color.DarkGray, 3.8.dp.toPx(), Offset(x, y))
                 drawCircle(Color.White, 2.5.dp.toPx(), Offset(x, y))
             }
             val handle = minOf(18.dp.toPx(), size.height)
-            val top = (hold.fraction * size.height - handle / 2).coerceIn(0f, size.height - handle)
+            val top = (fraction * size.height - handle / 2).coerceIn(0f, size.height - handle)
             drawRoundRect(Color.White, Offset(x - 3.dp.toPx(), top), Size(6.dp.toPx(), handle), CornerRadius(3.dp.toPx()))
         }
         Layout(modifier = Modifier.matchParentSize(), content = {
@@ -111,13 +120,13 @@ internal fun RailDateOverlay(hold: RailHold?, count: Int, timeAt: (Int) -> Long?
             val tip = children.last().measure(limits)
             fun top(fraction: Float, height: Int) = (fraction * bounds.maxHeight - height / 2f)
                 .roundToInt().coerceIn(0, bounds.maxHeight - height)
-            val tipTop = top(hold.fraction, tip.height)
+            val tipTop = top(fraction, tip.height)
             val labels = children.dropLast(1).map { it.measure(limits) }
             val gap = 4.dp.roundToPx()
             layout(bounds.maxWidth, bounds.maxHeight) {
                 var lastBottom = -gap
                 for ((i, label) in labels.withIndex()) {
-                    val y = top((marks[i].turn + .5f) / count, label.height)
+                    val y = top(marks[i].fraction, label.height)
                     if (y < lastBottom + gap || (y < tipTop + tip.height + gap && y + label.height + gap > tipTop)) continue
                     label.placeRelative(x, y)
                     lastBottom = y + label.height

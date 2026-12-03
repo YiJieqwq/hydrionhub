@@ -1,5 +1,7 @@
 package io.hydrion.hub.timeline
 
+import io.hydrion.hub.timeline.preview.readRailPoints
+import io.hydrion.hub.timeline.preview.NUMBERED_RAIL_POINT
 import android.database.sqlite.SQLiteDatabase
 import io.hydrion.hub.timeline.TimelineFact as F
 import kotlinx.coroutines.runBlocking
@@ -134,9 +136,19 @@ class TimelinePagingScaleTest {
         ThreadTimeline.open(dir).use { reopened ->
             val end = reopened.watermark()
             assertEquals(225_000L, end)
+            ThreadTurnSnapshot.open(dir, "scale", end).use { snapshot ->
+                val points = snapshot.readRailPoints(listOf(1, 12_500, 25_000))
+                assertEquals(listOf("t1", "t12500", "t25000"), points.map { it.id })
+                assertEquals(listOf(1L, 12_500L, 25_000L), points.map { it.time })
+                val plan = snapshot.readConnection.query("EXPLAIN QUERY PLAN " + NUMBERED_RAIL_POINT, 12_500L, "t25000", end).use {
+                    check(it.moveToFirst()); it.getString(3)
+                }
+                assertTrue(plan, "SEARCH" in plan && "numbered" in plan)
+            }
             val oldPage = ThreadTurnSnapshot.open(dir, "scale", early).use { snapshot ->
                 assertEquals("t1", snapshot.firstId)
                 assertEquals("t250", snapshot.lastId)
+                assertEquals(listOf("t1", "t250"), snapshot.readRailPoints(listOf(1, 250, 251, 25_000)).map { it.id })
                 val page = snapshot.older(Long.MAX_VALUE, 23)
                 assertEquals(page, snapshot.windowAt("t250", 23))
                 val older = snapshot.older(page.first().seq, 23)
