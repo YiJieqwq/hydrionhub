@@ -1,5 +1,4 @@
 <resources>
-    <string name="thread_info_search_hint">Search objects</string>
     <string name="timeline_search_hint">Search items</string>
     <string name="page_search_previous">Previous match</string>
     <string name="page_search_next">Next match</string>
@@ -77,7 +76,6 @@
     <string name="thread_overview">Thread overview</string>
     <string name="thread_return_to_editor">Return to chat and write a message</string>
     <string name="thread_home">Home</string>
-    <string name="thread_information">Thread info</string>
     <string name="conversation_timeline">Timeline</string>
     <string name="thread_context">Context</string>
     <string name="thread_not_recorded">Not recorded</string>

@@ -21,7 +21,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
-import io.hydrion.hub.ui.openConversationInfo
+import io.hydrion.hub.ui.openConversationTimeline
+import io.hydrion.hub.ui.openInteractionContext
+import io.hydrion.hub.ui.closeInteractionContext
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.R
 import io.hydrion.hub.model.*
@@ -227,8 +229,6 @@ class ChatRevisionFlowTest {
             screen.onNodeWithText("$count / Limit unknown").assertIsDisplayed()
             screen.onNodeWithText(source).assertIsDisplayed()
             screen.onNodeWithTag("context-model-limit").assertTextContains(currentModel.name)
-            screen.onNodeWithTag("context-usage-icon", useUnmergedTree = true)
-                .assert(hasStateDescription("$source · $value / Limit unknown"))
         }
         val estimated = "This request’s input · Local estimate"
         val reported = "This request’s input · Server reported"
@@ -241,7 +241,7 @@ class ChatRevisionFlowTest {
             assertEquals("Compare items", messages.getJSONObject(0).getString("content"))
             assertEquals(prompt, messages.getJSONObject(1).getString("content"))
             val expected = requireNotNull(estimateRequestInput(wire, completions = false))
-            screen.openConversationInfo()
+            screen.openInteractionContext()
             checkInput(expected.total.toString(), estimated, true)
             val visible = listOf(question, newer, laterQ, laterA, first) + if (i == 0) emptyList() else listOf("Ready", next)
             val history = "≈" + visible.sumOf(::estimateTextTokens)
@@ -271,10 +271,13 @@ class ChatRevisionFlowTest {
             screen.onNodeWithTag("usage-reported-total").assertTextContains(if (i == 0) "94" else "999")
             screen.onNodeWithContentDescription("Back").performClick()
             if (i == 0) checkInput("73", reported, false) else checkInput(expected.total.toString(), estimated, true)
-            screen.onNodeWithTag("thread-info").performTouchInput { swipeRight() }
+            screen.closeInteractionContext()
+            val (source, value) = if (i == 0) reported to "73" else estimated to expected.total.toString()
+            screen.onNodeWithTag("context-usage-icon", useUnmergedTree = true)
+                .assert(hasStateDescription("$source · $value / Limit unknown"))
         }
         assertEquals(999L, vm.state.value.current.messages.last().totalTokens)
-        screen.openConversationInfo()
+        screen.openInteractionContext()
         screen.onNodeWithTag("context-usage-summary").performScrollTo().performClick()
         screen.runOnIdle { vm.providers.configure(Mode.Chat, currentRoute.copy(modelId = olderModel.id), emptyMap()) }
         screen.onNodeWithTag("usage-estimate").assertTextContains("No comparable estimate")
@@ -300,7 +303,7 @@ class ChatRevisionFlowTest {
         val input = JSONObject(requests.single()).getJSONArray("input")
         val parts = input.getJSONObject(input.length() - 1).getJSONArray("content")
         assertEquals("input_image", parts.getJSONObject(1).getString("type"))
-        screen.openConversationInfo()
+        screen.openInteractionContext()
         screen.onNodeWithTag("context-usage-summary").performScrollTo().performTouchInput { click() }
         screen.onNodeWithTag("usage-estimate").assertTextContains("No comparable estimate")
         screen.onNodeWithTag("usage-reported-input").assertTextContains("0")
@@ -713,8 +716,7 @@ class ChatRevisionFlowTest {
     @Test fun timelineUsesTheReplyVersionSelectedInTheChat() {
         open(ChatProtocol.ChatCompletionsHttp)
         bubble("a", R.string.turn_previous)
-        screen.openConversationInfo()
-        screen.onNodeWithTag("thread-info").performTouchInput { swipeLeft() }
+        screen.openConversationTimeline()
         val turn = hasAnyAncestor(hasTestTag("timeline-turn-q"))
         screen.onNode(turn and hasText(older), useUnmergedTree = true).assertIsDisplayed()
         screen.onNode(turn and hasText(question) and hasClickAction()).performClick()

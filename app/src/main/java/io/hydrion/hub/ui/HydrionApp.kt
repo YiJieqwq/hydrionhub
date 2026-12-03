@@ -7,7 +7,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -50,15 +49,11 @@ import io.hydrion.hub.provider.chatProtocol
 import io.hydrion.hub.provider.ProviderSettings
 import io.hydrion.hub.ui.chrome.Header
 import io.hydrion.hub.ui.chrome.ConversationTimelinePage
-import io.hydrion.hub.ui.chrome.ContextRequestTimeline
-import io.hydrion.hub.ui.chrome.ContextUsageDetails
-import io.hydrion.hub.ui.chrome.ContextWindowPanel
+import io.hydrion.hub.ui.chrome.InteractionContextWindow
 import io.hydrion.hub.ui.chrome.ThreadOverview
 import io.hydrion.hub.ui.composer.PanelWindow
-import io.hydrion.hub.ui.composer.WorkspaceEnvironmentDetails
 import io.hydrion.hub.ui.settings.ContainerSettings
 import io.hydrion.hub.ui.chrome.ContextWindowOverlay
-import io.hydrion.hub.ui.chrome.ContextPreviewPanel
 import io.hydrion.hub.ui.chrome.ContextWindowState
 import io.hydrion.hub.ui.chrome.contextWindowInput
 import io.hydrion.hub.ui.chrome.conversationEnvironmentName
@@ -93,7 +88,6 @@ import io.hydrion.hub.ui.theme.HubStyle
 import io.hydrion.hub.ui.theme.ProviderTheme
 import io.hydrion.hub.ui.theme.forChatText
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 
 internal data class ConversationFind(
@@ -137,40 +131,15 @@ private fun Workspace(vm: HubViewModel) {
     val catalog by providers.catalog.collectAsStateWithLifecycle()
     val current = state.current
     val contextWindow = remember(current.id, current.mode) { ContextWindowState() }
-    // For a direct return, keep the same keyed home and timeline pages next to each other.
-    var directHome by key(current.id) { remember { mutableStateOf(false) } }
-    val pager = key(current.id) { rememberPagerState { if (current.mode == Mode.Chat) 3 else 1 } }
-    val pageAt: (Int) -> Int = if (directHome) ({ if (it == 0) 0 else 3 - it }) else ({ it })
-    LaunchedEffect(pager, directHome) {
-        if (directHome) {
-            try {
-                // Let the pager place the existing timeline beside home before starting the slide.
-                withFrameNanos { }
-                pager.animateScrollToPage(0)
-            } finally { directHome = false }
-        }
-    }
+    val pager = key(current.id) { rememberPagerState { if (current.mode == Mode.Chat) 2 else 1 } }
     val threadViewport = remember(pager) { ThreadChatViewport(pager) }
-    var infoPage by key(current.id) { rememberSaveable { mutableStateOf(ConversationInfoPage.Summary) } }
-    val infoScroll = key(current.id) { rememberScrollState() }
-    fun openThreadPage(destination: Int, atContextSummary: Boolean = false) {
-        if (directHome) return
-        contextWindow.open = false
-        infoPage = ConversationInfoPage.Summary
-        drawerScope.launch {
-            pager.animateScrollToPage(destination)
-            if (atContextSummary) infoScroll.scrollTo(0)
-        }
-    }
-    val infoSearch = key(current.id, "info") { rememberThreadPageSearch() }
-    val timelineSearch = key(current.id, "timeline") { rememberThreadPageSearch() }
+    val timelineSearch = key(current.id) { rememberThreadPageSearch() }
     var environmentSettings by key(current.id) { rememberSaveable { mutableStateOf(false) } }
-    fun pageBack() {
-        if (pager.currentPage == 1 && infoPage != ConversationInfoPage.Summary) {
-            infoPage = if (infoPage == ConversationInfoPage.Timeline) ConversationInfoPage.Usage else ConversationInfoPage.Summary
-        } else drawerScope.launch { pager.animateScrollToPage((pager.currentPage - 1).coerceAtLeast(0)) }
+    var interactionContext by key(current.id, current.mode) { rememberSaveable { mutableStateOf(false) } }
+    fun openThreadPage(destination: Int) {
+        contextWindow.open = false
+        drawerScope.launch { pager.animateScrollToPage(destination) }
     }
-    val previewJumps = remember(current.id) { MutableSharedFlow<String>(extraBufferCapacity = 1) }
     val selection = remember(catalog, current.mode) { catalog.selection(current.mode) }
     val chatPicker = remember(current.id, current.mode) { ChatModelPickerState() }
     val toolsPage = if (current.mode == Mode.Chat) rememberToolsPageState(current.id) else null
@@ -306,10 +275,12 @@ private fun Workspace(vm: HubViewModel) {
             val workspaceInput = if (chatPicker.page == ChatModelPickerState.Page.Controls)
                 chatPicker.effortTouches.workspace(Modifier, chatPicker) else Modifier
             val detailBackActive = pager.settledPage > 0 && !contextCovered && !contextWindow.open && !find.open
-            val search = when (pageAt(if (pager.currentPage != 0) pager.currentPage else pager.settledPage)) {
-                1 -> infoSearch.takeIf { infoPage == ConversationInfoPage.Summary }
-                2 -> timelineSearch
-                else -> null
+            val search = timelineSearch.takeIf { pager.currentPage != 0 || pager.settledPage != 0 }
+            if (interactionContext) {
+                val active = turnIndex?.takeIf { turn?.status?.isActive == true }?.let(current.messages::get)
+                InteractionContextWindow(reading, visibleHistoryEstimate(contextMessages, active), manageContext) {
+                    interactionContext = false
+                }
             }
             Box(
                 Modifier.fillMaxSize().then(workspaceInput)
@@ -323,7 +294,7 @@ private fun Workspace(vm: HubViewModel) {
                     else -> null
                 }
                 val covered = panelClock != null
-                val allowSwipe = !contextCovered && !contextWindow.open && !find.open && !modelBrowse.active && !directHome
+                val allowSwipe = !contextCovered && !contextWindow.open && !find.open && !modelBrowse.active
                 ChatComposerLayers(
                     modifier = Modifier.fillMaxSize(),
                     panelEntryImePx = panelClock?.entryImeHeight, dockKey = chatPicker,
@@ -379,10 +350,7 @@ private fun Workspace(vm: HubViewModel) {
                                             ChatToolsPage(state.draft.search, state.draft.imageTool, vm::setSearch, vm::setImageTool, vm,
                                                 selectedEntry?.second?.chatProtocol() == null,
                                                 memoryOwnerId = assistant?.id?.takeIf { load == WorkspaceLoad.Ready },
-                                                onInteractionContext = if (load == WorkspaceLoad.Ready) ({
-                                                    toolsPage.close()
-                                                    openThreadPage(1, atContextSummary = true)
-                                                }) else null,
+                                                onInteractionContext = if (load == WorkspaceLoad.Ready) ({ interactionContext = true }) else null,
                                                 modifier = Modifier.testTag("chat-tools-surface"), onBack = toolsPage::close)
                                         })
                                         modelBrowse.active -> ({
@@ -401,7 +369,6 @@ private fun Workspace(vm: HubViewModel) {
                                         else -> null
                                     },
                                     pageSearch = search,
-                                    pageSearchHint = if (search === infoSearch) R.string.thread_info_search_hint else R.string.timeline_search_hint,
                                     onSidePage = awayFromChat, returnToChat = { draft ->
                                         drawerScope.launch {
                                             if (threadViewport.returningToInput) return@launch
@@ -443,7 +410,7 @@ private fun Workspace(vm: HubViewModel) {
                                 Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))) {
                                     Header(
                                         mode = current.mode, locked = state.modeLocked, title = current.title, pinned = current.pinned,
-                                        contextUsage = reading, contextWindow = contextWindow, page = pageAt(pager.currentPage),
+                                        contextUsage = reading, contextWindow = contextWindow, page = pager.currentPage,
                                         onPage = { openThreadPage(it) },
                                         environmentName = environmentName,
                                         onMode = vm::setMode, onNew = ::newChat,
@@ -465,41 +432,17 @@ private fun Workspace(vm: HubViewModel) {
                         bottomBar = { Spacer(Modifier.height(timelineDock)) },
                         snackbarHost = { SnackbarHost(snackbar) }
                     ) { bars ->
-                        ConversationPages(pager, allowSwipe, infoPage, bars, pageAt = pageAt, info = {
-                            when (infoPage) {
-                                ConversationInfoPage.Summary -> {
-                                    val active = if (turnIndex != null && turn?.status?.isActive == true) current.messages[turnIndex] else null
-                                    CompositionLocalProvider(LocalThreadPageSearch provides infoSearch.takeIf {
-                                        pager.settledPage == 1 && !pager.isScrollInProgress
-                                    }) {
-                                        ContextWindowPanel(reading, visibleHistoryEstimate(contextMessages, active), manageContext,
-                                            onUsage = { infoPage = ConversationInfoPage.Usage }, scroll = infoScroll) {
-                                            HorizontalDivider(Modifier.padding(vertical = 12.dp))
-                                            WorkspaceEnvironmentDetails(vm, management = true)
-                                        }
-                                    }
-                                }
-                                ConversationInfoPage.Usage -> ContextUsageDetails(reading, ::pageBack) { infoPage = ConversationInfoPage.Timeline }
-                                ConversationInfoPage.Timeline -> ContextRequestTimeline(reading.timeline, ::pageBack)
-                                ConversationInfoPage.Preview -> ContextPreviewPanel(contextMessages, current.versions, current.contextStart,
-                                    assistant?.contextLimit, selectedEntry, turn?.status?.isActive == true, ::pageBack) { id ->
-                                    drawerScope.launch {
-                                        infoPage = ConversationInfoPage.Summary
-                                        pager.animateScrollToPage(0)
-                                        previewJumps.emit(id)
-                                    }
-                                }
+                        ConversationPages(pager, allowSwipe, bars, timeline = {
+                            CompositionLocalProvider(LocalThreadPageSearch provides timelineSearch.takeIf {
+                                pager.settledPage == 1 && !pager.isScrollInProgress
+                            }) {
+                                ConversationTimelinePage(current, assistant, vm)
                             }
-                        }, timeline = { CompositionLocalProvider(LocalThreadPageSearch provides timelineSearch.takeIf {
-                            pageAt(pager.settledPage) == 2 && !pager.isScrollInProgress
                         }) {
-                            ConversationTimelinePage(current, assistant, vm)
-                        } }) {
                             if (current.messages.isNotEmpty()) {
                                 timelines.SaveableStateProvider(current.id) {
                                     val chatBars = if (current.mode == Mode.Chat) remember(threadViewport, bars) { threadViewport.padding(bars) } else bars
                                     MessageList(vm, state, find.query, hits.getOrNull(index), find.jump, floatingBars = chatBars,
-                                        previewJumps = previewJumps,
                                         composerBoundsInWindow = { chatPicker.composerBounds.takeUnless { covered } })
                                 }
                             } else if (current.mode == Mode.Image && !state.modeLocked &&
@@ -520,12 +463,7 @@ private fun Workspace(vm: HubViewModel) {
                     if (imeVisible || ime.getBottom(density) > navigation.getBottom(density)) {
                         keyboard?.hide()
                         focus.clearFocus()
-                    } else if (!directHome) {
-                        if (pager.currentPage == 2) {
-                            directHome = true
-                            pager.requestScrollToPage(1)
-                        } else pageBack()
-                    }
+                    } else openThreadPage(0)
                 }
             }
         }

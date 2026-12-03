@@ -59,7 +59,7 @@ and the launcher **Hydrion Timeline QA**. Its manifest omits Internet permission
 Responses come from an in-memory fixture. No provider setup, external files, real accounts
 or chat imports are needed.
 
-1. Send `complete`. Open Thread Info → Timeline and expand the turn. Check for a completed
+1. Send `complete`. Open Timeline from the chat header and expand the turn. Check for a completed
    reply with `Completed fixture text.`
 2. Start a new chat. Send exactly `hold`. After `Saved partial text.` appears, wait at least
    three seconds. Leave the generation running. In Android app settings, force-stop **Hydrion
@@ -82,8 +82,8 @@ Use the launcher **Hydrion Timeline QA / Hydrion 时间轴测试** (package
 `sample_progress` fixture locally from the chat composer. Keep the built-in Timeline
 fixture model selected. No account, tool toggle or network connection is needed.
 
-1. **Success control.** In a new QA chat send exactly `sample-output`. Open **Thread Info
-   → Timeline**, tap the turn to expand it, and scroll to `sample_progress`. Expect five lines,
+1. **Success control.** In a new QA chat send exactly `sample-output`. Open **Timeline** from
+   the chat header, tap the turn to expand it, and scroll to `sample_progress`. Expect five lines,
    ending in `stdout · Sample ready`, one completed tool step, the final result
    `{"status":"ready"}`, and **Result written to follow-up request / 结果已写入后续请求**.
    The offline wire test additionally counts exactly one final tool output and zero streamed

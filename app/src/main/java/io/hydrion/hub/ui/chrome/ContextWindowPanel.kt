@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,12 +40,13 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.hydrion.hub.R
-import io.hydrion.hub.ui.LocalThreadPageSearch
-import io.hydrion.hub.ui.PageSearchItem
-import io.hydrion.hub.ui.pageSearchTarget
 import io.hydrion.hub.model.Message
 import io.hydrion.hub.model.isActive
 import io.hydrion.hub.model.visibleTextTokens
+import io.hydrion.hub.provider.ModelSettingsFrame
+import io.hydrion.hub.ui.composer.PanelWindow
+import io.hydrion.hub.ui.messages.LocalMessageStyle
+import io.hydrion.hub.ui.messages.timelineScheme
 import io.hydrion.hub.ui.theme.HubShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -124,9 +126,37 @@ internal fun visibleHistoryEstimate(history: List<Message>, active: Message?): L
     return count.value
 }
 
+private enum class InteractionDetail { Summary, Usage, Requests }
+
 @Composable
-internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onManage: (() -> Unit)?,
-    onUsage: () -> Unit, scroll: ScrollState, footer: @Composable () -> Unit = {}) {
+internal fun InteractionContextWindow(usage: ContextUsage, historyTokens: Long?, onManage: (() -> Unit)?, close: () -> Unit) {
+    var detail by rememberSaveable { mutableStateOf(InteractionDetail.Summary) }
+    val scroll = rememberScrollState()
+    val back = {
+        when (detail) {
+            InteractionDetail.Summary -> close()
+            InteractionDetail.Usage -> detail = InteractionDetail.Summary
+            InteractionDetail.Requests -> detail = InteractionDetail.Usage
+        }
+    }
+    MaterialTheme(colorScheme = timelineScheme(LocalMessageStyle.current.tone)) {
+        PanelWindow(back) {
+            when (detail) {
+                InteractionDetail.Summary -> ModelSettingsFrame(stringResource(R.string.panel_interaction_context), back) {
+                    ContextWindowPanel(usage, historyTokens, onManage, { detail = InteractionDetail.Usage }, scroll)
+                }
+                else -> Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                    if (detail == InteractionDetail.Usage) ContextUsageDetails(usage, back) { detail = InteractionDetail.Requests }
+                    else ContextRequestTimeline(usage.timeline, back)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onManage: (() -> Unit)?,
+    onUsage: () -> Unit, scroll: ScrollState) {
     val locale = LocalConfiguration.current.locales[0]
     val numbers = remember(locale) { ContextNumbers(locale) }
     val colors = MaterialTheme.colorScheme
@@ -145,25 +175,9 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
     val limitText = limit?.let(numbers::exact) ?: unknownLimit
     val historyText = historyTokens?.let { "≈" + numbers.exact(it) } ?: unknown
     val historyScope = stringResource(R.string.context_history_scope)
-    val search = LocalThreadPageSearch.current
-    if (search != null) {
-        val rows = buildList {
-            add(PageSearchItem("context-usage-summary", "$heading $reading $source"))
-            add(PageSearchItem("context-model-limit", stringResource(R.string.context_model_limit) + " " + limitText + " " + usage.modelName.orEmpty()))
-            add(PageSearchItem("context-visible-history", stringResource(R.string.context_visible_history) + " " + historyText + " " + historyScope))
-            for (part in parts) {
-                val amount = usage.count(part)
-                add(PageSearchItem("context-part-" + part.name, listOfNotNull(stringResource(part.label),
-                    amount?.let(numbers::count) ?: unknown, usage.share(amount)?.let(numbers::share)).joinToString(" ")))
-            }
-            if (onManage != null) add(PageSearchItem("context-manage", stringResource(R.string.context_management) + " " +
-                stringResource(R.string.context_manage_limit)))
-        }
-        SideEffect { search.publish(0, rows) }
-    }
     Column(Modifier.fillMaxWidth().summaryScrollbar(scroll, colors.onSurfaceVariant)
         .verticalScroll(scroll).padding(horizontal = 14.dp, vertical = 10.dp)) {
-        Column(Modifier.fillMaxWidth().pageSearchTarget("context-usage-summary").testTag("context-usage-summary")
+        Column(Modifier.fillMaxWidth().testTag("context-usage-summary")
             .clickable(role = Role.Button, onClickLabel = stringResource(R.string.context_usage_details), onClick = onUsage)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(heading, Modifier.weight(1f), fontSize = 17.sp,
@@ -196,7 +210,7 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
         for (part in parts) {
             val amount = usage.count(part)
             val portion = usage.share(amount)
-            Row(Modifier.fillMaxWidth().heightIn(min = 24.dp).pageSearchTarget("context-part-" + part.name)
+            Row(Modifier.fillMaxWidth().heightIn(min = 24.dp)
                 .testTag("context-part-" + part.name).semantics(mergeDescendants = true) {},
                 verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.size(8.dp).background(part.color(dark), RoundedCornerShape(3.dp)))
@@ -211,7 +225,7 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
         }
         Spacer(Modifier.height(4.dp))
         if (onManage != null) {
-            Row(Modifier.fillMaxWidth().pageSearchTarget("context-manage").clip(HubShapes.Small).clickable(role = Role.Button, onClick = onManage)
+            Row(Modifier.fillMaxWidth().clip(HubShapes.Small).clickable(role = Role.Button, onClick = onManage)
                 .heightIn(min = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(painterResource(R.drawable.ic_context_management), null, Modifier.size(19.dp), tint = colors.onSurface)
                 Spacer(Modifier.width(10.dp))
@@ -222,7 +236,6 @@ internal fun ContextWindowPanel(usage: ContextUsage, historyTokens: Long?, onMan
                 Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(19.dp), tint = colors.onSurfaceVariant)
             }
         }
-        footer()
     }
 }
 
@@ -327,7 +340,7 @@ private fun ContextInfoRow(label: Int, value: String, tag: String, detail: Strin
 
 @Composable
 internal fun ContextInfoRow(label: String, value: String, tag: String, detail: String? = null) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 24.dp).pageSearchTarget(tag).testTag(tag).semantics(mergeDescendants = true) {},
+    Row(Modifier.fillMaxWidth().heightIn(min = 24.dp).testTag(tag).semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 8.dp)) {
             Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)

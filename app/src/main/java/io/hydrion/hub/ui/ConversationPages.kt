@@ -41,8 +41,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 
-internal enum class ConversationInfoPage { Summary, Usage, Timeline, Preview }
-
 /** Only the home list keeps its bottom inset while the side pages use the folded editor.
  * This prevents a near-tail reading position from being clamped when the keyboard disappears. */
 internal class ThreadChatViewport(private val pager: PagerState) {
@@ -73,9 +71,9 @@ internal fun Modifier.chatPageSwipe(pager: PagerState, enabled: Boolean): Modifi
     if (!enabled) return this
     val sign = if (LocalLayoutDirection.current == LayoutDirection.Ltr) -1f else 1f
     val scope = rememberCoroutineScope()
-    val label = stringResource(R.string.thread_information)
+    val label = stringResource(R.string.conversation_timeline)
     return semantics {
-        customActions = listOf(CustomAccessibilityAction(label) { scope.launch { pager.animateScrollToPage(1) }; true })
+        if (pager.currentPage == 0) customActions = listOf(CustomAccessibilityAction(label) { scope.launch { pager.animateScrollToPage(1) }; true })
     }.pointerInput(pager, sign) {
         coroutineScope {
             val motion = this
@@ -123,24 +121,22 @@ internal fun Modifier.chatPageSwipe(pager: PagerState, enabled: Boolean): Modifi
 }
 
 @Composable
-internal fun ConversationPages(pager: PagerState, allowSwipe: Boolean, detail: ConversationInfoPage, bars: PaddingValues, pageAt: (Int) -> Int,
-    info: @Composable () -> Unit, timeline: @Composable () -> Unit, chat: @Composable () -> Unit) {
+internal fun ConversationPages(pager: PagerState, allowSwipe: Boolean, bars: PaddingValues,
+    timeline: @Composable () -> Unit, chat: @Composable () -> Unit) {
     HorizontalPager(state = pager, modifier = Modifier.fillMaxSize().testTag("conversation-pages"),
-        key = pageAt,
         beyondViewportPageCount = pager.pageCount - 1,
-        userScrollEnabled = allowSwipe && pager.settledPage != 0 && detail == ConversationInfoPage.Summary) { index ->
-        val page = pageAt(index)
-        if (page == 0) chat() else {
+        userScrollEnabled = allowSwipe && pager.settledPage != 0) { index ->
+        if (index == 0) chat() else {
             val visible by remember(pager, index) { derivedStateOf { abs(pager.getOffsetDistanceInPages(index)) < 1f } }
             val holder = rememberSaveableStateHolder()
-            if (visible) holder.SaveableStateProvider(page) {
+            if (visible) holder.SaveableStateProvider(index) {
                 val tone = LocalMessageStyle.current.tone
                 val colors = timelineScheme(tone)
                 MaterialTheme(colorScheme = colors) {
-                    Surface(Modifier.fillMaxSize().testTag(if (page == 1) "thread-info" else "thread-timeline"),
+                    Surface(Modifier.fillMaxSize().testTag("thread-timeline"),
                         color = if (tone == MessageTone.Dark) colors.background else colors.surface) {
                         Box(Modifier.fillMaxSize().padding(bars)) {
-                            if (page == 1) info() else timeline()
+                            timeline()
                         }
                     }
                 }

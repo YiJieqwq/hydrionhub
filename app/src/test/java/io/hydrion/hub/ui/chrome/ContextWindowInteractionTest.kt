@@ -37,7 +37,10 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import io.hydrion.hub.ui.HydrionApp
-import io.hydrion.hub.ui.openConversationInfo
+import io.hydrion.hub.ui.openConversationTimeline
+import io.hydrion.hub.ui.openInteractionContext
+import io.hydrion.hub.ui.closeInteractionContext
+import io.hydrion.hub.ui.openChatTools
 import io.hydrion.hub.ui.assertChatTextStyle
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.R
@@ -249,11 +252,11 @@ class ContextWindowInteractionTest {
     private fun model() = ViewModelProvider(fixtureOwner)[HubViewModel::class.java]
 
     @Test @Config(qualifiers = "zh-rCN-w393dp-h851dp-mdpi")
-    fun sidePageBackDismissesOnlyTheImeThenReturnsDirectlyHome() {
+    fun timelineBackDismissesOnlyTheImeThenReturnsDirectlyHome() {
         openFixture("Reading")
         val field = tag("page-search-editor")
         val query = "字".repeat(240)
-        screen.openConversationInfo()
+        screen.openConversationTimeline()
         field.performTouchInput { click() }
         keyboard(250)
         field.performTextReplacement("310")
@@ -266,14 +269,13 @@ class ContextWindowInteractionTest {
             }
         }
         keyboard(0)
-        tag("thread-info").assertIsDisplayed()
+        tag("thread-timeline").assertIsDisplayed()
         field.assertIsNotFocused().assertTextContains("310")
         // Focus can be gone a frame before the IME. The activity must still stay on this page.
         keyboard(180)
         back()
-        tag("thread-info").assertIsDisplayed()
+        tag("thread-timeline").assertIsDisplayed()
         keyboard(0)
-        tag("header-next-page").performTouchInput { click() }
         field.performTouchInput { click() }
         keyboard(250)
         field.performTextReplacement("一\n二\n三\n四\n五")
@@ -317,18 +319,15 @@ class ContextWindowInteractionTest {
         val draft = screen.onNode(hasSetTextAction() and hasContentDescription("消息输入框"))
         draft.assertIsNotFocused().assertTextContains("Existing draft")
 
-        // Both searches survive navigation. A header arrow still moves back just one page.
-        screen.openConversationInfo()
-        field.assertTextContains("310")
-        tag("header-next-page").performTouchInput { click() }
-        field.assertTextContains(query)
+        // Reopening by gesture keeps this thread's query; the header and system Back both lead home.
+        screen.openConversationTimeline()
+        field.assertIsNotFocused().assertTextContains(query)
         tag("header-previous-page").performTouchInput { click() }
-        tag("thread-info").assertIsDisplayed()
-        field.assertIsNotFocused().assertTextContains("310")
-        back()
         tag("header-drawer-capsule").assertIsDisplayed()
-        screen.openConversationInfo()
-        tag("header-next-page").performTouchInput { click() }
+        screen.openConversationTimeline()
+        tag("thread-timeline").performTouchInput { swipeRight() }
+        tag("header-drawer-capsule").assertIsDisplayed()
+        screen.openConversationTimeline()
         back()
         tag("header-drawer-capsule").assertIsDisplayed()
         draft.performClick().assertIsFocused()
@@ -342,7 +341,7 @@ class ContextWindowInteractionTest {
     @Test fun sideSearchFindsOriginalRowsAndRevealsOffscreenToolsInTheirOwnTurns() {
         openFixture("search-thread")
         val original = screen.runOnIdle { model().state.value.current.messages }
-        screen.openConversationInfo()
+        screen.openConversationTimeline()
         val field = tag("page-search-editor")
         val count = tag("page-search-count")
         fun countSp(): Float {
@@ -355,26 +354,6 @@ class ContextWindowInteractionTest {
             val node = screen.onNode(hasText(hint) and hasAnyAncestor(hasTestTag("page-search-editor")), useUnmergedTree = true)
             assertChatTextStyle(layoutStyle(node.assertIsDisplayed()))
         }
-        checkHint("Search objects")
-        val parts = screen.onAllNodes(SemanticsMatcher("context categories") {
-            it.config.getOrElseNullable(SemanticsProperties.TestTag) { null }?.startsWith("context-part-") == true
-        }, useUnmergedTree = true).fetchSemanticsNodes().size
-        count.assertTextEquals((12 + parts).toString())
-        tag("chat-tools-group:environment").performScrollTo().performTouchInput { click() }
-        field.performClick().assertIsFocused()
-        keyboard(240)
-        val files = screen.activity.getString(io.hydrion.hub.R.string.panel_files)
-        field.performTextReplacement(files)
-        assertChatTextStyle(layoutStyle(field))
-        count.assertTextEquals("1/1")
-        assertEquals(14f, countSp(), 0f)
-        tag("page-match:env:Files").assertIsDisplayed()
-        tag("thread-info").assertIsDisplayed()
-        back()
-        keyboard(0)
-        field.assertIsNotFocused().assertTextContains(files)
-
-        tag("header-next-page").performTouchInput { click() }
         tag("thread-timeline").assertIsDisplayed()
         // 22 prompts, 24 body blocks and eight calls, including calls in uncomposed cards.
         count.assertTextEquals("54")
@@ -414,13 +393,12 @@ class ContextWindowInteractionTest {
         tag("thread-timeline-list").performScrollToIndex(3)
         screen.onNodeWithText("Journal day 4", useUnmergedTree = true).assertIsDisplayed()
         tag("header-previous-page").performTouchInput { click() }
-        field.assertTextContains(files)
-        count.assertTextEquals("1/1")
+        tag("header-drawer-capsule").assertIsDisplayed()
         screen.runOnIdle { assertEquals(original, model().state.value.current.messages) }
     }
 
     @Test @Config(qualifiers = "en-rUS-w407dp-h915dp-night-mdpi")
-    fun homeActionsOpenInfoAndSearchTheCurrentChatFromItsAttachmentPanel() {
+    fun homeActionsOpenTimelineAndSearchTheCurrentChatFromItsAttachmentPanel() {
         openFixture("Reading")
         val draft = screen.onNode(hasContentDescription("消息输入框") and hasSetTextAction())
         val plus = tag("chat-composer-attach")
@@ -429,9 +407,9 @@ class ContextWindowInteractionTest {
         screen.onNodeWithContentDescription("New conversation").assertHasClickAction()
         tag("header-action-divider").assertIsDisplayed()
         navigationFrame("home-actions")
-        screen.onNodeWithContentDescription(screen.activity.getString(R.string.thread_information)).performTouchInput { click() }
-        tag("thread-info").assertIsDisplayed()
-        navigationFrame("info-actions")
+        screen.onNodeWithContentDescription(screen.activity.getString(R.string.conversation_timeline)).performTouchInput { click() }
+        tag("thread-timeline").assertIsDisplayed()
+        navigationFrame("timeline-actions")
         tag("header-previous-page").performTouchInput { click() }
         draft.performClick()
         keyboard(240)
@@ -633,8 +611,8 @@ class ContextWindowInteractionTest {
             assertEquals("Existing draft with edits", model().state.value.draft.text)
         }
         tapChip()
-        screen.onNodeWithContentDescription(screen.activity.getString(R.string.thread_information)).performTouchInput { click() }
-        tag("thread-info").assertIsDisplayed()
+        screen.onNodeWithContentDescription(screen.activity.getString(R.string.conversation_timeline)).performTouchInput { click() }
+        tag("thread-timeline").assertIsDisplayed()
         tag("context-window").assertDoesNotExist()
     }
 
@@ -707,7 +685,7 @@ class ContextWindowInteractionTest {
 
         back()
         field.assertIsFocused().assertTextContains("Keep! editing this draft")
-        screen.openConversationInfo()
+        screen.openInteractionContext()
         screen.onNodeWithText("Context preview").assertDoesNotExist()
         screen.onNodeWithText("Usage details").assertDoesNotExist()
         screen.onNodeWithText("Context Management").performScrollTo().performTouchInput { click() }
@@ -745,7 +723,7 @@ class ContextWindowInteractionTest {
             screen.onNodeWithText("27 / 上限未知").assertIsDisplayed()
             screen.onNodeWithText("本轮请求输入 · 服务端实报").assertIsDisplayed()
             back()
-            screen.openConversationInfo()
+            screen.openInteractionContext()
             part(ContextPart.Free).assertTextContains("未统计")
             part(ContextPart.Unattributed).assertTextContains("27")
             screen.onNodeWithTag("context-usage-summary").performScrollTo().performClick()
@@ -755,16 +733,15 @@ class ContextWindowInteractionTest {
             screen.onNodeWithText("第 2 次请求").assertExists()
             screen.onNodeWithText("回复首字（可见正文）").performScrollTo().assertTextContains("+200 ms")
             screen.onAllNodesWithText("请求结束").assertCountEquals(1)
-            back()
-            back()
-            back()
+            repeat(2) { screen.onNodeWithContentDescription(screen.activity.getString(R.string.settings_back)).performClick() }
+            screen.closeInteractionContext()
             tag("context-window").assertDoesNotExist()
             openFixture("Total only")
             tapChip()
             screen.onNodeWithText("— / 1,000").assertIsDisplayed()
             screen.onNodeWithText("本轮请求输入 · 未统计").assertIsDisplayed()
             back()
-            screen.openConversationInfo()
+            screen.openInteractionContext()
             awaitText("≈10")
             screen.onNodeWithTag("context-visible-history").assertTextContains("≈10")
             part(ContextPart.Free).assertTextContains("未统计")
@@ -777,9 +754,9 @@ class ContextWindowInteractionTest {
             screen.onNodeWithText("请求时间轴").performScrollTo().performTouchInput { click() }
             screen.onNodeWithText("这条回复没有已记录的请求时间点。").assertIsDisplayed()
             screen.onNodeWithText("发起请求").assertDoesNotExist()
-            back()
+            screen.onNodeWithContentDescription(screen.activity.getString(R.string.settings_back)).performClick()
             screen.onNodeWithTag("context-usage-details").assertExists()
-            back()
+            screen.onNodeWithContentDescription(screen.activity.getString(R.string.settings_back)).performClick()
             screen.onNodeWithText("— / 1,000").assertIsDisplayed()
         } finally {
             screen.mainClock.autoAdvance = true
@@ -886,7 +863,7 @@ class ContextWindowInteractionTest {
         awaitText("环境不可用")
         screen.onNodeWithTag("thread-environment").assertTextContains("环境不可用")
         back()
-        screen.openConversationInfo()
+        screen.openChatTools()
         screen.onNodeWithTag("panel-action:Files").performScrollTo().assertIsNotEnabled()
         screen.onNodeWithTag("panel-action:Path").assertIsNotEnabled()
     }
@@ -921,8 +898,7 @@ class ContextWindowInteractionTest {
         val context = screen.runOnIdle { selectedContext(original) }
         assertEquals("find-q12", context.first().id)
         assertEquals(1, original.versions.getValue("find-a18").selected)
-        screen.openConversationInfo()
-        tag("header-next-page").performTouchInput { click() }
+        screen.openConversationTimeline()
         val list = tag("thread-timeline-list")
         tag("timeline-rail-mode").assertDoesNotExist()
         val rail = tag("timeline-rail")
@@ -1006,8 +982,7 @@ class ContextWindowInteractionTest {
 
     @Test fun timelineRailHandlesASingleTurnAndAnEmptyChat() {
         openFixture("Reading")
-        screen.openConversationInfo()
-        tag("header-next-page").performTouchInput { click() }
+        screen.openConversationTimeline()
         tag("timeline-rail-mode").assertDoesNotExist()
         val rail = tag("timeline-rail")
         rail.performTouchInput { down(center) }
@@ -1019,8 +994,7 @@ class ContextWindowInteractionTest {
         tag("timeline-turn-Reading-q").assertIsDisplayed()
         back()
         screen.runOnIdle { model().newConversation() }
-        screen.openConversationInfo()
-        tag("header-next-page").performTouchInput { click() }
+        screen.openConversationTimeline()
         screen.onNodeWithText("No replies yet").assertIsDisplayed()
         tag("timeline-rail").assertDoesNotExist()
         tag("timeline-rail-mode").assertDoesNotExist()
@@ -1034,12 +1008,7 @@ class ContextWindowInteractionTest {
         code.performScrollTo().performTouchInput { swipeLeft() }
         assertTrue(code.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange].value() > 0)
         tag("thread-info").assertDoesNotExist()
-        screen.openConversationInfo()
-        assertEquals(header, tag("floating-header").fetchSemanticsNode().boundsInWindow)
-        screen.onNodeWithText("Context preview").assertDoesNotExist()
-        screen.onNodeWithText("Usage details").assertDoesNotExist()
-        screen.onNodeWithText("Context Management").performScrollTo().assertIsDisplayed()
-        tag("thread-info").performTouchInput { swipeLeft() }
+        screen.openConversationTimeline()
         assertEquals(header, tag("floating-header").fetchSemanticsNode().boundsInWindow)
         val firstTag = "timeline-turn-Reading-q"
         val lastTag = "timeline-turn-axis-q2"
@@ -1163,7 +1132,7 @@ class ContextWindowInteractionTest {
     }
 
     @Test @Config(qualifiers = "en-rUS-w320dp-h640dp-mdpi")
-    fun opaqueThreadTitleKeepsItsThemeAndOneHeaderRoutesAllThreePages() {
+    fun opaqueThreadTitleKeepsItsThemeAndOneHeaderRoutesBothPages() {
         openFixture("Reading")
         fun child(label: String) = screen.onNode(hasText(label) and hasAnyAncestor(hasTestTag("conversation-chip")), useUnmergedTree = true)
         fun ink(label: String) = textInk(child(label))
@@ -1189,40 +1158,26 @@ class ContextWindowInteractionTest {
             assertEquals(0xFFD6D6D6.toInt(), ink("Not bound"))
             assertEquals(0xFFD6D6D6.toInt(), ink("200"))
             checkPlate(0xFF303030.toInt(), dark = true)
-            screen.openConversationInfo()
+            screen.openConversationTimeline()
             val left = tag("header-previous-page")
-            val right = tag("header-next-page")
-            val infoTitle = child("Reading").fetchSemanticsNode().boundsInWindow
-            assertEquals(header, tag("floating-header").fetchSemanticsNode().boundsInWindow)
-            checkSideTitle("thread-info")
-            assertTrue(left.fetchSemanticsNode().boundsInWindow.right < infoTitle.left)
-            assertTrue(chip().fetchSemanticsNode().boundsInWindow.right < right.fetchSemanticsNode().boundsInWindow.left)
+            checkSideTitle("timeline")
             screen.onNodeWithText("Home").assertDoesNotExist()
             screen.onNodeWithContentDescription("Home").assertHasClickAction()
             tapChip()
             tag("context-window").assertIsDisplayed()
             back()
-            right.performTouchInput { click() }
             tag("thread-timeline").assertIsDisplayed()
             assertEquals(header, tag("floating-header").fetchSemanticsNode().boundsInWindow)
             tag("header-next-page").assertDoesNotExist()
             tag("header-actions-capsule").assertDoesNotExist()
-            checkSideTitle("timeline")
-            screen.onNodeWithText("Thread info").assertDoesNotExist()
-            screen.onNodeWithContentDescription("Thread info").assertHasClickAction()
             left.performTouchInput { click() }
-            tag("thread-info").assertIsDisplayed()
-            left.performTouchInput { click() }
-            tag("thread-info").assertDoesNotExist()
             tag("header-drawer-capsule").assertIsDisplayed()
             screen.runOnIdle { style.update { it.copy(tone = MessageTone.Light) } }
             assertEquals(0xFF202124.toInt(), ink("Reading"))
             assertEquals(0xFF53565B.toInt(), ink("Not bound"))
             checkPlate(androidx.compose.material3.lightColorScheme().surfaceContainerHigh.toArgb(), dark = false)
             checkPageBackground(0xFFFAFAFB.toInt())
-            screen.openConversationInfo()
-            checkPageBackground(Color.WHITE)
-            right.performTouchInput { click() }
+            screen.openConversationTimeline()
             tag("thread-timeline").assertIsDisplayed()
             checkPageBackground(Color.WHITE)
         } finally { screen.runOnIdle { style.update { original } } }
@@ -1234,16 +1189,18 @@ class ContextWindowInteractionTest {
         checkPageBackground(Color.BLACK)
         tag("header-drawer-capsule").performTouchInput { click() }
         val drawer = tag("drawer-sheet").assertIsDisplayed().fetchSemanticsNode().boundsInWindow.roundToIntRect()
+        // Thread selection can move with history order and paints an edge-to-edge highlight.
+        val clearRows = listOf("drawer-assistant-header", "drawer-new-chat").map {
+            tag(it).fetchSemanticsNode().boundsInWindow.center.y.roundToInt()
+        }
         paintedFrame { pixels ->
-            for (y in listOf(drawer.height / 3, drawer.height / 2)) {
-                assertEquals(0xFF212121.toInt(), pixels.getPixel(drawer.left + 2, drawer.top + y))
-                assertEquals(0xFF212121.toInt(), pixels.getPixel(drawer.right - 3, drawer.top + y))
-                assertEquals(0xFF424242.toInt(), pixels.getPixel(drawer.right - 2, drawer.top + y))
+            for (y in clearRows) {
+                assertEquals(0xFF212121.toInt(), pixels.getPixel(drawer.left + 2, y))
+                assertEquals(0xFF212121.toInt(), pixels.getPixel(drawer.right - 3, y))
+                assertEquals(0xFF424242.toInt(), pixels.getPixel(drawer.right - 2, y))
             }
         }
         back()
-        screen.openConversationInfo()
-        checkPageBackground(Color.BLACK)
         fun navInk(name: String, label: String) {
             val pill = tag(name).fetchSemanticsNode().boundsInWindow.roundToIntRect()
             screen.onNode(hasContentDescription(label) and hasClickAction()).assertIsDisplayed()
@@ -1259,12 +1216,11 @@ class ContextWindowInteractionTest {
                 assertTrue("Unbalanced $label insets: $left/$right", left >= 8 && right >= 8 && abs(left - right) <= 1)
             }
         }
-        navInk("header-previous-page", "主页")
-        navInk("header-next-page", "时间轴")
-        checkSideTitle("thread-info")
+        val timelineAction = screen.onNodeWithContentDescription(screen.activity.getString(R.string.conversation_timeline))
+        timelineAction.assertIsDisplayed()
         screen.mainClock.autoAdvance = false
         try {
-            tag("header-next-page").performTouchInput { click() }
+            timelineAction.performTouchInput { click() }
             screen.mainClock.advanceTimeByFrame()
             screen.mainClock.advanceTimeBy(80)
             val pager = tag("conversation-pages").fetchSemanticsNode().boundsInWindow
@@ -1273,7 +1229,7 @@ class ContextWindowInteractionTest {
             checkPageBackground(Color.BLACK)
         } finally { screen.mainClock.autoAdvance = true }
         screen.waitForIdle()
-        navInk("header-previous-page", "线程信息")
+        navInk("header-previous-page", "主页")
         checkSideTitle("timeline")
         tag("header-next-page").assertDoesNotExist()
         checkPageBackground(Color.BLACK)

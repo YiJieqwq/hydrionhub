@@ -98,11 +98,8 @@ internal fun Header(
                 Box(Modifier.padding(horizontal = navWidth + 8.dp), contentAlignment = Alignment.Center) {
                     ConversationChip(title, mode, environmentName, contextUsage, contextWindow, onRename)
                 }
-                PageButton(stringResource(if (page == 1) R.string.thread_home else R.string.thread_information),
-                    if (page == 1) R.drawable.lucide_message_circle_more else R.drawable.ic_thread_explore, false,
-                    Modifier.align(Alignment.CenterStart).width(navWidth)) { onPage(page - 1) }
-                if (page == 1) PageButton(stringResource(R.string.conversation_timeline), R.drawable.ic_turn_timeline, true,
-                    Modifier.align(Alignment.CenterEnd).width(navWidth)) { onPage(2) }
+                PageButton(stringResource(R.string.thread_home), R.drawable.lucide_message_circle_more,
+                    Modifier.align(Alignment.CenterStart).width(navWidth)) { onPage(0) }
             }
         } else if (locked) {
             // Keep the same minimum text space before showing both actions.
@@ -115,7 +112,7 @@ internal fun Header(
                 }
                 Spacer(Modifier.width(6.dp))
                 ConversationActions(pinned, compactActions, onNew, onPin, onFind, onDelete,
-                    onThreadInfo = if (mode == Mode.Chat) ({ onPage(1) }) else null, beforeMenu = { contextWindow.open = false })
+                    onTimeline = if (mode == Mode.Chat) ({ onPage(1) }) else null, beforeMenu = { contextWindow.open = false })
             }
         } else {
             DrawerButton(onDrawer)
@@ -125,11 +122,11 @@ internal fun Header(
 }
 
 @Composable
-private fun PageButton(label: String, @DrawableRes icon: Int, forward: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun PageButton(label: String, @DrawableRes icon: Int, modifier: Modifier, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(modifier.testTag(if (forward) "header-next-page" else "header-previous-page").headerEdge(colors),
+    Surface(modifier.testTag("header-previous-page").headerEdge(colors),
         shape = CircleShape, color = colors.capsuleFill(colors.surfaceContainerHigh), contentColor = headerInk(colors.onSurface)) {
-        PageAction(label, icon, forward, onClick)
+        PageAction(label, icon, false, onClick)
     }
 }
 
@@ -248,19 +245,19 @@ private fun ConversationChip(
 @Composable
 private fun ConversationActions(
     pinned: Boolean, compact: Boolean, onNew: () -> Unit, onPin: () -> Unit, onFind: () -> Unit, onDelete: () -> Unit,
-    onThreadInfo: (() -> Unit)?, beforeMenu: () -> Unit
+    onTimeline: (() -> Unit)?, beforeMenu: () -> Unit
 ) {
     var more by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     Surface(modifier = Modifier.testTag("header-actions-capsule").headerEdge(colors), shape = CircleShape,
         color = colors.capsuleFill(colors.surfaceContainerHigh), contentColor = colors.onSurface) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (onThreadInfo != null || !compact) IconButton(onClick = onNew, modifier = Modifier.size(ChatHeaderLayout.ActionSize)) {
+            if (onTimeline != null || !compact) IconButton(onClick = onNew, modifier = Modifier.size(ChatHeaderLayout.ActionSize)) {
                 Icon(painterResource(R.drawable.ic_compose), stringResource(R.string.drawer_new), Modifier.size(22.dp), tint = headerInk())
             }
-            if (onThreadInfo != null) {
+            if (onTimeline != null) {
                 Spacer(Modifier.size(1.dp, 16.dp).background(headerInk(colors.onSurface).copy(alpha = .36f)).testTag("header-action-divider"))
-                PageAction(stringResource(R.string.thread_information), R.drawable.ic_thread_explore, true, onThreadInfo)
+                PageAction(stringResource(R.string.conversation_timeline), R.drawable.ic_turn_timeline, true, onTimeline)
             } else Box {
                 val moreWidth = if (compact) 40.dp else ChatHeaderLayout.ActionSize
                 IconButton(onClick = { beforeMenu(); more = true }, modifier = Modifier.size(moreWidth, ChatHeaderLayout.ActionSize)) {

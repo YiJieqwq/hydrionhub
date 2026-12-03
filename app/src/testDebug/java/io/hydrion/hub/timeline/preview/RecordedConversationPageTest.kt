@@ -9,7 +9,7 @@ import io.hydrion.hub.provider.ChatProtocol
 import io.hydrion.hub.provider.Provider
 import io.hydrion.hub.provider.ProviderModel
 import io.hydrion.hub.timeline.*
-import io.hydrion.hub.ui.openConversationInfo
+import io.hydrion.hub.ui.openConversationTimeline
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
@@ -23,8 +23,7 @@ import org.robolectric.Shadows.shadowOf
 class RecordedConversationPageTest : PlainChatFixture() {
     private fun tag(id: String) = screen.onNodeWithTag(id, useUnmergedTree = true)
     private fun timeline() {
-        screen.onNodeWithContentDescription(screen.activity.getString(R.string.thread_information)).performClick()
-        tag("header-next-page").performClick()
+        screen.onNodeWithContentDescription(screen.activity.getString(R.string.conversation_timeline)).performClick()
         tag("thread-timeline").assertIsDisplayed()
     }
 
@@ -94,7 +93,6 @@ class RecordedConversationPageTest : PlainChatFixture() {
             screen.onNode(within("Recorded answer 1"), true).assertIsDisplayed()
             tag("page-search-count").assertTextEquals("1/1")
             tag("header-previous-page").performClick()
-            tag("header-previous-page").performClick()
             fromDrawer("Second meadow")
             timeline()
             awaitText("Interrupted")
@@ -126,7 +124,6 @@ class RecordedConversationPageTest : PlainChatFixture() {
                     assertEquals(0L, it.watermark())
                 }
             }
-            tag("header-previous-page").performClick()
             tag("header-previous-page").performClick()
             timeline()
             awaitText("No recorded turns")
@@ -160,8 +157,7 @@ class RecordedConversationPageTest : PlainChatFixture() {
                 it.append(turns(1..17))
             } }
             // An unsent chat shows the mode picker. Use its ordinary swipe into thread info.
-            screen.openConversationInfo()
-            tag("header-next-page").performClick()
+            screen.openConversationTimeline()
             awaitText("Earlier turns")
             tag("page-search-count").assertTextEquals("16")
             val field = tag("page-search-editor")

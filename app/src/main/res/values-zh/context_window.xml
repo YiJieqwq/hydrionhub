@@ -1,5 +1,4 @@
 <resources>
-    <string name="thread_info_search_hint">搜索对象</string>
     <string name="timeline_search_hint">搜索条目</string>
     <string name="page_search_previous">上一个匹配项</string>
     <string name="page_search_next">下一个匹配项</string>
@@ -77,7 +76,6 @@
     <string name="thread_overview">会话概览</string>
     <string name="thread_return_to_editor">返回聊天并输入消息</string>
     <string name="thread_home">主页</string>
-    <string name="thread_information">线程信息</string>
     <string name="conversation_timeline">时间轴</string>
     <string name="thread_context">上下文</string>
     <string name="thread_not_recorded">未记录</string>

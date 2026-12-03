@@ -221,7 +221,6 @@ class StoredTimelinePreviewTest {
                 assertConcurrentConnectionsCountOnce(turn)
                 assertEquals("1分 8.25秒", zh.elapsedTime(68_250))
                 assertEquals("1时 0分 8.25秒", zh.elapsedTime(3_608_250))
-                assertEquals("搜索对象", zh.getString(R.string.thread_info_search_hint))
                 assertEquals("搜索条目", zh.getString(R.string.timeline_search_hint))
             }
         }

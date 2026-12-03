@@ -1,6 +1,5 @@
 package io.hydrion.hub.ui.composer
 
-import androidx.annotation.StringRes
 import android.content.res.Configuration
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -214,7 +213,6 @@ internal fun HubComposer(
     allowImeReturn: Boolean = true,
     onSidePage: Boolean = false,
     pageSearch: ThreadPageSearch? = null,
-    @StringRes pageSearchHint: Int = R.string.timeline_search_hint,
     returnToChat: (TextFieldValue) -> Unit = {},
     chatPicker: ChatModelPickerState? = null,
     modelEditorBridge: ModelEditorComposerBridge? = null,
@@ -299,7 +297,7 @@ internal fun HubComposer(
     if (pageSearch != null) {
         // Park the draft and its selection before detaching the chat editor's IME session.
         SideEffect { if (parkedInput != null && parkedInput.text == draft.text) fieldValue = parkedInput }
-        key(pageSearch) { PageSearchComposer(pageSearch, pageSearchHint) }
+        key(pageSearch) { PageSearchComposer(pageSearch, R.string.timeline_search_hint) }
         return
     }
     var raisedDraft by remember(state.current.id, state.current.mode) { mutableStateOf<PanelEditorReturn?>(null) }

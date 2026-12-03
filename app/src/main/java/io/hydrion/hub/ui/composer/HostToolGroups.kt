@@ -26,9 +26,6 @@ import io.hydrion.hub.model.ManualPanelTool
 import io.hydrion.hub.model.WorkspaceLoad
 import io.hydrion.hub.model.Mode
 import io.hydrion.hub.model.canAskUser
-import io.hydrion.hub.ui.LocalThreadPageSearch
-import io.hydrion.hub.ui.PageSearchItem
-import io.hydrion.hub.ui.pageSearchTarget
 import io.hydrion.hub.ui.settings.assistantFeatureDirectory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -183,7 +180,7 @@ internal fun HostToolGroups(vm: HubViewModel, query: String, legacyMatches: Bool
                 value = state.assistants.find { it.id == chat.assistantId }?.name) { show(HostToolPage.Mcp) }
         }
     }
-    val workVisible = WorkspaceEnvironmentDetails(vm, query, management = false)
+    val workVisible = WorkspaceEnvironmentDetails(vm, query)
     if (!legacyMatches && !workVisible && local.isEmpty() && !mcpVisible) {
         Text(stringResource(R.string.chat_tools_empty), Modifier.fillMaxWidth().testTag("chat-tools-empty")
             .semantics { liveRegion = LiveRegionMode.Polite }.padding(8.dp), style = MaterialTheme.typography.bodyMedium)
@@ -206,9 +203,9 @@ private fun matchingEntries(query: String, title: String, entries: List<Entry>):
     return matchingToolChoices(query, title, entries) { labels.getValue(it.page) + " " + it.detail.orEmpty() }
 }
 
-/** The same binding, availability and approval routes serve both the tools and conversation pages. */
+/** The workspace actions share the current binding and existing approval routes. */
 @Composable
-internal fun WorkspaceEnvironmentDetails(vm: HubViewModel, query: String = "", management: Boolean): Boolean {
+private fun WorkspaceEnvironmentDetails(vm: HubViewModel, query: String): Boolean {
     val state by vm.state.collectAsStateWithLifecycle()
     val load by vm.workspaceLoad.collectAsStateWithLifecycle()
     val chat = state.current
@@ -239,47 +236,31 @@ internal fun WorkspaceEnvironmentDetails(vm: HubViewModel, query: String = "", m
         Entry(HostToolPage.Path, R.drawable.lucide_folder, needsEnv ?: gate ?: env?.guestCwd, env != null && gate == null),
         Entry(HostToolPage.Info, R.drawable.lucide_hard_drive, needsEnv ?: catalog?.getOrNull()?.containers?.find { it.id == env?.containerId }?.name, env != null),
         Entry(HostToolPage.Permissions, R.drawable.lucide_shield, stringResource(if (denied) R.string.panel_deny else R.string.panel_ask), canUse)
-    ).filter { it.page != HostToolPage.Settings || management }
+    )
     val workTitle = stringResource(R.string.panel_work)
     val permissionHelp = stringResource(if (denied) R.string.panel_permission_deny_detail else R.string.panel_permission_ask_detail)
-    val search = LocalThreadPageSearch.current
     val inlinePages = setOf(HostToolPage.Settings, HostToolPage.Files, HostToolPage.Terminal)
-    if (search != null) {
-        val rows = buildList {
-            add(PageSearchItem("env:heading", workTitle))
-            envRows.forEach { entry ->
-                val label = stringResource(entry.page.label)
-                val detail = entry.detail.takeUnless { entry.page in inlinePages }
-                add(PageSearchItem("env:" + entry.page.name, listOfNotNull(label, detail,
-                    permissionHelp.takeIf { entry.page == HostToolPage.Permissions }).joinToString(" ")))
-            }
-        }
-        SideEffect { search.publish(1, rows) }
-    }
     val work = matchingEntries(query, workTitle, envRows)
     val browsing = query.isEmpty()
     var destination by remember(chat.id, chat.assistantId, chat.environmentId) { mutableStateOf<HostToolPage?>(null) }
     fun show(page: HostToolPage) { destination = page }
-    PanelSection("environment", workTitle, selectedName, work.isNotEmpty(), true, !browsing, summaryOnCollapseOnly = true,
-        headerModifier = Modifier.pageSearchTarget("env:heading"),
-        revealItem = search?.current?.id?.takeIf { it.startsWith("env:") && it != "env:heading" }?.let { "$it:${search.visit}" }) {
+    PanelSection("environment", workTitle, selectedName, work.isNotEmpty(), true, !browsing, summaryOnCollapseOnly = true) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (entry in work) {
                 val page = entry.page
                 val title = stringResource(page.label)
                 if (browsing && page == HostToolPage.Environment) {
                     PanelToolRow(selectedName, entry.icon, enabled = entry.enabled, id = page.name,
-                        chevron = false, compactActions = true, modifier = Modifier.pageSearchTarget("env:" + page.name), controls = {
+                        chevron = false, compactActions = true, controls = {
                             for (action in envRows.filter { it.page == HostToolPage.Files || it.page == HostToolPage.Terminal ||
                                 it.page == HostToolPage.Settings }) {
-                                InlinePanelAction(stringResource(action.page.label), action.icon, action.enabled, action.page.name,
-                                    Modifier.pageSearchTarget("env:" + action.page.name)) { show(action.page) }
+                                InlinePanelAction(stringResource(action.page.label), action.icon, action.enabled, action.page.name) { show(action.page) }
                             }
                         }) { show(page) }
                 } else if (!browsing || page !in inlinePages) {
                     val explanation = permissionHelp.takeIf { page == HostToolPage.Permissions }
                     PanelToolRow(title, entry.icon, explanation, entry.enabled, page.name,
-                        value = entry.detail, modifier = Modifier.pageSearchTarget("env:" + page.name)) { show(page) }
+                        value = entry.detail) { show(page) }
                 }
             }
         }
@@ -288,7 +269,7 @@ internal fun WorkspaceEnvironmentDetails(vm: HubViewModel, query: String = "", m
         key(chat.id, chat.environmentId, page) {
             MaterialTheme(colorScheme = toolControlScheme()) {
                 HostToolDestination(page, vm, chat, catalog?.getOrNull(), env,
-                    onSettings = if (management) ({ show(HostToolPage.Settings) }) else null) {
+                    onSettings = { show(HostToolPage.Settings) }) {
                     destination = null
                     revision++
                 }

@@ -22,7 +22,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
-import io.hydrion.hub.ui.openConversationInfo
+import io.hydrion.hub.ui.openInteractionContext
+import io.hydrion.hub.ui.closeInteractionContext
 import io.hydrion.hub.ui.assertChatTextStyle
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.R
@@ -190,11 +191,6 @@ class HostToolPanelTest {
                 memoryFile(noteFiles, owner).update { it.copy(enabled = true).save(null, note, NoteType.Workflow) }
             }
         }
-        // Leave Thread Info scrolled to the workspace; the gear shortcut targets its context section.
-        screen.openConversationInfo()
-        act("Permissions").performScrollTo().assertIsDisplayed()
-        screen.onNodeWithTag("context-usage-summary").assertIsNotDisplayed()
-        screen.onNodeWithTag("header-previous-page").performClick()
         open()
         val heading = SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
         screen.onNode(heading and hasText("Agent Context")).assertIsDisplayed()
@@ -210,8 +206,8 @@ class HostToolPanelTest {
         assertTrue(list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() > 0f)
         act("InteractionContext").performScrollTo().assertTextContains(label(R.string.panel_interaction_context_detail))
         tap("InteractionContext")
-        screen.onNodeWithTag("thread-info").assertIsDisplayed()
-        screen.onNodeWithTag("chat-tools-page").assertDoesNotExist()
+        screen.onNodeWithTag("thread-info").assertDoesNotExist()
+        screen.onNode(isDialog()).assertExists()
         screen.onNodeWithTag("context-usage-summary").assertIsDisplayed()
         val expected = "≈" + chat.messages.sumOf { it.visibleTextTokens() }
         val history = hasTestTag("context-visible-history") and hasText(expected)
@@ -219,8 +215,8 @@ class HostToolPanelTest {
         screen.onNode(history).performScrollTo().assertIsDisplayed()
         screen.onNode(hasText(label(R.string.context_management)) and hasClickAction()).performScrollTo().performClick()
         screen.onNodeWithText(label(R.string.assistant_limit)).performScrollTo().assertIsDisplayed()
-        screen.onNode(hasContentDescription(label(R.string.settings_back)) and hasAnyAncestor(isDialog())).performClick()
-        screen.onNodeWithTag("header-previous-page").assertIsDisplayed().performClick()
+        screen.onNode(hasContentDescription(label(R.string.settings_back)) and hasAnyAncestor(hasTestTag("assistant-detail-" + chat.assistantId))).performClick()
+        screen.closeInteractionContext()
         screen.onNode(hasContentDescription("消息输入框") and hasSetTextAction()).assertTextContains("Panel draft")
         assertEquals(chat.id, vm.state.value.current.id)
         assertEquals(initial.draft, vm.state.value.draft)
@@ -240,11 +236,8 @@ class HostToolPanelTest {
         }
         tap("Environment")
         screen.onNodeWithText(label(R.string.env_none)).assertIsDisplayed()
-        screen.onNode(hasText(label(R.string.env_edit)) and hasAnyAncestor(isDialog())).assertDoesNotExist()
+        screen.onNode(hasText(label(R.string.env_edit)) and hasAnyAncestor(isDialog())).assertHasClickAction()
         dialogButton(android.R.string.ok)
-        screen.onNodeWithTag("composer-panel-dismiss").performTouchInput { click(androidx.compose.ui.geometry.Offset(centerX, 20f)) }
-        screen.onNodeWithTag("chat-tools-page").assertDoesNotExist()
-        screen.openConversationInfo()
         tap("Settings")
         screen.onNodeWithText(label(R.string.settings_environments)).assertIsDisplayed()
         waitForText(label(R.string.container_add))
@@ -438,7 +431,7 @@ class HostToolPanelTest {
 
         fun bounds(tag: String) = screen.onNodeWithTag(tag, useUnmergedTree = true).getUnclippedBoundsInRoot()
         fun near(expected: Float, actual: Dp) = assertEquals(expected, actual.value, .8f)
-        act("Settings").assertDoesNotExist()
+        act("Settings").assertIsEnabled()
         val files = bounds("panel-action:Files")
         val terminal = bounds("panel-action:Terminal")
         near(30f, terminal.left - files.left)
@@ -697,7 +690,7 @@ class HostToolPanelTest {
             val ratio = screen.activity.getString(R.string.context_used_of, (reported ?: expected).toString(), label(R.string.context_unknown_limit))
             screen.onNodeWithTag("context-usage-icon", useUnmergedTree = true)
                 .assert(hasStateDescription(label(if (reported != null) R.string.context_reported else R.string.context_estimated) + " · " + ratio))
-            screen.openConversationInfo()
+            screen.openInteractionContext()
             screen.onNodeWithTag("context-usage-summary").performScrollTo().performTouchInput { click() }
             screen.onNodeWithText(screen.activity.getString(R.string.context_usage_request_number, rounds.size)).assertIsDisplayed()
             screen.onNodeWithTag("usage-estimate").assertTextContains("≈$expected")
@@ -722,7 +715,7 @@ class HostToolPanelTest {
             screen.onNodeWithContentDescription("Back").performClick()
             screen.onNodeWithTag("context-usage-details").assertExists()
             screen.onNodeWithContentDescription("Back").performClick()
-            screen.onNodeWithTag("thread-info").performTouchInput { swipeRight() }
+            screen.closeInteractionContext()
         }
         fun checkExchange(prompt: String, host: String, choice: String, completions: Boolean) {
             val requests = peer.sent.filter { it.prompt == prompt }

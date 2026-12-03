@@ -346,11 +346,9 @@ private val GroupHeadingInset = 12.dp
 @Composable
 internal fun PanelSection(id: String, title: String, summary: String, visible: Boolean, initiallyOpen: Boolean,
     filtering: Boolean, summaryOnCollapseOnly: Boolean = false, summaryDescription: String? = null,
-    headerModifier: Modifier = Modifier, revealItem: String? = null,
     content: @Composable () -> Unit) {
     var expanded by rememberSaveable(id) { mutableStateOf(initiallyOpen) }
     if (!visible) return
-    if (revealItem != null) LaunchedEffect(revealItem) { expanded = true }
     val showChoices = filtering || expanded
     val describeState = stringResource(if (showChoices) R.string.chat_tools_expanded else R.string.chat_tools_collapsed)
     val toggleLabel = stringResource(if (expanded) R.string.chat_tools_collapse else R.string.chat_tools_expand)
@@ -361,7 +359,7 @@ internal fun PanelSection(id: String, title: String, summary: String, visible: B
         Column(Modifier.fillMaxWidth().testTag("chat-tools-section:$id")) {
             val colors = MaterialTheme.colorScheme
             Row(
-                Modifier.fillMaxWidth().then(headerModifier).clip(MaterialTheme.shapes.small).testTag("chat-tools-group:$id").then(toggle)
+                Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).testTag("chat-tools-group:$id").then(toggle)
                     .semantics { stateDescription = describeState }
                     .heightIn(min = 32.dp).padding(horizontal = GroupHeadingInset),
                 verticalAlignment = Alignment.CenterVertically,

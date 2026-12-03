@@ -50,8 +50,7 @@ class TimelineRecoveryActivityTest {
     }
 
     private fun openTimeline() {
-        screen.onNodeWithContentDescription(screen.activity.getString(R.string.thread_information)).performClick()
-        screen.onNodeWithTag("header-next-page", useUnmergedTree = true).performClick()
+        screen.onNodeWithContentDescription(screen.activity.getString(R.string.conversation_timeline)).performClick()
     }
 
     @Test fun isolatedLauncherSendsOnlyFixtureResponsesAndShowsItsTimeline() {
@@ -69,7 +68,7 @@ class TimelineRecoveryActivityTest {
             screen.onAllNodes(hasText("Completed") and hasAnyAncestor(hasTestTag("thread-timeline")),
                 useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
-        repeat(2) { screen.onNodeWithTag("header-previous-page", useUnmergedTree = true).performClick() }
+        screen.onNodeWithTag("header-previous-page", useUnmergedTree = true).performClick()
         send("hold")
         try {
             screen.waitUntil(15_000) {

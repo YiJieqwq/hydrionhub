@@ -134,8 +134,7 @@ class RecordedToolJourneyTest : PlainChatFixture() {
             fun visit(thread: String, value: String?, status: String, wasSent: Boolean) {
                 val at = inspect(thread, value, wasSent)
                 screen.runOnIdle { restarted.openConversation(thread) }
-                screen.onNodeWithContentDescription(screen.activity.getString(R.string.thread_information)).performClick()
-                tag("header-next-page").performClick()
+                screen.onNodeWithContentDescription(screen.activity.getString(R.string.conversation_timeline)).performClick()
                 tag("page-search-editor").performClick().performTextReplacement(ASK_USER)
                 fun visible(text: String, partial: Boolean = false) =
                     screen.onAllNodes(hasText(text, substring = partial) and hasAnyAncestor(hasTestTag("thread-timeline")),
@@ -144,7 +143,7 @@ class RecordedToolJourneyTest : PlainChatFixture() {
                 if (value != null) assertTrue(visible(value, true))
                 assertFalse(visible(credential, true))
                 assertTrue(restarted.questions.pending.value.isEmpty())
-                repeat(2) { tag("header-previous-page").performClick() }
+                tag("header-previous-page").performClick()
                 assertEquals(at, inspect(thread, value, wasSent))
             }
             visit(delivered, "Orchard [redacted]", "Execution completed", true)

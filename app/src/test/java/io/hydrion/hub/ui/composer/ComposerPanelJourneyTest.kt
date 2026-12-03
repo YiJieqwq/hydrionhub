@@ -36,7 +36,7 @@ import io.hydrion.hub.R
 import io.hydrion.hub.model.*
 import io.hydrion.hub.provider.*
 import io.hydrion.hub.ui.assertChatTextStyle
-import io.hydrion.hub.ui.openConversationInfo
+import io.hydrion.hub.ui.openConversationTimeline
 import io.hydrion.hub.ui.HydrionApp
 import io.hydrion.hub.ui.messages.MessageStyleStore
 import io.hydrion.hub.ui.messages.MessageTone
@@ -916,49 +916,45 @@ class ComposerPanelJourneyTest {
         val originalY = drawn(anchorTag).top
         val originalChat = vm.state.value.current.id
         val hideAtEntry = hides
-        ui.openConversationInfo()
+        ui.openConversationTimeline()
         assertTrue(hides > hideAtEntry)
         keyboard(0)
-        for (timeline in listOf(false, true)) {
-            if (timeline) tag("header-next-page").performTouchInput { click() }
-            val page = if (timeline) "thread-timeline" else "thread-info"
-            tag(page).assertIsDisplayed()
-            val field = tag("page-search-editor")
-            val docked = shell
-            tag("page-search-icon").performTouchInput { click() }
-            field.assertIsFocused()
-            keyboard(250)
-            field.performTextReplacement("xy")
-            val single = shell
-            assertTrue("Opened wider than the parked editor", single.width > docked.width)
-            assertEquals("Typing a short search stays in one row", docked.height, single.height, 1f)
-            val compactEditor = bounds("page-search-editor")
-            val icon = bounds("page-search-icon")
-            val counter = bounds("page-search-count")
-            field.performTextReplacement("a long flower name ".repeat(7))
-            val stacked = shell
-            assertTrue("Wrap grows the composer upwards", stacked.height > single.height)
-            assertEquals(single.bottom, stacked.bottom, 1f)
-            assertTrue("Text moves onto its own upper row", bounds("page-search-editor").left < compactEditor.left &&
-                bounds("page-search-editor").top < icon.top)
-            assertEquals(icon, bounds("page-search-icon"))
-            assertEquals(counter, bounds("page-search-count"))
-            val longQuery = "petal ".repeat(180)
-            field.performTextReplacement(longQuery)
-            val capped = shell
-            field.performTextReplacement(longQuery + longQuery)
-            assertEquals("Multiline text scrolls at its height cap", capped, shell)
-            assertTrue(capped.height > stacked.height)
-            tag(page).assertIsDisplayed()
-            keyboard(0)
-            field.assertTextContains(longQuery + longQuery)
-            assertTrue("Query docks above navigation after IME hide", shell.bottom > single.bottom &&
-                shell.width < single.width && shell.height < capped.height)
-            println("$page search geometry (px), single=$single, wrapped=$stacked, at limit=$capped, parked=$shell")
-            ui.runOnIdle { assertEquals(draft, vm.state.value.draft.text) }
-        }
+        val page = "thread-timeline"
+        tag(page).assertIsDisplayed()
+        val field = tag("page-search-editor")
+        val docked = shell
+        tag("page-search-icon").performTouchInput { click() }
+        field.assertIsFocused()
+        keyboard(250)
+        field.performTextReplacement("xy")
+        val single = shell
+        assertTrue("Opened wider than the parked editor", single.width > docked.width)
+        assertEquals("Typing a short search stays in one row", docked.height, single.height, 1f)
+        val compactEditor = bounds("page-search-editor")
+        val icon = bounds("page-search-icon")
+        val counter = bounds("page-search-count")
+        field.performTextReplacement("a long flower name ".repeat(7))
+        val stacked = shell
+        assertTrue("Wrap grows the composer upwards", stacked.height > single.height)
+        assertEquals(single.bottom, stacked.bottom, 1f)
+        assertTrue("Text moves onto its own upper row", bounds("page-search-editor").left < compactEditor.left &&
+            bounds("page-search-editor").top < icon.top)
+        assertEquals(icon, bounds("page-search-icon"))
+        assertEquals(counter, bounds("page-search-count"))
+        val longQuery = "petal ".repeat(180)
+        field.performTextReplacement(longQuery)
+        val capped = shell
+        field.performTextReplacement(longQuery + longQuery)
+        assertEquals("Multiline text scrolls at its height cap", capped, shell)
+        assertTrue(capped.height > stacked.height)
+        tag(page).assertIsDisplayed()
+        keyboard(0)
+        field.assertTextContains(longQuery + longQuery)
+        assertTrue("Query docks above navigation after IME hide", shell.bottom > single.bottom &&
+            shell.width < single.width && shell.height < capped.height)
+        println("$page search geometry (px), single=$single, wrapped=$stacked, at limit=$capped, parked=$shell")
+        ui.runOnIdle { assertEquals(draft, vm.state.value.draft.text) }
         val beforeHome = shows
-        tag("header-previous-page").performTouchInput { click() }
         tag("header-previous-page").performTouchInput { click() }
         tag("thread-info").assertDoesNotExist()
         editor.assertIsNotFocused().assertTextContains(draft)

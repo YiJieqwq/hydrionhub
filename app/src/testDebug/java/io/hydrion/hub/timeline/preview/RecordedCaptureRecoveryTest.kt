@@ -27,11 +27,9 @@ import org.robolectric.Shadows.shadowOf
 class RecordedCaptureRecoveryTest : PlainChatFixture() {
     private fun tag(id: String) = screen.onNodeWithTag(id, useUnmergedTree = true)
     private fun timeline() {
-        screen.onNodeWithContentDescription(screen.activity.getString(R.string.thread_information)).performClick()
-        tag("header-next-page").performClick()
+        screen.onNodeWithContentDescription(screen.activity.getString(R.string.conversation_timeline)).performClick()
     }
     private fun home() {
-        tag("header-previous-page").performClick()
         tag("header-previous-page").performClick()
     }
     private fun send(prompt: String) {

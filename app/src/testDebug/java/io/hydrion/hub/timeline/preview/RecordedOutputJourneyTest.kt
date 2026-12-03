@@ -90,8 +90,7 @@ class RecordedOutputJourneyTest : PlainChatFixture() {
             screen.onNodeWithContentDescription("发送消息").performClick()
         }
         fun expand(turn: String) {
-            screen.onNodeWithContentDescription(screen.activity.getString(R.string.thread_information)).performClick()
-            tag("header-next-page").performClick()
+            screen.onNodeWithContentDescription(screen.activity.getString(R.string.conversation_timeline)).performClick()
             val row = "preview-toggle:$turn"
             until { screen.onAllNodesWithTag(row, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
             val expanded = screen.activity.getString(R.string.turn_expanded)
@@ -133,7 +132,7 @@ class RecordedOutputJourneyTest : PlainChatFixture() {
             assertPrivate(follow.toString())
             checkDatabase(File(root, first.id))
 
-            repeat(2) { tag("header-previous-page").performClick() }
+            tag("header-previous-page").performClick()
             screen.onNodeWithContentDescription("New conversation").performClick()
             send("sample-output-hold")
             until { paused.get() == 3 }
