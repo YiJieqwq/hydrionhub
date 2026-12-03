@@ -9,7 +9,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,7 +30,7 @@ import io.hydrion.hub.ui.messages.rememberPlainTextCopier
 
 @Composable
 internal fun ThreadOverview(chat: Conversation, assistant: String, environment: String?, usage: ContextUsage,
-    scroll: ScrollState, rename: () -> Unit, manageEnvironment: (() -> Unit)?, manageContext: (() -> Unit)?) {
+    scroll: ScrollState, configureAgent: (() -> Unit)?, rename: () -> Unit, manageEnvironment: (() -> Unit)?, manageContext: (() -> Unit)?) {
     val colors = MaterialTheme.colorScheme
     val locale = LocalConfiguration.current.locales[0]
     val numbers = remember(locale) { ContextNumbers(locale) }
@@ -40,13 +40,14 @@ internal fun ThreadOverview(chat: Conversation, assistant: String, environment: 
         .padding(horizontal = 16.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(chat.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                Text(chat.title, Modifier.testTag("thread-rename").clickable(role = Role.Button,
+                    onClickLabel = stringResource(R.string.header_rename_chat), onClick = rename), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(assistant, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            IconButton(rename, Modifier.testTag("thread-rename")) {
-                Icon(Icons.Outlined.Edit, stringResource(R.string.header_rename_chat), Modifier.size(18.dp))
+            IconButton({ configureAgent?.invoke() }, Modifier.testTag("thread-agent-configuration"), enabled = configureAgent != null) {
+                Icon(Icons.Outlined.Settings, stringResource(R.string.assistant_detail), Modifier.size(18.dp))
             }
         }
         Spacer(Modifier.height(6.dp))

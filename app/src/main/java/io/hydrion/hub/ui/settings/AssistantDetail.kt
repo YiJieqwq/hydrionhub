@@ -42,12 +42,13 @@ import io.hydrion.hub.ui.theme.HubShapes
 import kotlinx.coroutines.launch
 
 internal enum class AssistantTab(val label: Int) {
-    Basic(R.string.assistant_basic), Prompt(R.string.assistant_prompts), Memory(R.string.settings_memory),
+    Basic(R.string.assistant_basic), Prompt(R.string.assistant_prompts), Memory(R.string.panel_persistent_memory),
     Skills(R.string.settings_skill), Mcp(R.string.settings_mcp)
 }
 
 @Composable
-internal fun AssistantDetail(vm: HubViewModel, id: String, openAtContextLimit: Boolean = false, close: () -> Unit) {
+internal fun AssistantDetail(vm: HubViewModel, id: String, initialTab: AssistantTab = AssistantTab.Basic,
+    openAtContextLimit: Boolean = false, onThreadContext: (() -> Unit)? = null, close: () -> Unit) {
     val state by vm.state.collectAsStateWithLifecycle()
     val load by vm.workspaceLoad.collectAsStateWithLifecycle()
     val owner = state.assistants.find { it.id == id }
@@ -59,7 +60,7 @@ internal fun AssistantDetail(vm: HubViewModel, id: String, openAtContextLimit: B
     key(id) {
         AssistantEditor(owner, catalog, save = { draft ->
             vm.updateAssistant(id, draft.name, draft.avatarText, draft.systemPrompt, draft.chatModel, draft.contextLimit)
-        }, close = close, openAtContextLimit = openAtContextLimit) { tab ->
+        }, close = close, initialTab = initialTab, openAtContextLimit = openAtContextLimit, onThreadContext = onThreadContext) { tab ->
             when (tab) {
                 AssistantTab.Memory -> MemorySettings(vm, close, id)
                 AssistantTab.Skills -> SkillSettings(vm, close, id)
@@ -73,7 +74,8 @@ internal fun AssistantDetail(vm: HubViewModel, id: String, openAtContextLimit: B
 @Composable
 internal fun AssistantEditor(
     owner: LocalAssistant, catalog: ModelCatalog, save: (LocalAssistant) -> Boolean, close: () -> Unit,
-    openAtContextLimit: Boolean = false, toolPage: @Composable (AssistantTab) -> Unit,
+    initialTab: AssistantTab = AssistantTab.Basic, openAtContextLimit: Boolean = false, onThreadContext: (() -> Unit)? = null,
+    toolPage: @Composable (AssistantTab) -> Unit,
 ) {
     var name by rememberSaveable { mutableStateOf(owner.name) }
     var avatar by rememberSaveable { mutableStateOf(owner.avatarText) }
@@ -92,7 +94,9 @@ internal fun AssistantEditor(
     var failed by remember { mutableStateOf(false) }
     val entries = remember(catalog) { catalog.entries(Mode.Chat) }
     val limitLabel = stringResource(R.string.assistant_limit)
-    val pager = rememberPagerState { AssistantTab.entries.size }
+    val basicScroll = rememberScrollState(initial = if (openAtContextLimit) Int.MAX_VALUE else 0)
+    LaunchedEffect(openAtContextLimit) { if (openAtContextLimit) basicScroll.scrollTo(basicScroll.maxValue) }
+    val pager = rememberPagerState(initialPage = initialTab.ordinal) { AssistantTab.entries.size }
     val tabs = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val back: () -> Unit = { if (dirty) discard = true else close() }
@@ -105,7 +109,11 @@ internal fun AssistantEditor(
             Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().testTag("assistant-detail-" + owner.id)) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.settings_back)) }
-                    Text(owner.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge)
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.assistant_detail), style = MaterialTheme.typography.titleLarge)
+                        Text(owner.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     TextButton({
                         val draft = owner.copy(name = name.trim(), avatarText = avatar.trim(), systemPrompt = prompt, chatModel = selected, contextLimit = limit)
                         if (save(draft)) close() else failed = true
@@ -135,7 +143,7 @@ internal fun AssistantEditor(
                 HorizontalPager(pager, Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.Top) { i ->
                     when (AssistantTab.entries[i]) {
                         AssistantTab.Basic -> Column(Modifier.fillMaxSize()
-                            .verticalScroll(rememberScrollState(initial = if (openAtContextLimit) Int.MAX_VALUE else 0))
+                            .verticalScroll(basicScroll)
                             .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp)) {
                             DetailCard {
@@ -165,6 +173,16 @@ internal fun AssistantEditor(
                                 if (selected != null) TextButton({ providerId = null; modelId = null }) { Text(stringResource(R.string.assistant_follow_global)) }
                                 Text(stringResource(R.string.assistant_model_precedence), style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant)
+                            }
+                            if (onThreadContext != null) {
+                                DetailCard {
+                                    Row(Modifier.fillMaxWidth().testTag("agent-thread-context")
+                                        .clickable(role = Role.Button, onClick = onThreadContext).heightIn(min = 48.dp),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        Text(stringResource(R.string.agent_thread_context), Modifier.weight(1f))
+                                        Icon(painterResource(R.drawable.lucide_chevron_right), null, Modifier.size(18.dp))
+                                    }
+                                }
                             }
                             DetailCard {
                                 Row(verticalAlignment = Alignment.CenterVertically) {

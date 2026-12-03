@@ -116,7 +116,7 @@ class ComposerModeSwitchTest {
     }
 
     private fun assertToolbar(mode: Mode) {
-        screen.onNodeWithContentDescription(screen.activity.getString(R.string.panel_open_toolbox)).assertIsDisplayed()
+        screen.onNodeWithContentDescription(screen.activity.getString(if (mode == Mode.Image) R.string.panel_open_image_tools else R.string.panel_open_toolbox)).assertIsDisplayed()
         val dictate = screen.onNodeWithTag("chat-composer-dictate")
         val terminal = screen.onNodeWithContentDescription("工作区终端")
         if (mode == Mode.Chat) {

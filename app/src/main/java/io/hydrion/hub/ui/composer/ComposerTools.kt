@@ -86,8 +86,7 @@ import io.hydrion.hub.ui.messages.LocalMessageStyle
 import io.hydrion.hub.ui.messages.timelineScheme
 import io.hydrion.hub.model.CUSTOM_IMAGE_TOOL
 import io.hydrion.hub.model.Draft
-import io.hydrion.hub.provider.ModelSettingsFrame
-import io.hydrion.hub.ui.settings.MemorySettings
+import io.hydrion.hub.ui.settings.AssistantTab
 import io.hydrion.hub.provider.DiscreteChoiceTrack
 import io.hydrion.hub.model.HubViewModel
 import io.hydrion.hub.ui.theme.HubShapes
@@ -129,7 +128,7 @@ internal fun toolControlScheme() = timelineScheme(LocalMessageStyle.current.tone
 @Composable
 internal fun ChatToolsPage(
     search: String, imageTool: String, onSearch: (String) -> Unit, onImageTool: (String) -> Unit,
-    vm: HubViewModel, modelToolsEnabled: Boolean, memoryOwnerId: String?, onInteractionContext: (() -> Unit)?,
+    vm: HubViewModel, modelToolsEnabled: Boolean, configureAgent: ((AssistantTab) -> Unit)?,
     modifier: Modifier = Modifier, onBack: () -> Unit,
 ) {
     val browsing = rememberScrollState()
@@ -148,7 +147,7 @@ internal fun ChatToolsPage(
                         Column(Modifier.fillMaxWidth().testTag("chat-tools-page").verticalScroll(browsing).padding(bottom = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             AgentPanelSection(stringResource(R.string.panel_agent_context)) {
-                                AgentContextRows(vm, memoryOwnerId, onInteractionContext)
+                                AgentContextRows(configureAgent)
                             }
                             AgentPanelSection(stringResource(R.string.panel_agent_permissions)) {
                                 ChatToolGroups(search, imageTool, "", onSearch, onImageTool, vm, modelToolsEnabled, rowWidth)
@@ -173,22 +172,15 @@ private fun AgentPanelSection(title: String, content: @Composable ColumnScope.()
 }
 
 @Composable
-private fun AgentContextRows(vm: HubViewModel, ownerId: String?, onInteractionContext: (() -> Unit)?) {
-    var memoryOpen by rememberSaveable(ownerId) { mutableStateOf(false) }
-    val memoryTitle = stringResource(R.string.panel_persistent_memory)
+private fun AgentContextRows(configureAgent: ((AssistantTab) -> Unit)?) {
     PanelStep {
         Column {
-            PanelToolRow(memoryTitle, R.drawable.lucide_brain, stringResource(R.string.panel_persistent_memory_detail),
-                enabled = ownerId != null, id = "PersistentMemory") { memoryOpen = true }
             PanelToolRow(stringResource(R.string.panel_interaction_context), R.drawable.ic_context_management,
-                stringResource(R.string.panel_interaction_context_detail), enabled = onInteractionContext != null,
-                id = "InteractionContext") { onInteractionContext?.invoke() }
-        }
-    }
-    if (memoryOpen && ownerId != null) {
-        val close = { memoryOpen = false }
-        PanelWindow(close) {
-            ModelSettingsFrame(memoryTitle, close) { MemorySettings(vm, close, ownerId = ownerId) }
+                stringResource(R.string.panel_interaction_context_detail), enabled = configureAgent != null,
+                id = "InteractionContext") { configureAgent?.invoke(AssistantTab.Basic) }
+            PanelToolRow(stringResource(R.string.panel_persistent_memory), R.drawable.lucide_brain,
+                stringResource(R.string.panel_persistent_memory_detail), enabled = configureAgent != null,
+                id = "PersistentMemory") { configureAgent?.invoke(AssistantTab.Memory) }
         }
     }
 }

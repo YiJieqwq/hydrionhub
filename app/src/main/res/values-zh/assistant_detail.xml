@@ -1,6 +1,6 @@
 <resources>
-    <string name="assistant_detail">助手设置</string>
-    <string name="assistant_basic">基础</string>
+    <string name="assistant_detail">智能体配置</string>
+    <string name="assistant_basic">基础配置</string>
     <string name="assistant_prompts">提示词</string>
     <string name="assistant_persona">系统提示词</string>
     <string name="assistant_persona_help">此助手发起聊天请求时，系统提示词会一同发送给所选供应商。</string>
@@ -13,4 +13,5 @@
     <string name="assistant_save_failed">无法保存。请确认所选模型仍然可用。</string>
     <string name="assistant_limit">限制上下文消息数</string>
     <string name="assistant_limit_range">每次请求携带的最近消息条数（1–4096）</string>
+    <string name="agent_thread_context">当前线程上下文用量</string>
 </resources>

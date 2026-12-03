@@ -24,6 +24,7 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import io.hydrion.hub.ui.openInteractionContext
 import io.hydrion.hub.ui.closeInteractionContext
+import io.hydrion.hub.ui.contextBack
 import io.hydrion.hub.ui.assertChatTextStyle
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.R
@@ -169,45 +170,69 @@ class HostToolPanelTest {
     }
 
     @Test @Config(qualifiers = "en-rUS-w320dp-h640dp")
-    fun agentPanelOpensOnlyTheCurrentMemoryAndThreadContextAndPreservesTheDraft() {
-        val other = screen.runOnIdle {
-            assertTrue(vm.addAssistant("Other agent"))
+    fun agentPanelOpensOnlyTheCurrentMemoryAndThreadContextAndPreservesTheDraft() =
+        checkAgentConfiguration("Agent Configuration", "Control Panel")
+
+    @Test @Config(qualifiers = "zh-rCN-w320dp-h640dp")
+    fun agentConfigurationAndControlPanelUseTheCurrentThreadInChinese() =
+        checkAgentConfiguration("智能体配置", "控制面板")
+
+    private fun checkAgentConfiguration(configurationTitle: String, panelTitle: String) {
+        val defaultId = screen.runOnIdle {
+            val id = vm.state.value.current.assistantId
             vm.setDraft("Archived fixture ".repeat(28))
             vm.send("Offline fixture")
             vm.stop()
-            vm.newConversation()
+            assertTrue(vm.addAssistant("Garden agent"))
+            vm.selectAssistant(vm.state.value.assistants.last().id)
             vm.setDraft("Current fixture")
             vm.send("Offline fixture")
             vm.stop()
             vm.setDraft("Panel draft")
-            vm.state.value.assistants.last().id
+            id
         }
         val initial = vm.state.value
         val chat = initial.current
-        assertNotEquals(other, chat.assistantId)
+        assertNotEquals(defaultId, chat.assistantId)
+        val config = hasTestTag("assistant-detail-" + chat.assistantId)
+        fun selectedTab(resource: Int) = screen.onNode(hasText(label(resource)) and hasAnyAncestor(config) and isSelected())
+        fun leaveAgent() = screen.onNode(hasContentDescription(label(R.string.settings_back)) and hasAnyAncestor(config)).performClick()
         val noteFiles = screen.activity.assistantFeatureDirectory()
         runBlocking {
-            for ((owner, note) in listOf(chat.assistantId to "Visible fixture note", other to "Other fixture note")) {
+            for ((owner, note) in listOf(chat.assistantId to "Visible fixture note", defaultId to "Other fixture note")) {
                 memoryFile(noteFiles, owner).update { it.copy(enabled = true).save(null, note, NoteType.Workflow) }
             }
         }
+        screen.onNodeWithTag("conversation-chip").performClick()
+        screen.onNodeWithTag("thread-agent-configuration").performClick()
+        screen.onNode(config).assertIsDisplayed()
+        selectedTab(R.string.assistant_basic).assertIsDisplayed()
+        screen.onNode(hasText(configurationTitle) and hasAnyAncestor(config)).assertIsDisplayed()
+        screen.onNodeWithTag("assistant-detail-" + defaultId).assertDoesNotExist()
+        leaveAgent()
+        screen.onNode(hasContentDescription("消息输入框") and hasSetTextAction()).assertTextContains("Panel draft")
         open()
         val heading = SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
-        screen.onNode(heading and hasText("Agent Context")).assertIsDisplayed()
-        screen.onNode(heading and hasText("Agent Permissions")).performScrollTo().assertIsDisplayed()
+        screen.onNode(heading and hasText(label(R.string.panel_agent_context))).assertIsDisplayed()
+        screen.onNode(heading and hasText(label(R.string.panel_agent_permissions))).performScrollTo().assertIsDisplayed()
+        screen.onNodeWithText(panelTitle).assertIsDisplayed()
+        act("InteractionContext").performScrollTo()
+        assertTrue(act("InteractionContext").getUnclippedBoundsInRoot().top < act("PersistentMemory").getUnclippedBoundsInRoot().top)
         act("PersistentMemory").performScrollTo().assertTextContains(label(R.string.panel_persistent_memory_detail))
         tap("PersistentMemory")
+        selectedTab(R.string.panel_persistent_memory).assertIsDisplayed()
         waitForText("Visible fixture note")
         screen.onNodeWithText("Visible fixture note").performScrollTo().assertIsDisplayed()
         screen.onNodeWithText("Other fixture note").assertDoesNotExist()
-        screen.onNodeWithContentDescription(label(R.string.settings_back)).performClick()
+        leaveAgent()
         val list = screen.onNodeWithTag("chat-tools-page")
         act("Permissions").performScrollTo().assertIsDisplayed()
         assertTrue(list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() > 0f)
         act("InteractionContext").performScrollTo().assertTextContains(label(R.string.panel_interaction_context_detail))
         tap("InteractionContext")
         screen.onNodeWithTag("thread-info").assertDoesNotExist()
-        screen.onNode(isDialog()).assertExists()
+        selectedTab(R.string.assistant_basic).assertIsDisplayed()
+        screen.onNodeWithTag("agent-thread-context").performScrollTo().performClick()
         screen.onNodeWithTag("context-usage-summary").assertIsDisplayed()
         val expected = "≈" + chat.messages.sumOf { it.visibleTextTokens() }
         val history = hasTestTag("context-visible-history") and hasText(expected)
@@ -215,8 +240,9 @@ class HostToolPanelTest {
         screen.onNode(history).performScrollTo().assertIsDisplayed()
         screen.onNode(hasText(label(R.string.context_management)) and hasClickAction()).performScrollTo().performClick()
         screen.onNodeWithText(label(R.string.assistant_limit)).performScrollTo().assertIsDisplayed()
-        screen.onNode(hasContentDescription(label(R.string.settings_back)) and hasAnyAncestor(hasTestTag("assistant-detail-" + chat.assistantId))).performClick()
-        screen.closeInteractionContext()
+        screen.onNodeWithTag("interaction-context-window").assertDoesNotExist()
+        leaveAgent()
+        screen.onNodeWithTag("composer-panel-dismiss").performTouchInput { click(percentOffset(.5f, .04f)) }
         screen.onNode(hasContentDescription("消息输入框") and hasSetTextAction()).assertTextContains("Panel draft")
         assertEquals(chat.id, vm.state.value.current.id)
         assertEquals(initial.draft, vm.state.value.draft)
@@ -712,9 +738,9 @@ class HostToolPanelTest {
                 screen.onNodeWithTag("timeline-2-${R.string.timeline_body}-0").performScrollTo().assertIsDisplayed()
                 screen.onNodeWithTag("timeline-2-${R.string.timeline_tool}-1").assertDoesNotExist()
             } else screen.onNodeWithText("Request 2").assertDoesNotExist()
-            screen.onNodeWithContentDescription("Back").performClick()
+            screen.contextBack()
             screen.onNodeWithTag("context-usage-details").assertExists()
-            screen.onNodeWithContentDescription("Back").performClick()
+            screen.contextBack()
             screen.closeInteractionContext()
         }
         fun checkExchange(prompt: String, host: String, choice: String, completions: Boolean) {

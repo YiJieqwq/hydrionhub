@@ -52,6 +52,8 @@ import io.hydrion.hub.ui.chrome.ConversationTimelinePage
 import io.hydrion.hub.ui.chrome.InteractionContextWindow
 import io.hydrion.hub.ui.chrome.ThreadOverview
 import io.hydrion.hub.ui.composer.PanelWindow
+import io.hydrion.hub.ui.settings.AssistantDetail
+import io.hydrion.hub.ui.settings.AssistantTab
 import io.hydrion.hub.ui.settings.ContainerSettings
 import io.hydrion.hub.ui.chrome.ContextWindowOverlay
 import io.hydrion.hub.ui.chrome.ContextWindowState
@@ -158,8 +160,16 @@ private fun Workspace(vm: HubViewModel) {
     val returning = editVisit != null && !editTransition.targetState
     val modelBrowse = rememberModelBrowseMotion(chatPicker, returning)
     val blockEditorFocus = editVisit != null && !returning
-    var assistantEditor by rememberSaveable { mutableStateOf<String?>(null) }
-    var editContextLimit by rememberSaveable { mutableStateOf(false) }
+    var assistantEditor by key(current.id) { rememberSaveable { mutableStateOf<String?>(null) } }
+    var initialAgentTab by key(current.id) { rememberSaveable { mutableStateOf(AssistantTab.Basic) } }
+    var editContextLimit by key(current.id) { rememberSaveable { mutableStateOf(false) } }
+    fun configureAgent(id: String, tab: AssistantTab = AssistantTab.Basic, atLimit: Boolean = false) {
+        interactionContext = false
+        contextWindow.open = false
+        initialAgentTab = tab
+        editContextLimit = atLimit
+        assistantEditor = id
+    }
     var settings by rememberSaveable { mutableStateOf(false) }
     var configure by rememberSaveable { mutableStateOf(false) }
     var find by key(current.id) { rememberSaveable { mutableStateOf(ConversationFind()) } }
@@ -238,7 +248,7 @@ private fun Workspace(vm: HubViewModel) {
                     onSelectAssistant = { id -> leaveDrawer { vm.selectAssistant(id) } },
                     onRenameAssistant = vm::renameAssistant, currentId = current.id, onNew = { leaveDrawer(vm::newConversation) },
                     onOpen = { id -> leaveDrawer { vm.openConversation(id) } },
-                    onSettings = { closeDrawer(); settings = true }, onAssistantSettings = { assistantEditor = it },
+                    onSettings = { closeDrawer(); settings = true }, onAssistantSettings = { configureAgent(it) },
                     onRename = { renameId = it }, onPin = vm::togglePin, onDelete = { deleteId = it }, actions = drawerActions,
                     onHit = { hit -> leaveDrawer {
                         vm.openConversation(hit.id)
@@ -262,11 +272,8 @@ private fun Workspace(vm: HubViewModel) {
                 key(vm.environments.revision.collectAsStateWithLifecycle().value) {
                     conversationEnvironmentName(current, vm.environments::getEnvironment)
                 } else null
-            val manageContext: (() -> Unit)? = if (assistant != null && load == WorkspaceLoad.Ready) ({
-                contextWindow.open = false
-                editContextLimit = true
-                assistantEditor = assistant.id
-            }) else null
+            val threadAgent = assistant?.takeIf { current.mode == Mode.Chat && load == WorkspaceLoad.Ready }
+            val manageContext = threadAgent?.let { owner -> { configureAgent(owner.id, atLimit = true) } }
             // Legacy IMEs can remove the entire inset between composition and layout.
             // Place the host using the same inset frame that determines the composer shape.
             val imeInsets = WindowInsets.ime
@@ -276,12 +283,6 @@ private fun Workspace(vm: HubViewModel) {
                 chatPicker.effortTouches.workspace(Modifier, chatPicker) else Modifier
             val detailBackActive = pager.settledPage > 0 && !contextCovered && !contextWindow.open && !find.open
             val search = timelineSearch.takeIf { pager.currentPage != 0 || pager.settledPage != 0 }
-            if (interactionContext) {
-                val active = turnIndex?.takeIf { turn?.status?.isActive == true }?.let(current.messages::get)
-                InteractionContextWindow(reading, visibleHistoryEstimate(contextMessages, active), manageContext) {
-                    interactionContext = false
-                }
-            }
             Box(
                 Modifier.fillMaxSize().then(workspaceInput)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
@@ -315,6 +316,7 @@ private fun Workspace(vm: HubViewModel) {
                     aboveComposer = if (current.mode == Mode.Chat && (state.modeLocked || pager.currentPage != 0) && !contextCovered) ({
                         ContextWindowOverlay(contextWindow, Modifier.fillMaxSize()) { scroll ->
                             ThreadOverview(current, state.composerAssistantName, environmentName, reading, scroll,
+                                configureAgent = threadAgent?.let { owner -> { configureAgent(owner.id) } },
                                 rename = { contextWindow.open = false; renameId = current.id },
                                 manageEnvironment = if (load == WorkspaceLoad.Ready) ({
                                     contextWindow.open = false
@@ -349,8 +351,7 @@ private fun Workspace(vm: HubViewModel) {
                                         toolsPage != null && toolsActive && toolsPage.page == ComposerActionsPage.Tools -> ({
                                             ChatToolsPage(state.draft.search, state.draft.imageTool, vm::setSearch, vm::setImageTool, vm,
                                                 selectedEntry?.second?.chatProtocol() == null,
-                                                memoryOwnerId = assistant?.id?.takeIf { load == WorkspaceLoad.Ready },
-                                                onInteractionContext = if (load == WorkspaceLoad.Ready) ({ interactionContext = true }) else null,
+                                                configureAgent = threadAgent?.let { owner -> { tab -> configureAgent(owner.id, tab) } },
                                                 modifier = Modifier.testTag("chat-tools-surface"), onBack = toolsPage::close)
                                         })
                                         modelBrowse.active -> ({
@@ -466,6 +467,23 @@ private fun Workspace(vm: HubViewModel) {
                     } else openThreadPage(0)
                 }
             }
+            assistantEditor?.let { id ->
+                val ownsThread = threadAgent?.id == id
+                AssistantDetail(vm, id, initialTab = initialAgentTab, openAtContextLimit = editContextLimit,
+                    onThreadContext = if (ownsThread) ({
+                        editContextLimit = false
+                        interactionContext = true
+                    }) else null) {
+                    interactionContext = false
+                    assistantEditor = null
+                }
+                if (interactionContext && ownsThread) {
+                    val active = turnIndex?.takeIf { turn?.status?.isActive == true }?.let(current.messages::get)
+                    InteractionContextWindow(reading, visibleHistoryEstimate(contextMessages, active), manageContext) {
+                        interactionContext = false
+                    }
+                }
+            }
         }
     }
 
@@ -505,12 +523,6 @@ private fun Workspace(vm: HubViewModel) {
     if (environmentSettings) PanelWindow({ environmentSettings = false }) { ContainerSettings(vm) { environmentSettings = false } }
     if (configure) ConfigureSheet(providers, current.mode) { configure = false }
     fun titleFor(id: String) = if (id == current.id) current.title else state.history.firstOrNull { it.id == id }?.title.orEmpty()
-    assistantEditor?.let { id ->
-        io.hydrion.hub.ui.settings.AssistantDetail(vm, id, openAtContextLimit = editContextLimit) {
-            assistantEditor = null
-            editContextLimit = false
-        }
-    }
     renameId?.let { id ->
         var value by rememberSaveable(id) { mutableStateOf(titleFor(id)) }
         // Let Material size the content without a second, platform-controlled wrap-content width.

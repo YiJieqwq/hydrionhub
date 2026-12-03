@@ -141,13 +141,15 @@ internal fun InteractionContextWindow(usage: ContextUsage, historyTokens: Long?,
     }
     MaterialTheme(colorScheme = timelineScheme(LocalMessageStyle.current.tone)) {
         PanelWindow(back) {
-            when (detail) {
-                InteractionDetail.Summary -> ModelSettingsFrame(stringResource(R.string.panel_interaction_context), back) {
-                    ContextWindowPanel(usage, historyTokens, onManage, { detail = InteractionDetail.Usage }, scroll)
-                }
-                else -> Box(Modifier.fillMaxSize().safeDrawingPadding()) {
-                    if (detail == InteractionDetail.Usage) ContextUsageDetails(usage, back) { detail = InteractionDetail.Requests }
-                    else ContextRequestTimeline(usage.timeline, back)
+            Box(Modifier.fillMaxSize().testTag("interaction-context-window")) {
+                when (detail) {
+                    InteractionDetail.Summary -> ModelSettingsFrame(stringResource(R.string.panel_interaction_context), back) {
+                        ContextWindowPanel(usage, historyTokens, onManage, { detail = InteractionDetail.Usage }, scroll)
+                    }
+                    else -> Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                        if (detail == InteractionDetail.Usage) ContextUsageDetails(usage, back) { detail = InteractionDetail.Requests }
+                        else ContextRequestTimeline(usage.timeline, back)
+                    }
                 }
             }
         }

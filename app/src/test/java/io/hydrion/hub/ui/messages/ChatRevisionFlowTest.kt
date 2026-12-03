@@ -24,6 +24,7 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import io.hydrion.hub.ui.openConversationTimeline
 import io.hydrion.hub.ui.openInteractionContext
 import io.hydrion.hub.ui.closeInteractionContext
+import io.hydrion.hub.ui.contextBack
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.R
 import io.hydrion.hub.model.*
@@ -269,7 +270,7 @@ class ChatRevisionFlowTest {
                 screen.onNodeWithTag("usage-reported-output").assertDoesNotExist()
             }
             screen.onNodeWithTag("usage-reported-total").assertTextContains(if (i == 0) "94" else "999")
-            screen.onNodeWithContentDescription("Back").performClick()
+            screen.contextBack()
             if (i == 0) checkInput("73", reported, false) else checkInput(expected.total.toString(), estimated, true)
             screen.closeInteractionContext()
             val (source, value) = if (i == 0) reported to "73" else estimated to expected.total.toString()

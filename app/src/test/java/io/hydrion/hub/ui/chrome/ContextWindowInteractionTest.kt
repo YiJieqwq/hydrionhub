@@ -39,6 +39,7 @@ import kotlinx.coroutines.runBlocking
 import io.hydrion.hub.ui.HydrionApp
 import io.hydrion.hub.ui.openConversationTimeline
 import io.hydrion.hub.ui.openInteractionContext
+import io.hydrion.hub.ui.contextBack
 import io.hydrion.hub.ui.closeInteractionContext
 import io.hydrion.hub.ui.openChatTools
 import io.hydrion.hub.ui.assertChatTextStyle
@@ -733,7 +734,7 @@ class ContextWindowInteractionTest {
             screen.onNodeWithText("第 2 次请求").assertExists()
             screen.onNodeWithText("回复首字（可见正文）").performScrollTo().assertTextContains("+200 ms")
             screen.onAllNodesWithText("请求结束").assertCountEquals(1)
-            repeat(2) { screen.onNodeWithContentDescription(screen.activity.getString(R.string.settings_back)).performClick() }
+            repeat(2) { screen.contextBack() }
             screen.closeInteractionContext()
             tag("context-window").assertDoesNotExist()
             openFixture("Total only")
@@ -754,9 +755,9 @@ class ContextWindowInteractionTest {
             screen.onNodeWithText("请求时间轴").performScrollTo().performTouchInput { click() }
             screen.onNodeWithText("这条回复没有已记录的请求时间点。").assertIsDisplayed()
             screen.onNodeWithText("发起请求").assertDoesNotExist()
-            screen.onNodeWithContentDescription(screen.activity.getString(R.string.settings_back)).performClick()
+            screen.contextBack()
             screen.onNodeWithTag("context-usage-details").assertExists()
-            screen.onNodeWithContentDescription(screen.activity.getString(R.string.settings_back)).performClick()
+            screen.contextBack()
             screen.onNodeWithText("— / 1,000").assertIsDisplayed()
         } finally {
             screen.mainClock.autoAdvance = true
@@ -848,7 +849,7 @@ class ContextWindowInteractionTest {
         tapChip()
         val titleNode = screen.onNode(hasText(title) and hasAnyAncestor(hasTestTag("context-window")), useUnmergedTree = true)
         val titleBounds = titleNode.fetchSemanticsNode().boundsInRoot
-        val editBounds = tag("thread-rename").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val editBounds = tag("thread-agent-configuration").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue(titleBounds.right <= editBounds.left + 1)
         titleNode.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { get ->
             val result = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
@@ -1408,6 +1409,8 @@ class ContextWindowInteractionTest {
             screen.onNodeWithContentDescription(edit).performTouchInput { click() }
             val detail = hasTestTag("assistant-detail-" + owner.id)
             screen.onNode(detail).assertIsDisplayed()
+            if (owner.id == current) tag("agent-thread-context").assertExists()
+            else tag("agent-thread-context").assertDoesNotExist()
             assertEquals(current, vm.state.value.current.assistantId)
             screen.onNode(hasContentDescription(screen.activity.getString(R.string.settings_back)) and hasAnyAncestor(detail))
                 .performTouchInput { click() }

@@ -85,7 +85,7 @@ class ComposerToolsTest {
 
     private fun assertToolbarSlots(mode: Mode) {
         val add = screen.onNodeWithContentDescription("添加附件").assertIsEnabled().assertHasClickAction()
-        val tools = screen.onNodeWithContentDescription(screen.activity.getString(R.string.panel_open_toolbox)).assertIsEnabled().assertHasClickAction()
+        val tools = screen.onNodeWithContentDescription(screen.activity.getString(if (mode == Mode.Image) R.string.panel_open_image_tools else R.string.panel_open_toolbox)).assertIsEnabled().assertHasClickAction()
         val terminal = screen.onNodeWithContentDescription("工作区终端")
         val ordered = if (mode == Mode.Image) {
             listOf(add, tools, terminal.assertIsNotEnabled().assertHasNoClickAction())
@@ -208,7 +208,7 @@ class ComposerToolsTest {
             screen.waitForIdle()
             screen.runOnIdle { assertEquals(Mode.Image, vm.state.value.current.mode) }
             assertToolbarSlots(Mode.Image)
-            val tools = screen.onNodeWithContentDescription(screen.activity.getString(R.string.panel_open_toolbox))
+            val tools = screen.onNodeWithContentDescription(screen.activity.getString(R.string.panel_open_image_tools))
             tools.assertToolInk(enabled = true, mode = Mode.Image)
             editor.performTouchInput { click(center) }
             screen.waitUntil(15_000) { imeVisible() }

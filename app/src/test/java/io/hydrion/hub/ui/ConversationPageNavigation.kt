@@ -43,10 +43,17 @@ internal fun AndroidComposeTestRule<*, MainActivity>.openChatTools() {
 internal fun AndroidComposeTestRule<*, MainActivity>.openInteractionContext() {
     openChatTools()
     onNodeWithTag("panel-action:InteractionContext").performScrollTo().performClick()
+    onNodeWithTag("agent-thread-context").performScrollTo().performClick()
     onNodeWithTag("context-usage-summary").assertExists()
 }
 
+internal fun AndroidComposeTestRule<*, MainActivity>.contextBack() {
+    onNode(hasContentDescription(activity.getString(R.string.settings_back)) and
+        hasAnyAncestor(hasTestTag("interaction-context-window"))).performClick()
+}
+
 internal fun AndroidComposeTestRule<*, MainActivity>.closeInteractionContext() {
+    contextBack()
     onNodeWithContentDescription(activity.getString(R.string.settings_back)).performClick()
     onNodeWithTag("composer-panel-dismiss").performTouchInput { click(percentOffset(.5f, .04f)) }
 }

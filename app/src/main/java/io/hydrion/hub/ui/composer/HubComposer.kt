@@ -716,7 +716,7 @@ internal fun HubComposer(
                                     translationX = -8.dp.toPx() * (1f - actionRow)
                                 }.then(if (interactive) Modifier else Modifier.clearAndSetSemantics { })
                                 Row(leading.then(reveal), verticalAlignment = Alignment.CenterVertically) {
-                                    ComposerIconButton(stringResource(R.string.panel_open_toolbox), onClick = {
+                                    ComposerIconButton(stringResource(if (chat) R.string.panel_open_toolbox else R.string.panel_open_image_tools), onClick = {
                                         if (tools != null) {
                                             if (toolsAvailable) openActions(ComposerActionsPage.Tools)
                                         } else if (state.current.mode == Mode.Image) {

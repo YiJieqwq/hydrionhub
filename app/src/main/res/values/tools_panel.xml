@@ -1,11 +1,11 @@
 <resources>
-    <string name="panel_open_toolbox">Open toolbox</string>
+    <string name="panel_open_toolbox">Open control panel</string>
     <string name="panel_agent_context">Agent Context</string>
     <string name="panel_agent_permissions">Agent Permissions</string>
     <string name="panel_persistent_memory">Persistent Memory</string>
     <string name="panel_persistent_memory_detail">Local notes for this agent, kept outside automatic compression.</string>
     <string name="panel_interaction_context">Interaction Context</string>
-    <string name="panel_interaction_context_detail">View context usage for this thread only.</string>
+    <string name="panel_interaction_context_detail">Open Basic Configuration for this agent and view the current thread’s context usage.</string>
     <string name="panel_mode_count">Modes %1$d/2</string>
     <string name="panel_work">Work environment</string>
     <string name="panel_environment">Environment</string>
@@ -84,4 +84,5 @@
     <string name="ask_receipt_unconfirmed">Answer recorded · delivery unconfirmed</string>
     <string name="ask_receipt_acknowledged">Answer recorded · follow-up acknowledged</string>
     <string name="ask_receipt_save_failed">Could not save the answer. The follow-up was stopped.</string>
+    <string name="panel_open_image_tools">Open toolbox</string>
 </resources>
