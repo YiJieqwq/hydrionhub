@@ -74,6 +74,7 @@ internal fun rememberThreadPageSearch(resolve: ((String) -> PageSearchResults)? 
     rememberSaveable(resolve, saver = remember(resolve) { ThreadPageSearch.saver(resolve) }) { ThreadPageSearch(resolve = resolve) }
 
 internal val LocalThreadPageSearch = compositionLocalOf<ThreadPageSearch?> { null }
+internal val LocalFollowPageSearch = compositionLocalOf { true }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -83,8 +84,9 @@ internal fun Modifier.pageSearchTarget(id: String): Modifier {
     val requester = remember(id) { BringIntoViewRequester() }
     var placed by remember(id) { mutableStateOf(false) }
     val topBand = with(LocalDensity.current) { 40.dp.toPx() }
-    LaunchedEffect(requester, placed, search.needle, search.visit) {
-        if (placed) requester.bringIntoView(Rect(0f, 0f, 1f, topBand))
+    val follow = LocalFollowPageSearch.current
+    LaunchedEffect(requester, placed, follow, search.needle, search.visit) {
+        if (placed && follow) requester.bringIntoView(Rect(0f, 0f, 1f, topBand))
     }
     return this.bringIntoViewRequester(requester).onPlaced { placed = true }.testTag("page-match:$id")
         .semantics { selected = true }.background(MaterialTheme.colorScheme.primary.copy(alpha = .16f))

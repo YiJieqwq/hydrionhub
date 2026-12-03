@@ -71,8 +71,6 @@ import io.hydrion.hub.ui.composer.composerAssistantName
 import io.hydrion.hub.ui.composer.HubComposer
 import io.hydrion.hub.ui.composer.rememberToolsPageState
 import io.hydrion.hub.ui.composer.ModelEditorComposerBridge
-import io.hydrion.hub.ui.composer.ModelEditorComposerSnapshot
-import io.hydrion.hub.ui.composer.ModelEditorInput
 import io.hydrion.hub.ui.messages.ProvideMessageStyle
 import io.hydrion.hub.ui.messages.LocalMessageStyle
 import io.hydrion.hub.ui.messages.MessageTone
@@ -135,7 +133,6 @@ private fun Workspace(vm: HubViewModel) {
     val contextWindow = remember(current.id, current.mode) { ContextWindowState() }
     val pager = key(current.id) { rememberPagerState { if (current.mode == Mode.Chat) 2 else 1 } }
     val swipeOwner = remember(pager) { ChatSwipeOwner(pager) }
-    val threadViewport = remember(pager) { ThreadChatViewport(pager) }
     val timelineSearch = key(current.id) { rememberThreadPageSearch() }
     var environmentSettings by key(current.id) { rememberSaveable { mutableStateOf(false) } }
     var interactionContext by key(current.id, current.mode) { rememberSaveable { mutableStateOf(false) } }
@@ -284,7 +281,7 @@ private fun Workspace(vm: HubViewModel) {
             val workspaceInput = if (chatPicker.page == ChatModelPickerState.Page.Controls)
                 chatPicker.effortTouches.workspace(Modifier, chatPicker) else Modifier
             val detailBackActive = pager.settledPage > 0 && !contextCovered && !contextWindow.open && !find.open
-            val search = timelineSearch.takeIf { pager.currentPage != 0 || pager.settledPage != 0 }
+            val search = timelineSearch.takeIf { pager.settledPage == 1 }
             Box(
                 Modifier.fillMaxSize().then(workspaceInput)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
@@ -300,6 +297,7 @@ private fun Workspace(vm: HubViewModel) {
                 val allowSwipe = !contextCovered && !contextWindow.open && !find.open && !modelBrowse.active
                 ChatComposerLayers(
                     modifier = Modifier.fillMaxSize(),
+                    sharePageIme = current.mode == Mode.Chat,
                     panelEntryImePx = panelClock?.entryImeHeight, dockKey = chatPicker,
                     trackPickerAnchor = { editVisit == null && (chatPicker.page != null || modelBrowse.active || chatPicker.drawingBubble) },
                     picker = if (current.mode == Mode.Chat && !toolsActive) {
@@ -329,7 +327,7 @@ private fun Workspace(vm: HubViewModel) {
                     composer = {
                         // Read navigation inside the editor slot. Replacing the slot as a page moves would
                         // detach the focused BasicTextField before its selection can be parked.
-                        val awayFromChat by remember(pager) { derivedStateOf { pager.currentPage != 0 || pager.settledPage != 0 } }
+                        val awayFromChat = search != null
                         val bottomBars = WindowInsets.safeDrawing
                         Column(Modifier.windowInsetsPadding(hostImeInsets).windowInsetsPadding(bottomBars.only(WindowInsetsSides.Bottom))) {
                             key(current.id) {
@@ -372,21 +370,6 @@ private fun Workspace(vm: HubViewModel) {
                                         else -> null
                                     },
                                     pageSearch = search,
-                                    onSidePage = awayFromChat, returnToChat = { draft ->
-                                        drawerScope.launch {
-                                            if (threadViewport.returningToInput) return@launch
-                                            threadViewport.returningToInput = true
-                                            try {
-                                                pager.animateScrollToPage(0)
-                                                if (pager.settledPage == 0 && vm.state.value.current.id == current.id) {
-                                                    composerBridge.restore(ModelEditorComposerSnapshot(draft, true, ModelEditorInput.Draft))
-                                                    threadViewport.awaitEditor { ime.getBottom(density) > navigation.getBottom(density) }
-                                                }
-                                            } finally {
-                                                threadViewport.returningToInput = false
-                                            }
-                                        }
-                                    },
                                     allowImeReturn = !awayFromChat && !blockEditorFocus && !drawerOpening && !configure && !find.open &&
                                         renameId == null && deleteId == null && assistantEditor == null,
                                     onConfigure = { focus.clearFocus(); configure = true },
@@ -444,8 +427,7 @@ private fun Workspace(vm: HubViewModel) {
                         }) {
                             if (current.messages.isNotEmpty()) {
                                 timelines.SaveableStateProvider(current.id) {
-                                    val chatBars = if (current.mode == Mode.Chat) remember(threadViewport, bars) { threadViewport.padding(bars) } else bars
-                                    MessageList(vm, state, find.query, hits.getOrNull(index), find.jump, floatingBars = chatBars,
+                                    MessageList(vm, state, find.query, hits.getOrNull(index), find.jump, floatingBars = bars,
                                         composerBoundsInWindow = { chatPicker.composerBounds.takeUnless { covered } })
                                 }
                             } else if (current.mode == Mode.Image && !state.modeLocked &&

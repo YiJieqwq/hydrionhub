@@ -76,7 +76,8 @@ internal fun AdaptiveComposerField(value: TextFieldValue, style: TextStyle, mult
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PageSearchComposer(search: ThreadPageSearch, @StringRes hintRes: Int, totalItems: Int = search.items.size) {
+internal fun PageSearchComposer(search: ThreadPageSearch, @StringRes hintRes: Int, totalItems: Int = search.items.size,
+    transferFocus: Boolean = false) {
     val density = LocalDensity.current
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -95,7 +96,6 @@ internal fun PageSearchComposer(search: ThreadPageSearch, @StringRes hintRes: In
         else if (sawIme) focus.clearFocus()
     }
     DisposableEffect(search) { onDispose {
-        if (search.focused) keyboard?.hide()
         search.focused = false
     } }
     val shape by rememberComposerShape { ComposerMotionInput(height.coerceAtLeast(0),
@@ -137,6 +137,7 @@ internal fun PageSearchComposer(search: ThreadPageSearch, @StringRes hintRes: In
                         }
                     }
                 }) { lines ->
+                LaunchedEffect(fieldFocus) { if (transferFocus) fieldFocus.requestFocus() }
                 BasicTextField(search.input, search::edit,
                     Modifier.fillMaxWidth().testTag("page-search-editor").focusRequester(fieldFocus).onFocusChanged { search.focused = it.isFocused }
                         .semantics { contentDescription = hint }, textStyle = style, maxLines = lines,

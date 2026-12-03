@@ -1,6 +1,7 @@
 package io.hydrion.hub.timeline.preview
 
 import android.content.res.Resources
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -10,16 +11,22 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import io.hydrion.hub.R
-import io.hydrion.hub.ui.LocalThreadPageSearch
+import io.hydrion.hub.ui.LocalFollowPageSearch
 import io.hydrion.hub.ui.LocalConversationReading
-import io.hydrion.hub.ui.readingKey
+import io.hydrion.hub.ui.LocalThreadPageSearch
+import io.hydrion.hub.ui.LocalTimelineBars
 import io.hydrion.hub.ui.PageSearchItem
+import io.hydrion.hub.ui.messages.chatEdgeFades
+import io.hydrion.hub.ui.readingKey
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 
@@ -95,21 +102,26 @@ internal fun TurnPageList(thread: String, read: suspend (Long?, Long, Resources,
     val hasLater = navigate != null && cards.isNotEmpty() && cards.last().turn.id != window?.last
     LaunchedEffect(reading, aligned) {
         if (!aligned || reading == null) return@LaunchedEffect
-        snapshotFlow { if (reading.timelineAtRest()) list.readingKey() else null }.collect { key ->
-            if (key != null && key != lastVisible) {
-                // At the end of a short list, the last few cards may share one viewport.
-                // Keep the original chat message until the reader moves to a different turn.
-                reading.timelineTurn = pin ?: if (lastVisible == null) entry else key
+        var previous: Pair<Int, Int>? = null
+        var previousViewport: Triple<Int, Int, Int>? = null
+        snapshotFlow {
+            val layout = list.layoutInfo
+            val position = list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
+            val viewport = Triple(layout.viewportSize.height, layout.beforeContentPadding, layout.afterContentPadding)
+            Triple(list.readingKey(preferWhole = true), position, viewport)
+        }.collect { (key, position, viewport) ->
+            if (key != null && reading.timelineAtRest() && bookmark == null) {
+                if (lastVisible != null && previous != null && position != previous && viewport == previousViewport && pin == null)
+                    reading.timelineTurn = key
                 lastVisible = key
             }
+            previous = position
+            previousViewport = viewport
         }
     }
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress }.collect { moving ->
-            if (moving && bookmark == null && pin != null) {
-                pin = null
-                reading?.timelineTurn = list.readingKey()
-            }
+            if (moving && bookmark == null) pin = null
         }
     }
     val search = LocalThreadPageSearch.current
@@ -124,51 +136,70 @@ internal fun TurnPageList(thread: String, read: suspend (Long?, Long, Resources,
             }
         }
     }
+    // A query left in the editor should retain its count without moving the reader on re-entry.
+    var parkedQuery by remember(search) {
+        mutableStateOf(search?.takeIf { entry != null && it.needle.isNotEmpty() }?.let { it.needle to it.visit })
+    }
+    val queryUnchanged = parkedQuery?.let { it.first == search?.needle && it.second == search?.visit } == true
     val preserved = railSearch?.takeIf { it.needle == search?.needle }
     SideEffect {
+        if (!queryUnchanged) parkedQuery = null
         if (search != null && preserved == null) railSearch = null
         search?.publish(0, preserved?.items ?: index)
     }
     val pauseMatch = bookmark != null || (preserved != null && preserved.visit == search?.visit)
     val match = search?.current.takeUnless { pauseMatch }
-    LaunchedEffect(match?.id, search?.visit, cards, pauseMatch) {
+    LaunchedEffect(match?.id, search?.visit, cards, pauseMatch, queryUnchanged) {
+        if (queryUnchanged) return@LaunchedEffect
         val target = match?.turn ?: return@LaunchedEffect
         val position = cards.indexOfFirst { it.turn.id == target }
-        pin = null
+        pin = target
+        reading?.timelineTurn = target
         if (position < 0 && preserved != null && !loading && navigate != null) cursor = TurnWindow.Around(target)
         else if (position >= 0 && list.layoutInfo.visibleItemsInfo.none { it.key == target }) list.scrollToItem(position)
     }
-    Column(Modifier.fillMaxSize()) {
+    val bars = LocalTimelineBars.current
+    var controlsHeight by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val top = bars.calculateTopPadding()
+    val bottom = bars.calculateBottomPadding()
+    val readingTop = top + with(density) { controlsHeight.toDp() }
+    val background = MaterialTheme.colorScheme.background
+    Box(Modifier.fillMaxSize()) {
         val showEarlier = bookmark?.page?.let { it.cards.firstOrNull()?.turn?.id != it.first } ?: hasEarlier
-        if (showEarlier && !failed) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { window?.nextBefore?.let { cursor = TurnWindow.Before(it) } }, enabled = !loading && bookmark == null) {
-                    Text(stringResource(R.string.timeline_preview_older))
+        Column(Modifier.fillMaxWidth().padding(top = top).zIndex(1f)
+            .onSizeChanged { controlsHeight = it.height }.background(background)) {
+            if (showEarlier && !failed) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { window?.nextBefore?.let { cursor = TurnWindow.Before(it) } }, enabled = !loading && bookmark == null) {
+                        Text(stringResource(R.string.timeline_preview_older))
+                    }
+                    Text(stringResource(R.string.recorded_search_scope), style = MaterialTheme.typography.bodySmall)
                 }
-                Text(stringResource(R.string.recorded_search_scope), style = MaterialTheme.typography.bodySmall)
             }
-        }
-        if (failed) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.recorded_unavailable))
-                TextButton(onClick = {
-                    if (cursor == null) (pin ?: lastVisible)?.let { cursor = TurnWindow.Around(it) }
-                    retry++
-                }) { Text(stringResource(R.string.env_retry)) }
+            if (failed) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.recorded_unavailable))
+                    TextButton(onClick = {
+                        if (cursor == null) (pin ?: lastVisible)?.let { cursor = TurnWindow.Around(it) }
+                        retry++
+                    }) { Text(stringResource(R.string.env_retry)) }
+                }
+            } else if (cards.isEmpty()) {
+                Text(stringResource(if (loading) R.string.panel_loading else R.string.recorded_empty), Modifier.padding(16.dp))
             }
-        } else if (cards.isEmpty()) {
-            Text(stringResource(if (loading) R.string.panel_loading else R.string.recorded_empty), Modifier.padding(16.dp))
         }
         Box(Modifier.fillMaxSize()) {
-            CompositionLocalProvider(LocalThreadPageSearch provides search.takeUnless { pauseMatch }) {
-                LazyColumn(Modifier.fillMaxSize().testTag("thread-timeline-list"), state = list,
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp)) {
+            CompositionLocalProvider(LocalThreadPageSearch provides search.takeUnless { pauseMatch },
+                LocalFollowPageSearch provides !queryUnchanged) {
+                LazyColumn(Modifier.fillMaxSize().testTag("thread-timeline-list").chatEdgeFades(bars, list, background), state = list,
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = readingTop + 8.dp, bottom = bottom + 20.dp)) {
                     items(cards, key = { it.turn.id }) { card ->
                         val id = card.turn.id
                         var expanded by rememberSaveable(id) { mutableStateOf(false) }
                         var version by rememberSaveable(id) { mutableStateOf(card.recordedGeneration) }
                         val hit = match?.takeIf { it.turn == id && it.id != id }
-                        if (hit != null) LaunchedEffect(hit.id, search?.visit) {
+                        if (hit != null && !queryUnchanged) LaunchedEffect(hit.id, search?.visit) {
                             version = card.generationForMatch(hit.id, version)
                             expanded = true
                         }
@@ -185,31 +216,33 @@ internal fun TurnPageList(thread: String, read: suspend (Long?, Long, Resources,
             }
             val page = window
             if (rail != null && loadedRevision == refresh && page?.railRange != null && !failed) key(thread, refresh, page.at) {
-                RecordedRailNavigator(thread, page, zone, pin ?: lastVisible, rail, begin = {
-                    bookmark = RailBookmark(page, list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset,
-                        pin, reading?.timelineTurn, railSearch)
-                    if (search != null && search.needle.isNotEmpty())
-                        railSearch = RailSearch(search.needle, search.visit, preserved?.items ?: index)
-                }, seek = { id ->
-                    pin = id
-                    reading?.timelineTurn = id
-                    val position = cards.indexOfFirst { it.turn.id == id }
-                    if (position >= 0) {
-                        cursor = null
-                        list.requestScrollToItem(position)
-                    } else cursor = TurnWindow.Around(id)
-                }, finish = { committed ->
-                    val saved = bookmark
-                    if (!committed && saved != null && loadedRevision == refresh) {
-                        cursor = null
-                        window = saved.page
-                        pin = saved.pin
-                        reading?.timelineTurn = saved.reading
-                        railSearch = saved.search
-                        list.requestScrollToItem(saved.index, saved.offset)
-                    }
-                    bookmark = null
-                }, unavailable = { failed = true })
+                Box(Modifier.fillMaxSize().padding(top = readingTop, bottom = bottom)) {
+                    RecordedRailNavigator(thread, page, zone, pin ?: lastVisible, rail, begin = {
+                        bookmark = RailBookmark(page, list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset,
+                            pin, reading?.timelineTurn, railSearch)
+                        if (search != null && search.needle.isNotEmpty())
+                            railSearch = RailSearch(search.needle, search.visit, preserved?.items ?: index)
+                    }, seek = { id ->
+                        pin = id
+                        reading?.timelineTurn = id
+                        val position = cards.indexOfFirst { it.turn.id == id }
+                        if (position >= 0) {
+                            cursor = null
+                            list.requestScrollToItem(position)
+                        } else cursor = TurnWindow.Around(id)
+                    }, finish = { committed ->
+                        val saved = bookmark
+                        if (!committed && saved != null && loadedRevision == refresh) {
+                            cursor = null
+                            window = saved.page
+                            pin = saved.pin
+                            reading?.timelineTurn = saved.reading
+                            railSearch = saved.search
+                            list.requestScrollToItem(saved.index, saved.offset)
+                        }
+                        bookmark = null
+                    }, unavailable = { failed = true })
+                }
             }
         }
     }

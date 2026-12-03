@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -56,6 +57,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.hydrion.hub.ui.ChatReadingAnchor
 import io.hydrion.hub.ui.LocalConversationReading
 import io.hydrion.hub.ui.readingKey
 import io.hydrion.hub.model.*
@@ -128,19 +130,26 @@ fun MessageList(
     val reading = LocalConversationReading.current
     DisposableEffect(reading, list) {
         if (reading != null) {
-            reading.chatTurn = {
+            reading.captureChat = {
                 val rows = latestMessages
-                val key = list.readingKey()
-                val index = rows.indexOfFirst { it.id == key }
-                if (index < 0) null else {
-                    val head = (index downTo 0).first { it == 0 || rows[it].role == Role.User }
-                    rows[head].chatTurnId()
+                val first = list.firstVisibleItemIndex
+                val visible = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == first }
+                rows.getOrNull(first)?.takeIf { it.id == visible?.key }?.let { msg ->
+                    val head = (first downTo 0).first { it == 0 || rows[it].role == Role.User }
+                    ChatReadingAnchor(msg.id, list.firstVisibleItemScrollOffset, rows[head].chatTurnId(), followBottom && !list.canScrollForward)
                 }
+            }
+            reading.restoreChat = { anchor ->
+                val row = latestMessages.indexOfFirst { it.id == anchor.message }
+                if (row >= 0 && (row != list.firstVisibleItemIndex || anchor.offset != list.firstVisibleItemScrollOffset))
+                    list.requestScrollToItem(row, anchor.offset)
+                followBottom = anchor.following
             }
             reading.locateChat = { turn -> locate(turn.removePrefix("turn:")) }
         }
         onDispose {
-            reading?.chatTurn = { null }
+            reading?.captureChat = { null }
+            reading?.restoreChat = {}
             reading?.locateChat = {}
         }
     }
@@ -167,11 +176,7 @@ fun MessageList(
     val open: (Message, TurnSheet) -> Unit = { target, sheet -> actionOwner = target.id; actionSheet = sheet }
     MessageCanvas(LocalMessageStyle.current, modifier.fillMaxSize(), chat = state.current.mode == Mode.Chat) {
         val edges = if (state.current.mode == Mode.Chat) {
-            val origin = remember { mutableStateOf<IntOffset?>(null) }
-            val background = MaterialTheme.colorScheme.background
-            val brushes = remember(background) { ChatEdgeBrushes(background) }
-            Modifier.onGloballyPositioned { origin.value = it.positionInWindow().round() }
-                .chatEdgeFades(floatingBars, brushes, list, origin, composerBoundsInWindow)
+            Modifier.chatEdgeFades(floatingBars, list, MaterialTheme.colorScheme.background, composerBoundsInWindow)
         } else Modifier
         LazyColumn(
             state = list, modifier = Modifier.fillMaxSize().testTag("message-timeline").then(edges), contentPadding = padding,
@@ -203,6 +208,15 @@ fun MessageList(
             }
         }
     }
+}
+
+@Composable
+internal fun Modifier.chatEdgeFades(bars: PaddingValues, list: LazyListState, background: Color,
+    composerBoundsInWindow: () -> IntRect? = { null }): Modifier {
+    val origin = remember { mutableStateOf<IntOffset?>(null) }
+    val brushes = remember(background) { ChatEdgeBrushes(background) }
+    return this.onGloballyPositioned { origin.value = it.positionInWindow().round() }
+        .chatEdgeFades(bars, brushes, list, origin, composerBoundsInWindow)
 }
 
 private fun Modifier.chatEdgeFades(

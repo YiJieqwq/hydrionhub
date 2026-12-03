@@ -64,6 +64,14 @@ private class TimelineDockReturn(private val originalBottom: Int, private val or
     }
 }
 
+/** Keep the reading edge a little behind a descending IME, using its actual animation
+ * endpoints. A stationary inset, a completed close, and a keyboard with no animation add no lag. */
+private fun readingEdgeLag(ime: Int, start: Int, end: Int): Int {
+    if (ime <= end || ime >= start) return 0
+    val remaining = (ime - end).toFloat() / (start - end)
+    return ((start - ime) * remaining * .28f).toInt()
+}
+
 private class WorkspacePageSlot {
     var lastTimelineBottomPx: Int? = null
     var anchor: IntRect? = null
@@ -92,6 +100,7 @@ internal fun ChatComposerLayers(
     panelDismissLayer: (@Composable () -> Unit)? = null,
     aboveComposer: (@Composable () -> Unit)? = null,
     panelEntryImePx: Int? = null,
+    sharePageIme: Boolean = false,
     dockKey: Any? = null,
     pages: @Composable (timelineDock: Dp) -> Unit,
 ) {
@@ -99,6 +108,7 @@ internal fun ChatComposerLayers(
     val covered = panelEntryImePx != null
     var dockReturn by remember(pageSlot) { mutableStateOf<TimelineDockReturn?>(null) }
     val ime = WindowInsets.ime
+    val source = WindowInsets.imeAnimationSource
     val target = WindowInsets.imeAnimationTarget
     val navigation = WindowInsets.navigationBars
     val density = LocalDensity.current
@@ -124,11 +134,17 @@ internal fun ChatComposerLayers(
         val timelineBottom = if (covered) pageSlot.lastTimelineBottomPx ?: editorTop else dockReturn?.measure(editorTop) ?: editorTop
         val timelineDock = (limits.maxHeight - timelineBottom).coerceIn(0, limits.maxHeight)
         pageSlot.lastTimelineBottomPx = timelineBottom
-        val page = subcompose(WorkspaceLayer.Pages, pageSlot.content(timelineDock.toDp(), pages))
-            .single().measure(contentLimits)
+        val keyboard = if (sharePageIme && !covered && dockReturn == null)
+            ime.exclude(consumed).getBottom(this).coerceIn(0, timelineDock) else 0
+        // Keep painting through the settling margin. Only the reading edge trails the IME.
+        val lag = if (keyboard == 0) 0 else readingEdgeLag(keyboard,
+            source.exclude(consumed).getBottom(this), target.exclude(consumed).getBottom(this))
+        val pageHeight = limits.maxHeight - keyboard
+        val page = subcompose(WorkspaceLayer.Pages, pageSlot.content((timelineDock - keyboard + lag).toDp(), pages))
+            .single().measure(contentLimits.copy(minHeight = pageHeight, maxHeight = pageHeight))
         val left = Alignment.CenterHorizontally.align(width, limits.maxWidth, layoutDirection)
         val barLeft = left + if (layoutDirection == LayoutDirection.Rtl) width - bar.width else 0
-        val barTop = page.height - bar.height
+        val barTop = editorTop
         // The timeline can hold its previous bottom during an IME handoff. A header popover
         // needs the space above the editor measured in this frame, including errors and attachments.
         val popover = aboveComposer?.let {
@@ -136,7 +152,7 @@ internal fun ChatComposerLayers(
                 ?.measure(contentLimits.copy(minHeight = 0, maxHeight = barTop.coerceAtLeast(0)))
         }
         val pickerOffset = IntOffset(barLeft, barTop - safe.exclude(consumed).getTop(this))
-        layout(limits.maxWidth, page.height) {
+        layout(limits.maxWidth, limits.maxHeight) {
             page.place(left, 0)
             popover?.place(left, 0)
             if (!covered) bar.place(barLeft, barTop)

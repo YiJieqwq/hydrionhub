@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.os.Looper
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
@@ -54,6 +55,8 @@ abstract class PlainChatFixture {
     @get:Rule val screen = createAndroidComposeRule<MainActivity>()
     protected val owner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
 
+    @Composable protected open fun AppContent() = HydrionApp()
+
     protected fun isolatedApp(): Application {
         val base = screen.activity.applicationContext
         val directory = Files.createTempDirectory(base.cacheDir.toPath(), "plain-chat-").toFile()
@@ -82,7 +85,7 @@ abstract class PlainChatFixture {
         screen.waitUntil(15_000) { shadowOf(Looper.getMainLooper()).idle(); vm.workspaceLoad.value == WorkspaceLoad.Ready }
         screen.activityRule.scenario.onActivity { activity ->
             activity.setContent {
-                key(vm) { CompositionLocalProvider(LocalViewModelStoreOwner provides owner) { HydrionApp() } }
+                key(vm) { CompositionLocalProvider(LocalViewModelStoreOwner provides owner) { AppContent() } }
             }
         }
         return vm

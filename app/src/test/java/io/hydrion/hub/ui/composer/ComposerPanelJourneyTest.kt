@@ -48,6 +48,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import kotlin.math.roundToInt
@@ -84,7 +85,10 @@ class ComposerPanelJourneyTest {
 
     @Before fun loadOfflineCatalog() {
         vm = ui.runOnIdle { ViewModelProvider(ui.activity)[HubViewModel::class.java] }
-        ui.waitUntil(10_000) { vm.workspaceLoad.value == WorkspaceLoad.Ready }
+        ui.waitUntil(10_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            vm.workspaceLoad.value == WorkspaceLoad.Ready
+        }
         ui.runOnIdle {
             vm.setDraft("Can we compare a few models?")
             vm.send("Offline demo", search = "禁用", imageTool = "禁用", remoteModel = null)

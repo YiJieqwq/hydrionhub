@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.material3.*
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
@@ -31,7 +32,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.hydrion.hub.R
@@ -41,32 +41,9 @@ import io.hydrion.hub.ui.messages.timelineScheme
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 
-/** Only the home list keeps its bottom inset while the side pages use the folded editor.
- * This prevents a near-tail reading position from being clamped when the keyboard disappears. */
-internal class ThreadChatViewport(private val pager: PagerState) {
-    private var homeBottom = 0.dp
-    private var liveBottom by mutableStateOf(0.dp)
-    var returningToInput by mutableStateOf(false)
-
-    fun padding(bars: PaddingValues): PaddingValues = object : PaddingValues by bars {
-        override fun calculateBottomPadding(): Dp {
-            val bottom = bars.calculateBottomPadding()
-            liveBottom = bottom
-            if (!returningToInput && pager.settledPage == 0 && pager.currentPage == 0 && !pager.isScrollInProgress)
-                homeBottom = bottom
-            return maxOf(homeBottom, bottom)
-        }
-    }
-
-    suspend fun awaitEditor(imeShown: () -> Boolean) {
-        // A cancelled or missing software keyboard must not keep extra space in the chat.
-        withTimeoutOrNull(1_800) { snapshotFlow { imeShown() && liveBottom >= homeBottom }.first { it } }
-    }
-}
+internal val LocalTimelineBars = staticCompositionLocalOf<PaddingValues> { PaddingValues(0.dp) }
 
 /** A pointer stream can open the drawer only if it began on the stationary chat page. */
 internal class ChatSwipeOwner(private val pager: PagerState) {
@@ -179,7 +156,7 @@ private fun PageContents(pager: PagerState, pagerSwipeEnabled: Boolean, bars: Pa
                 MaterialTheme(colorScheme = colors) {
                     Surface(Modifier.fillMaxSize().testTag("thread-timeline"),
                         color = if (tone == MessageTone.Dark) colors.background else colors.surface) {
-                        Box(Modifier.fillMaxSize().padding(bars)) {
+                        CompositionLocalProvider(LocalTimelineBars provides bars) {
                             timeline()
                         }
                     }
