@@ -1,6 +1,5 @@
 package io.hydrion.hub.ui.composer
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,7 +13,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
@@ -39,12 +37,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,20 +49,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -150,7 +139,15 @@ internal fun ChatToolsPage(
                                 AgentContextRows(configureAgent)
                             }
                             AgentPanelSection(stringResource(R.string.panel_agent_permissions)) {
-                                ChatToolGroups(search, imageTool, "", onSearch, onImageTool, vm, modelToolsEnabled, rowWidth)
+                                WorkspaceEnvironmentDetails(vm)
+                                PanelSection("shell", stringResource(R.string.panel_hydrion_shell)) {
+                                    UnavailablePermission(R.string.panel_cross_thread_records)
+                                    UnavailablePermission(R.string.panel_agent_messages)
+                                    UnavailablePermission(R.string.panel_agent_dispatch)
+                                }
+                                HostAgentTools(vm) {
+                                    ChatToolModes(search, imageTool, onSearch, onImageTool, modelToolsEnabled, rowWidth)
+                                }
                             }
                         }
                     }
@@ -173,15 +170,13 @@ private fun AgentPanelSection(title: String, content: @Composable ColumnScope.()
 
 @Composable
 private fun AgentContextRows(configureAgent: ((AssistantTab) -> Unit)?) {
-    PanelStep {
-        Column {
-            PanelToolRow(stringResource(R.string.panel_interaction_context), R.drawable.ic_context_management,
-                stringResource(R.string.panel_interaction_context_detail), enabled = configureAgent != null,
-                id = "InteractionContext") { configureAgent?.invoke(AssistantTab.Basic) }
-            PanelToolRow(stringResource(R.string.panel_persistent_memory), R.drawable.lucide_brain,
-                stringResource(R.string.panel_persistent_memory_detail), enabled = configureAgent != null,
-                id = "PersistentMemory") { configureAgent?.invoke(AssistantTab.Memory) }
-        }
+    Column {
+        PanelToolRow(stringResource(R.string.panel_interaction_context), R.drawable.ic_context_management,
+            stringResource(R.string.panel_interaction_context_detail), enabled = configureAgent != null,
+            id = "InteractionContext") { configureAgent?.invoke(AssistantTab.Basic) }
+        PanelToolRow(stringResource(R.string.panel_persistent_memory), R.drawable.lucide_brain,
+            stringResource(R.string.panel_persistent_memory_detail), enabled = configureAgent != null,
+            id = "PersistentMemory") { configureAgent?.invoke(AssistantTab.Memory) }
     }
 }
 
@@ -229,8 +224,8 @@ private fun AttachmentAction(label: String, icon: ImageVector, enabled: Boolean,
 }
 
 @Composable
-private fun ChatToolGroups(
-    search: String, imageTool: String, query: String, onSearch: (String) -> Unit, onImageTool: (String) -> Unit, vm: HubViewModel,
+private fun ChatToolModes(
+    search: String, imageTool: String, onSearch: (String) -> Unit, onImageTool: (String) -> Unit,
     modelToolsEnabled: Boolean, rowWidth: Dp,
 ) {
     val off = ToolChoice(Disabled, stringResource(R.string.chat_mode_off))
@@ -239,8 +234,6 @@ private fun ChatToolGroups(
     val image = listOf(off, ToolChoice(CUSTOM_IMAGE_TOOL, stringResource(R.string.chat_mode_custom_image)))
     val webTitle = stringResource(R.string.chat_panel_web_search)
     val imageTitle = stringResource(R.string.chat_tools_image)
-    val webVisible = matchingToolChoices(query, webTitle, web) { it.label }.isNotEmpty()
-    val imageVisible = matchingToolChoices(query, imageTitle, image) { it.label }.isNotEmpty()
     val measurer = rememberTextMeasurer()
     val style = MaterialTheme.typography.labelLarge
     val density = LocalDensity.current
@@ -254,11 +247,8 @@ private fun ChatToolGroups(
             (tallest.toDp() + 8.dp).coerceAtLeast(32.dp)
         }
     }
-    ToolModeSection("web", webTitle, web, search, webVisible, initiallyOpen = true,
-        filtering = query.isNotEmpty(), enabled = modelToolsEnabled, height = height, onSelect = onSearch)
-    ToolModeSection("image", imageTitle, image, imageTool, imageVisible, initiallyOpen = false,
-        filtering = query.isNotEmpty(), enabled = modelToolsEnabled, height = height, onSelect = onImageTool)
-    HostToolGroups(vm, query, webVisible || imageVisible)
+    ToolModeSection("web", webTitle, web, search, modelToolsEnabled, height, onSearch)
+    ToolModeSection("image", imageTitle, image, imageTool, modelToolsEnabled, height, onImageTool)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -293,12 +283,15 @@ internal fun ImageComposerTools(
 }
 
 @Composable
-private fun ToolModeSection(id: String, title: String, choices: List<ToolChoice>, value: String, visible: Boolean,
-    initiallyOpen: Boolean, filtering: Boolean, enabled: Boolean, height: Dp, onSelect: (String) -> Unit) {
-    val selected = choices.firstOrNull { it.value == value }
-    val summary = if (enabled) selected?.label ?: value else stringResource(R.string.panel_model_unavailable)
-    PanelSection(id, title, summary, visible, initiallyOpen, filtering, summaryOnCollapseOnly = enabled && selected != null) {
-        ToolModeTrack(id, title, choices, value, enabled, height, onSelect)
+private fun ToolModeSection(id: String, title: String, choices: List<ToolChoice>, value: String,
+    enabled: Boolean, height: Dp, onSelect: (String) -> Unit) {
+    val detail = when {
+        !enabled -> stringResource(R.string.panel_model_unavailable)
+        choices.none { it.value == value } -> value
+        else -> null
+    }
+    PanelSection(id, title, detail) {
+        PanelStep { ToolModeTrack(id, title, choices, value, enabled, height, onSelect) }
     }
 }
 
@@ -336,41 +329,32 @@ private fun ToolModeTrack(id: String, title: String, choices: List<ToolChoice>, 
 private val GroupHeadingInset = 12.dp
 
 @Composable
-internal fun PanelSection(id: String, title: String, summary: String, visible: Boolean, initiallyOpen: Boolean,
-    filtering: Boolean, summaryOnCollapseOnly: Boolean = false, summaryDescription: String? = null,
-    content: @Composable () -> Unit) {
-    var expanded by rememberSaveable(id) { mutableStateOf(initiallyOpen) }
-    if (!visible) return
-    val showChoices = filtering || expanded
-    val describeState = stringResource(if (showChoices) R.string.chat_tools_expanded else R.string.chat_tools_collapsed)
-    val toggleLabel = stringResource(if (expanded) R.string.chat_tools_collapse else R.string.chat_tools_expand)
-    val inputMode = LocalInputModeManager.current
-    val keepEditorFocus = Modifier.focusProperties { canFocus = inputMode.inputMode != InputMode.Touch }
-    val toggle = if (filtering) Modifier else keepEditorFocus.clickable(role = Role.Button, onClickLabel = toggleLabel) { expanded = !expanded }
-    PanelStep(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().testTag("chat-tools-section:$id")) {
-            val colors = MaterialTheme.colorScheme
-            Row(
-                Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).testTag("chat-tools-group:$id").then(toggle)
-                    .semantics { stateDescription = describeState }
-                    .heightIn(min = 32.dp).padding(horizontal = GroupHeadingInset),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-                    Icon(painterResource(if (showChoices) R.drawable.lucide_chevron_down else R.drawable.lucide_chevron_right),
-                        null, Modifier.size(14.dp), tint = colors.onSurfaceVariant)
-                }
+internal fun PanelSection(id: String, title: String, detail: String? = null, content: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().testTag("chat-tools-section:$id")) {
+        PanelStep {
+            Row(Modifier.fillMaxWidth().padding(horizontal = GroupHeadingInset).testTag("chat-tools-group:$id")
+                .semantics(mergeDescendants = true) { heading() }.heightIn(min = 32.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(title, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
                     fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.onSurfaceVariant)
-                if (summary.isNotEmpty() && (!summaryOnCollapseOnly || !showChoices)) {
-                    val description = if (summaryDescription == null) Modifier else Modifier.semantics { contentDescription = summaryDescription }
-                    Text(summary, Modifier.widthIn(max = 160.dp).then(description),
-                        style = MaterialTheme.typography.bodySmall, fontSize = 13.sp, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End, color = colors.onSurfaceVariant)
-                }
+                if (detail != null) Text(detail, Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.End, color = colors.onSurfaceVariant)
             }
-            AnimatedVisibility(showChoices) { content() }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+    }
+}
+
+@Composable
+internal fun UnavailablePermission(label: Int) {
+    PanelStep {
+        Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.heightIn(min = 40.dp)
+            .padding(horizontal = GroupHeadingInset, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(label), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.panel_not_available), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

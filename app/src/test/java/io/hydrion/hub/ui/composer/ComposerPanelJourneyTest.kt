@@ -793,7 +793,7 @@ class ComposerPanelJourneyTest {
                 ui.waitForIdle()
                 capture("tools-" + (i + 1).toString().padStart(2, '0'))
                 val box = shell
-                val row = drawn("chat-tools-group:local")
+                val row = drawn("chat-tools-group:workspace")
                 readings += "${i+1},$height,${box.bottom},${box.top-box.bottom},${row.top-box.bottom}"
                 if (height >= 65) {
                     assertEquals("The whole editor descends at its original height", raised.height, box.height, 2f)
@@ -821,11 +821,10 @@ class ComposerPanelJourneyTest {
         assertEquals(header, bounds("floating-header"))
         tag("tools-search-field").assertDoesNotExist()
         tag("chat-tools-back").assertDoesNotExist()
-        tag("chat-tools-group:image").performScrollTo().performClick()
         val title = bounds("chat-tools-heading")
         tag("chat-tools-option:image:禁用").performScrollTo().assertIsDisplayed()
         assertEquals(title, bounds("chat-tools-heading"))
-        tag("chat-tools-group:environment").performScrollTo().assertIsDisplayed()
+        tag("chat-tools-group:workspace").performScrollTo().assertIsDisplayed()
         val showBeforeExit = shows
         clock.autoAdvance = false
         try {
@@ -1160,21 +1159,19 @@ class ComposerPanelJourneyTest {
             cornerInsets += corners
             println("$panel navigation gap=$gap dp, corner stroke insets=$corners dp")
             if (panel == "tools") {
-                tag("chat-tools-group:local").performScrollTo().performClick()
                 val list = tag("chat-tools-page")
                 val range = list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
                 assertTrue(range.maxValue() > 0f)
+                tag("panel-action:Browser").performScrollTo()
                 list.performTouchInput { swipeUp() }
                 assertEquals(range.maxValue(), range.value(), 1f)
                 val viewport = bounds("chat-tools-page")
-                val group = drawn("chat-tools-section:environment")
-                assertTrue("Entire final group inside viewport", group.top >= viewport.top - 1f && group.bottom <= viewport.bottom + 1f)
-                val last = tag("panel-action:Permissions")
+                val last = tag("panel-action:Browser")
                 val hit = last.fetchSemanticsNode().boundsInRoot
                 val full = last.getUnclippedBoundsInRoot()
                 assertEquals("The entire final touch target is visible", (full.bottom - full.top).value * dp, hit.height, 1f)
                 assertEquals("The list keeps its bottom padding below the touch target", 16f * dp, viewport.bottom - hit.bottom, 1f)
-                last.performTouchInput { click() }
+                tag("panel-action:Permissions").performScrollTo().performTouchInput { click() }
                 ui.onNode(hasText(ui.activity.getString(R.string.panel_permission_note)) and hasAnyAncestor(isDialog())).assertIsDisplayed()
                 ui.onNode(hasText(ui.activity.getString(android.R.string.ok)) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
             }
@@ -1393,17 +1390,11 @@ class ComposerPanelJourneyTest {
             } finally { clock.autoAdvance = true }
 
             if (id == "tools") {
-                for (group in listOf("environment", "mcp", "web")) tag("chat-tools-group:$group").performScrollTo().performClick()
-                val short = shell
-                assertEquals(0f, scrollMax("chat-tools-page"), 0f)
-                capture("tools-short")
-                tag("chat-tools-group:local").performClick()
-                tag("panel-switch:Time").performClick().assertIsOn()
-                val local = shell
-                assertTrue(local.height > short.height)
-                capture("tools-local")
-                println("Tools shell px: groups=$short local=$local")
-                tag("chat-tools-group:environment").performScrollTo().performClick()
+                val expanded = shell
+                assertTrue(scrollMax("chat-tools-page") > 0f)
+                tag("panel-switch:Time").performScrollTo().performClick().assertIsOn()
+                assertEquals("Toggling a tool leaves the panel in place", expanded, shell)
+                capture("tools-open")
                 tag("chat-tools-page").performTouchInput { swipeDown() }
                 tag("chat-tools-page").assertIsDisplayed()
             } else {
@@ -1569,7 +1560,7 @@ class ComposerPanelJourneyTest {
         toolbox.performClick()
         ui.onNodeWithText("智能体上下文").assertIsDisplayed()
         ui.onNodeWithText("智能体权限").assertIsDisplayed()
-        val order = listOf("web" to "联网搜索", "image" to "图像生成", "local" to "本地工具", "mcp" to "MCP", "environment" to "工作环境")
+        val order = listOf("workspace" to "工作区", "shell" to "Hydrion Shell", "agent-tools" to "智能体工具", "web" to "联网搜索", "image" to "图像生成")
         fun group(id: String) = tag("chat-tools-group:$id")
         for ((id, title) in order) {
             group(id).performScrollTo()
@@ -1605,7 +1596,6 @@ class ComposerPanelJourneyTest {
         rail.performSemanticsAction(SemanticsActions.SetProgress) { it(1f) }
         verify("自定义搜索")
         val afterSearch = ui.runOnIdle { vm.state.value.draft }
-        group("image").performScrollTo().performClick()
         val imageTrack = tag("chat-tools-track:image").performScrollTo()
         for (id in listOf("web", "image")) {
             val heading = drawn("chat-tools-group:$id")
@@ -1623,7 +1613,6 @@ class ComposerPanelJourneyTest {
         imageTrack.performSemanticsAction(SemanticsActions.SetProgress) { it(1f) }
         assertEquals(afterSearch, ui.runOnIdle { vm.state.value.draft })
         ui.onAllNodes(hasAnyAncestor(hasTestTag("chat-tools-section:image")) and isSelectable()).assertCountEquals(2)
-        group("local").performScrollTo().performClick()
         rail.performScrollTo()
         val list = tag("chat-tools-page")
         fun scrollY() = list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
@@ -1631,7 +1620,6 @@ class ComposerPanelJourneyTest {
         rail.performTouchInput { swipe(center, center - Offset(0f, height * 2f), 240) }
         assertTrue("Vertical gesture over a rail scrolls the tool list", scrollY() > oldY + 8f)
         assertEquals(afterSearch, ui.runOnIdle { vm.state.value.draft })
-        group("local").performScrollTo().performClick()
         group("web").performScrollTo()
         capture("tools-search-modes")
         back()
@@ -1639,14 +1627,13 @@ class ComposerPanelJourneyTest {
         verify("自定义搜索")
         ui.runOnIdle { vm.setSearch("future-preference") }
         for (mode in listOf("禁用", "自定义搜索", "模型内置搜索")) tag("chat-tools-option:web:$mode").assertIsNotSelected()
-        tag("chat-tools-track:web").performTouchInput { click(Offset(5f, centerY)) }
+        tag("chat-tools-track:web").performScrollTo().performTouchInput { click(Offset(5f, centerY)) }
         verify("禁用")
     }
 
     @Test @Config(qualifiers = "en-rUS-w320dp-h740dp-night-xhdpi", fontScale = 1.5f)
     fun longModeLabelsShareOnePaintedTrackAndMoveItsSelection() {
         toolbox.performClick()
-        tag("chat-tools-group:image").performScrollTo().performClick()
         val rail = tag("chat-tools-track:image").performScrollTo()
         val area = bounds("chat-tools-track-fill:image")
         capture("modes-en-large-start")

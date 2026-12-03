@@ -87,4 +87,13 @@
     <string name="panel_open_image_tools">Open toolbox</string>
     <string name="panel_agent_tools">Agent Tools</string>
     <string name="panel_manage_skills">Manage skills</string>
+    <string name="panel_workspace">Workspace</string>
+    <string name="panel_hydrion_shell">Hydrion Shell</string>
+    <string name="panel_network_access">Network access</string>
+    <string name="panel_http_secrets">HTTP secrets</string>
+    <string name="panel_cross_thread_records">Access other thread records, including private chats and groups this agent has not joined</string>
+    <string name="panel_agent_messages">Message other agents privately</string>
+    <string name="panel_agent_dispatch">Delegate tasks to other agents</string>
+    <string name="panel_phone_use">Phone use</string>
+    <string name="panel_not_available">Unavailable</string>
 </resources>

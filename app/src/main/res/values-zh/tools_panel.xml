@@ -87,4 +87,13 @@
     <string name="panel_open_image_tools">打开工具箱</string>
     <string name="panel_agent_tools">智能体工具</string>
     <string name="panel_manage_skills">管理技能</string>
+    <string name="panel_workspace">工作区</string>
+    <string name="panel_hydrion_shell">Hydrion Shell</string>
+    <string name="panel_network_access">网络访问</string>
+    <string name="panel_http_secrets">HTTP 密钥</string>
+    <string name="panel_cross_thread_records">访问其他线程的事件记录（含其他私聊及未加入的群聊）</string>
+    <string name="panel_agent_messages">向其他智能体发私聊</string>
+    <string name="panel_agent_dispatch">调度其他智能体</string>
+    <string name="panel_phone_use">手机操作</string>
+    <string name="panel_not_available">尚未接入</string>
 </resources>

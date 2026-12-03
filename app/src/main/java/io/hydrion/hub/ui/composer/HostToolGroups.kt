@@ -5,15 +5,10 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -53,7 +48,7 @@ private data class Entry(val page: HostToolPage, @DrawableRes val icon: Int, val
     val enabled: Boolean = true)
 
 @Composable
-internal fun HostToolGroups(vm: HubViewModel, query: String, legacyMatches: Boolean) {
+internal fun HostAgentTools(vm: HubViewModel, modes: @Composable () -> Unit) {
     val state by vm.state.collectAsStateWithLifecycle()
     val ready by vm.workspaceLoad.collectAsStateWithLifecycle()
     val chat = state.current
@@ -102,100 +97,74 @@ internal fun HostToolGroups(vm: HubViewModel, query: String, legacyMatches: Bool
         appRow(HostToolPage.Calendar, R.drawable.lucide_calendar, PanelAppAction.ViewEvents, R.string.panel_calendar_view_detail),
         appRow(HostToolPage.Browser, R.drawable.lucide_app_window, PanelAppAction.Browser, R.string.panel_browser_detail)
     )
-    val browsing = query.isEmpty()
-    val localTitle = stringResource(R.string.panel_local)
-    val local = matchingEntries(query, localTitle, localRows)
     val choices = state.assistants.find { it.id == chat.assistantId }?.manualPanelTools.orEmpty()
+    val ownerName = state.assistants.find { it.id == chat.assistantId }?.name
     val active = localRows.count { canUse && it.enabled && it.page.manualTool in choices }
-    PanelSection("local", localTitle, "$active/${localRows.size}", local.isNotEmpty(), false, !browsing,
-        summaryDescription = stringResource(R.string.panel_manual_only, active, localRows.size)) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (entry in local) {
-                val tool = entry.page.manualTool
-                val available = entry.enabled && canUse && tool != null
-                val selected = available && tool in choices
-                val title = stringResource(entry.page.label)
-                PanelToolRow(title, entry.icon, entry.detail.takeUnless { browsing && available }, selected, entry.page.name,
-                    available = available, highlight = selected, chevron = false, controls = {
-                        val switchLabel = if (tool == ManualPanelTool.AskUser) stringResource(R.string.ask_switch) else stringResource(R.string.panel_switch, title)
-                        ManualPanelSwitch(selected, available, switchLabel, entry.page.name) { on ->
-                            if (tool != null) vm.setManualPanelTool(chat.assistantId, tool, on)
-                        }
-                    }) { show(entry.page) }
-            }
-        }
-    }
-    val mcpTitle = stringResource(R.string.panel_mcp)
     val servers = mcp?.getOrNull()?.servers.orEmpty()
-    val serverMatches = matchingToolChoices(query, mcpTitle, servers) { it.definition.name }
-    val showMcpGroup = matchingToolChoices(query, mcpTitle, listOf(mcpTitle)) { it }.isNotEmpty()
-    val mcpVisible = serverMatches.isNotEmpty() || showMcpGroup
-    val serverCount = if (mcp?.isSuccess == true) "${servers.count { it.canTest }}/${servers.size}" else "—"
-    PanelSection("mcp", mcpTitle, serverCount, mcpVisible, true, query.isNotEmpty()) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (servers.isEmpty()) {
-                val status = when {
-                    mcp == null -> R.string.panel_loading
-                    mcp.isFailure -> R.string.feature_unavailable
-                    else -> R.string.panel_no_servers
+    val serverStatus = when {
+        mcp == null -> stringResource(R.string.panel_loading)
+        mcp.isFailure -> stringResource(R.string.feature_unavailable)
+        servers.isEmpty() -> stringResource(R.string.panel_no_servers)
+        else -> "${servers.count { it.canTest }}/${servers.size}"
+    }
+    @Composable fun manualRow(entry: Entry) {
+        val tool = requireNotNull(entry.page.manualTool)
+        val available = canUse && entry.enabled
+        val selected = available && tool in choices
+        val title = stringResource(entry.page.label)
+        PanelToolRow(title, entry.icon, entry.detail.takeUnless { available }, selected, entry.page.name,
+            available = available, highlight = selected, chevron = false, controls = {
+                val label = if (tool == ManualPanelTool.AskUser) stringResource(R.string.ask_switch) else stringResource(R.string.panel_switch, title)
+                ManualPanelSwitch(selected, available, label, entry.page.name) { on ->
+                    vm.setManualPanelTool(chat.assistantId, tool, on)
                 }
-                Text(stringResource(status), Modifier.padding(start = 42.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }) { show(entry.page) }
+    }
+    val calendarPages = setOf(HostToolPage.Create, HostToolPage.Calendar)
+    PanelSection("agent-tools", stringResource(R.string.panel_agent_tools),
+        stringResource(R.string.panel_manual_only, active, localRows.size)) {
+        for (entry in localRows.filter { it.page in calendarPages }) manualRow(entry)
+        UnavailablePermission(R.string.panel_phone_use)
+        PanelToolRow(stringResource(HostToolPage.Mcp.label), R.drawable.lucide_server, serverStatus, canUse,
+            HostToolPage.Mcp.name, value = ownerName) { show(HostToolPage.Mcp) }
+        for (server in servers) {
+            val local = server.definition.endpoint == null
+            val selectable = local && server.trusted && canUse
+            val detail = when {
+                !local -> R.string.mcp_config_only
+                !server.trusted -> R.string.panel_untrusted
+                else -> R.string.mcp_in_process
             }
-            for (server in serverMatches) {
-                val local = server.definition.endpoint == null
-                val selectable = local && server.trusted && canUse
-                val detail = when {
-                    !local -> R.string.mcp_config_only
-                    !server.trusted -> R.string.panel_untrusted
-                    else -> R.string.mcp_in_process
-                }
-                val toolCount = if (local) {
-                    val count = LocalMcpFixture.toolNames.size
-                    pluralStringResource(R.plurals.panel_tool_count, count, count)
-                } else null
-                PanelToolRow(server.definition.name, R.drawable.lucide_server,
-                    stringResource(detail).takeUnless { browsing && selectable }, canUse && !saving, server.id,
-                    value = toolCount, checked = server.enabled.takeIf { selectable }) {
-                    if (!selectable) show(HostToolPage.Mcp)
-                    else if (!saving && vm.state.value.current.assistantId == chat.assistantId) {
-                        saving = true
-                        scope.launch {
-                            try {
-                                file.update { latest ->
-                                    val live = latest.servers.single { it.id == server.id }
-                                    require(live.trusted && live.definition == server.definition)
-                                    latest.enable(live.id, !server.enabled)
-                                }
-                                saveError = false
-                            } catch (cancel: CancellationException) { throw cancel }
-                            catch (_: Exception) { saveError = true }
-                            finally { saving = false; revision++ }
-                        }
+            val toolCount = if (local) {
+                val count = LocalMcpFixture.toolNames.size
+                pluralStringResource(R.plurals.panel_tool_count, count, count)
+            } else null
+            PanelToolRow(server.definition.name, R.drawable.lucide_server,
+                stringResource(detail).takeUnless { selectable }, canUse && !saving, server.id,
+                value = toolCount, checked = server.enabled.takeIf { selectable }) {
+                if (!selectable) show(HostToolPage.Mcp)
+                else if (!saving && vm.state.value.current.assistantId == chat.assistantId) {
+                    saving = true
+                    scope.launch {
+                        try {
+                            file.update { latest ->
+                                val live = latest.servers.single { it.id == server.id }
+                                require(live.trusted && live.definition == server.definition)
+                                latest.enable(live.id, !server.enabled)
+                            }
+                            saveError = false
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (_: Exception) { saveError = true }
+                        finally { saving = false; revision++ }
                     }
                 }
             }
-            if (saveError) Text(stringResource(R.string.runtime_error), color = MaterialTheme.colorScheme.error)
         }
-    }
-    val agentToolsTitle = stringResource(R.string.panel_agent_tools)
-    val management = matchingEntries(query, agentToolsTitle, listOf(
-        Entry(HostToolPage.Skills, R.drawable.lucide_wand_sparkles),
-        Entry(HostToolPage.Mcp, R.drawable.lucide_settings2)
-    ))
-    PanelSection("agent-tools", agentToolsTitle, "", management.isNotEmpty(), true, !browsing) {
-        val ownerName = state.assistants.find { it.id == chat.assistantId }?.name
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (entry in management) {
-                PanelToolRow(stringResource(entry.page.label), entry.icon, enabled = canUse, id = entry.page.name,
-                    value = ownerName) { show(entry.page) }
-            }
-        }
-    }
-    val workVisible = WorkspaceEnvironmentDetails(vm, query)
-    if (!legacyMatches && !workVisible && local.isEmpty() && !mcpVisible && management.isEmpty()) {
-        Text(stringResource(R.string.chat_tools_empty), Modifier.fillMaxWidth().testTag("chat-tools-empty")
-            .semantics { liveRegion = LiveRegionMode.Polite }.padding(8.dp), style = MaterialTheme.typography.bodyMedium)
+        if (saveError) Text(stringResource(R.string.runtime_error), color = MaterialTheme.colorScheme.error)
+        PanelToolRow(stringResource(HostToolPage.Skills.label), R.drawable.lucide_wand_sparkles, enabled = canUse,
+            id = HostToolPage.Skills.name, value = ownerName) { show(HostToolPage.Skills) }
+        modes()
+        for (entry in localRows.filterNot { it.page in calendarPages }) manualRow(entry)
     }
     destination?.let { page ->
         key(chat.id, chat.environmentId, page) {
@@ -209,15 +178,9 @@ internal fun HostToolGroups(vm: HubViewModel, query: String, legacyMatches: Bool
     }
 }
 
-@Composable
-private fun matchingEntries(query: String, title: String, entries: List<Entry>): List<Entry> {
-    val labels = entries.associate { it.page to stringResource(it.page.label) }
-    return matchingToolChoices(query, title, entries) { labels.getValue(it.page) + " " + it.detail.orEmpty() }
-}
-
 /** The workspace actions share the current binding and existing approval routes. */
 @Composable
-private fun WorkspaceEnvironmentDetails(vm: HubViewModel, query: String): Boolean {
+internal fun WorkspaceEnvironmentDetails(vm: HubViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val load by vm.workspaceLoad.collectAsStateWithLifecycle()
     val chat = state.current
@@ -249,33 +212,29 @@ private fun WorkspaceEnvironmentDetails(vm: HubViewModel, query: String): Boolea
         Entry(HostToolPage.Info, R.drawable.lucide_hard_drive, needsEnv ?: catalog?.getOrNull()?.containers?.find { it.id == env?.containerId }?.name, env != null),
         Entry(HostToolPage.Permissions, R.drawable.lucide_shield, stringResource(if (denied) R.string.panel_deny else R.string.panel_ask), canUse)
     )
-    val workTitle = stringResource(R.string.panel_work)
     val permissionHelp = stringResource(if (denied) R.string.panel_permission_deny_detail else R.string.panel_permission_ask_detail)
     val inlinePages = setOf(HostToolPage.Settings, HostToolPage.Files, HostToolPage.Terminal)
-    val work = matchingEntries(query, workTitle, envRows)
-    val browsing = query.isEmpty()
     var destination by remember(chat.id, chat.assistantId, chat.environmentId) { mutableStateOf<HostToolPage?>(null) }
     fun show(page: HostToolPage) { destination = page }
-    PanelSection("environment", workTitle, selectedName, work.isNotEmpty(), true, !browsing, summaryOnCollapseOnly = true) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (entry in work) {
-                val page = entry.page
-                val title = stringResource(page.label)
-                if (browsing && page == HostToolPage.Environment) {
-                    PanelToolRow(selectedName, entry.icon, enabled = entry.enabled, id = page.name,
-                        chevron = false, compactActions = true, controls = {
-                            for (action in envRows.filter { it.page == HostToolPage.Files || it.page == HostToolPage.Terminal ||
-                                it.page == HostToolPage.Settings }) {
-                                InlinePanelAction(stringResource(action.page.label), action.icon, action.enabled, action.page.name) { show(action.page) }
-                            }
-                        }) { show(page) }
-                } else if (!browsing || page !in inlinePages) {
-                    val explanation = permissionHelp.takeIf { page == HostToolPage.Permissions }
-                    PanelToolRow(title, entry.icon, explanation, entry.enabled, page.name,
-                        value = entry.detail) { show(page) }
-                }
+    PanelSection("workspace", stringResource(R.string.panel_workspace)) {
+        for (entry in envRows) {
+            val page = entry.page
+            val title = stringResource(page.label)
+            if (page == HostToolPage.Environment) {
+                PanelToolRow(title, entry.icon, selectedName, enabled = entry.enabled, id = page.name,
+                    chevron = false, compactActions = true, controls = {
+                        for (action in envRows.filter { it.page in inlinePages }) {
+                            InlinePanelAction(stringResource(action.page.label), action.icon, action.enabled, action.page.name) { show(action.page) }
+                        }
+                    }) { show(page) }
+            } else if (page !in inlinePages) {
+                val explanation = permissionHelp.takeIf { page == HostToolPage.Permissions }
+                PanelToolRow(title, entry.icon, explanation, entry.enabled, page.name,
+                    value = entry.detail) { show(page) }
             }
         }
+        UnavailablePermission(R.string.panel_network_access)
+        UnavailablePermission(R.string.panel_http_secrets)
     }
     destination?.let { page ->
         key(chat.id, chat.environmentId, page) {
@@ -288,5 +247,4 @@ private fun WorkspaceEnvironmentDetails(vm: HubViewModel, query: String): Boolea
             }
         }
     }
-    return work.isNotEmpty()
 }

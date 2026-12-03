@@ -45,7 +45,7 @@ internal fun PanelToolRow(
     }
     val action = if (checked == null) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
         else Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = { onClick() })
-    PanelStep(modifier.fillMaxWidth(), inheritGroupPull = true) {
+    PanelStep(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(end = if (compactActions) 6.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).clip(MaterialTheme.shapes.small).testTag("panel-action:$id").keepToolEditorFocus().then(action)
                 .heightIn(min = if (detail.isNullOrEmpty()) 48.dp else 56.dp).padding(start = 12.dp, top = 4.dp, bottom = 4.dp),

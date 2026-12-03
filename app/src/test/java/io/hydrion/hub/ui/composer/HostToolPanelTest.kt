@@ -250,6 +250,27 @@ class HostToolPanelTest {
         screen.onNodeWithText(panelTitle).assertIsDisplayed()
         fun closeExtension() = screen.onNode(hasContentDescription(label(R.string.settings_back)) and
             hasAnyAncestor(isDialog())).performClick()
+        val noClick = !hasClickAction()
+        val noSwitch = SemanticsMatcher.keyNotDefined(SemanticsProperties.ToggleableState)
+        val sections = listOf("workspace", "shell", "agent-tools", "web", "image")
+        for (id in sections) {
+            screen.onNodeWithTag("chat-tools-group:$id").performScrollTo().assertIsDisplayed().assert(heading and noClick)
+        }
+        for (old in listOf("local", "mcp", "environment")) screen.onNodeWithTag("chat-tools-section:$old").assertDoesNotExist()
+        for ((section, labels) in mapOf(
+            "workspace" to listOf(R.string.panel_network_access, R.string.panel_http_secrets),
+            "shell" to listOf(R.string.panel_cross_thread_records, R.string.panel_agent_messages, R.string.panel_agent_dispatch),
+            "agent-tools" to listOf(R.string.panel_phone_use)
+        )) {
+            for (res in labels) {
+                screen.onNode(hasText(label(res)) and hasAnyAncestor(hasTestTag("chat-tools-section:$section")))
+                    .performScrollTo().assertIsDisplayed().assertTextContains(label(R.string.panel_not_available)).assert(noClick and noSwitch)
+            }
+        }
+        for (id in listOf("Environment", "Settings", "Files", "Terminal", "Path", "Info", "Permissions",
+            "Create", "Calendar", "Mcp", "Skills", "Time", "AskUser", "Browser")) {
+            act(id).performScrollTo().assertIsDisplayed()
+        }
         val toolGroup = hasAnyAncestor(hasTestTag("chat-tools-section:agent-tools"))
         for (id in listOf("Skills", "Mcp")) {
             screen.onAllNodesWithTag("panel-action:$id").assertCountEquals(1)
@@ -312,7 +333,6 @@ class HostToolPanelTest {
         open()
         act("Terminal").assertIsNotEnabled()
         act("Files").assertIsNotEnabled()
-        screen.onNodeWithTag("chat-tools-group:local").performScrollTo().performClick()
         waitForText(label(R.string.panel_missing_app))
         for (id in listOf("Create", "Browser")) {
             screen.onNodeWithTag("panel-switch:" + id).assertIsNotEnabled()
@@ -416,8 +436,9 @@ class HostToolPanelTest {
             editor.performTextReplacement(body)
         }
         fun preview(body: String) {
-            waitForText(body)
-            screen.onNodeWithTag("workspace-file-text").assertTextEquals(body)
+            val text = hasTestTag("workspace-file-text") and hasText(body)
+            awaitUi { screen.onAllNodes(text).fetchSemanticsNodes().isNotEmpty() }
+            screen.onNode(text).assertTextEquals(body)
         }
         fun back() = screen.onNodeWithContentDescription(label(R.string.settings_back)).performClick()
         preview("one\ntwo\n")
@@ -506,10 +527,10 @@ class HostToolPanelTest {
         open()
         tap("Environment")
         screen.onNode(hasText("Panel environment") and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
-        awaitUi { vm.state.value.current.environmentId != null }
-        act("Environment").assertTextContains("Panel environment")
-        val group = screen.onNodeWithTag("chat-tools-group:environment")
-        group.assertTextEquals(label(R.string.panel_work))
+        awaitUi { screen.onAllNodes(hasTestTag("panel-action:Environment") and hasText("Panel environment")).fetchSemanticsNodes().isNotEmpty() }
+        assertNotNull(vm.state.value.current.environmentId)
+        val group = screen.onNodeWithTag("chat-tools-group:workspace")
+        group.assertTextEquals(label(R.string.panel_workspace))
         act("Path").assertTextContains("/workspace")
         act("Permissions").assertTextContains(label(R.string.panel_permission_ask_detail)).assertTextContains(label(R.string.panel_ask))
 
@@ -521,23 +542,22 @@ class HostToolPanelTest {
         near(30f, terminal.left - files.left)
         near(0f, terminal.top - files.top)
 
-        group.performClick().assertTextContains("Panel environment")
+        act("Environment").assertTextContains("Panel environment")
         val page = bounds("chat-tools-page")
         val heading = bounds("chat-tools-heading")
         val title = bounds("chat-tools-title")
         near(0f, (title.left + title.right - page.left - page.right) / 2)
         near(34f, heading.bottom - heading.top)
         near(4f, page.top - heading.bottom)
-        val localTag = "chat-tools-group:local"
+        val localTag = "chat-tools-group:agent-tools"
         val localHeader = bounds(localTag)
         near(32f, localHeader.bottom - localHeader.top)
-        near(14f, localHeader.top - bounds("chat-tools-section:image").bottom)
-        screen.onNodeWithTag(localTag).performClick()
+        near(14f, localHeader.top - bounds("chat-tools-section:shell").bottom)
         val toggle = screen.onNodeWithTag("panel-switch:Time")
-        toggle.assertIsOff().performClick().assertIsOn()
+        toggle.performScrollTo().assertIsOff().performClick().assertIsOn()
         act("Time").assertIsEnabled()
         screen.onNodeWithTag("panel-switch:AskUser").assertIsNotEnabled()
-        screen.onNodeWithTag(localTag).assertTextContains("1/5")
+        screen.onNodeWithTag(localTag).assertTextContains(screen.activity.getString(R.string.panel_manual_only, 1, 5))
         val timeText = screen.onNodeWithText(label(R.string.panel_time), useUnmergedTree = true).getUnclippedBoundsInRoot()
         near(42f, timeText.left - page.left)
         val hit = bounds("panel-switch:Time")
@@ -545,7 +565,7 @@ class HostToolPanelTest {
         near(48f, hit.right - hit.left)
         near(48f, hit.bottom - hit.top)
         near(12f, page.right - track.right)
-        val count = screen.onNodeWithText("1/5", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val count = screen.onNodeWithText(screen.activity.getString(R.string.panel_manual_only, 1, 5), useUnmergedTree = true).getUnclippedBoundsInRoot()
         near(0f, count.right - track.right)
         val create = bounds("panel-switch:Create")
         val calendar = bounds("panel-switch:Calendar")
@@ -565,7 +585,7 @@ class HostToolPanelTest {
         near(0f, track.right - serverTrack.right)
         mcp.performClick()
         awaitUi { screen.onAllNodes(hasTestTag("panel-action:" + server.id) and isOn()).fetchSemanticsNodes().isNotEmpty() }
-        screen.onNodeWithTag("chat-tools-group:mcp").assertTextContains("1/1")
+        act("Mcp").assertTextContains("1/1")
         near(0f, (bounds("chat-tools-title").left + bounds("chat-tools-title").right - title.left - title.right) / 2)
         screen.onNodeWithTag("composer-panel-dismiss").performTouchInput { click(percentOffset(.5f, .05f)) }
         screen.onNodeWithTag("chat-tools-page").assertDoesNotExist()
@@ -596,7 +616,9 @@ class HostToolPanelTest {
         }
     }
 
-    @Test fun toolSectionsShareOneOpaqueSurfaceInDarkAndLightThemes() {
+    @Test @Config(qualifiers = "en-rUS-w407dp-h700dp")
+    fun toolSectionsShareOneOpaqueSurfaceInDarkAndLightThemes() {
+        installCalendarAndBrowser()
         fun composerFill(): Int {
             val box = screen.onNodeWithTag("composer-capsule", true).fetchSemanticsNode().boundsInWindow
             return screen.runOnIdle {
@@ -614,13 +636,13 @@ class HostToolPanelTest {
         assertEquals("Default composer backing", android.graphics.Color.rgb(48, 48, 48), darkFill)
         open()
         screen.onNodeWithTag("chat-tools-card:environment", true).assertDoesNotExist()
-        screen.onNodeWithTag("chat-tools-group:environment").performScrollTo().assertIsDisplayed()
+        screen.onNodeWithTag("chat-tools-group:workspace").performScrollTo().assertIsDisplayed()
         fun sectionFill(id: String): Int {
             val header = screen.onNodeWithTag("chat-tools-group:$id", true).performScrollTo()
             header.assert(hasAnyAncestor(hasTestTag("chat-tools-section:$id")))
             screen.onNodeWithTag("chat-tools-card:$id", true).assertDoesNotExist()
             val box = header.fetchSemanticsNode().boundsInWindow
-            val x = box.left.roundToInt()
+            val x = screen.onNodeWithTag("chat-tools-page").fetchSemanticsNode().boundsInWindow.left.roundToInt()
             val y = box.center.y.roundToInt()
             return screen.runOnIdle {
                 val image = screen.activity.window.decorView.drawToBitmap()
@@ -632,10 +654,14 @@ class HostToolPanelTest {
         fun checkScrolledFeather(fill: Int) {
             val list = screen.onNodeWithTag("chat-tools-page")
             val density = screen.density.density
-            screen.onNodeWithTag("chat-tools-group:web").performScrollTo()
-            val track = screen.onNodeWithTag("chat-tools-track-fill:web", true).fetchSemanticsNode().boundsInWindow
+            val target = screen.onNodeWithTag("panel-track:Create", true).performScrollTo()
             val viewportTop = list.fetchSemanticsNode().boundsInWindow.top
+            val track = target.fetchSemanticsNode().boundsInWindow
             list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, track.top - viewportTop + 4f * density) }
+            screen.waitForIdle()
+            val visibleTrack = target.fetchSemanticsNode().boundsInWindow
+            assertTrue("Painted switch spans the feather: $visibleTrack, top=$viewportTop",
+                visibleTrack.top <= viewportTop + 1f && visibleTrack.bottom > viewportTop + 9f * density)
             val node = list.fetchSemanticsNode()
             assertTrue(node.config[SemanticsProperties.VerticalScrollAxisRange].value() >= 7f * density)
             val x = node.boundsInWindow.left.roundToInt()
@@ -649,38 +675,36 @@ class HostToolPanelTest {
                     assertEquals("Scrolled header feather uses the composer backing",
                         ((fill ushr shift) and 255).toFloat(), ((inner ushr shift) and 255).toFloat(), 1f)
                 }
-                // Sample the track away from its text, across and below the seven-dp feather.
-                val trackX = (track.left + track.width / 3 + 2f * density).roundToInt()
+                // Sample the solid leading side of the checked track, away from its trailing thumb.
+                val trackX = (visibleTrack.left + visibleTrack.width * .25f).roundToInt()
                 fun differenceAt(y: Int) = abs(android.graphics.Color.red(image.getPixel(trackX, y)) - android.graphics.Color.red(fill))
-                assertTrue("Scrolled track fades towards the header",
-                    differenceAt(y) < differenceAt((viewportTop + 9f * density).roundToInt()))
+                val inside = differenceAt((viewportTop + 9f * density).roundToInt())
+                assertTrue("Track $track → $visibleTrack at header $viewportTop: edge=${differenceAt(y)}, inside=$inside, density=$density",
+                    differenceAt(y) < inside)
             }
         }
-        for (id in listOf("local", "mcp", "web", "image")) assertEquals(darkFill, sectionFill(id))
-        screen.onNodeWithTag("chat-tools-group:local").performScrollTo().performClick()
-        screen.onNodeWithTag("panel-switch:Time", true).assert(hasAnyAncestor(hasTestTag("chat-tools-section:local")))
+        for (id in listOf("workspace", "shell", "agent-tools", "web", "image")) assertEquals(darkFill, sectionFill(id))
+        screen.onNodeWithTag("panel-switch:Time", true).assert(hasAnyAncestor(hasTestTag("chat-tools-section:agent-tools")))
         val darkPlain = textInk(R.string.panel_time)
-        val darkHeading = textInk(R.string.panel_local)
+        val darkHeading = textInk(R.string.panel_agent_tools)
         enable("Time")
         val darkSelected = textInk(R.string.panel_time)
+        enable("Create")
         checkScrolledFeather(darkFill)
-        screen.onNodeWithTag("chat-tools-group:local").performScrollTo().performClick()
-        screen.onNodeWithTag("panel-switch:Time").assertDoesNotExist()
-        assertEquals(darkFill, sectionFill("local"))
-        screen.onNodeWithTag("chat-tools-group:image").performScrollTo().performClick()
+        screen.onNodeWithTag("panel-switch:Time").assertExists()
+        assertEquals(darkFill, sectionFill("agent-tools"))
         screen.onNodeWithTag("chat-tools-option:image:" + CUSTOM_IMAGE_TOOL, true).assert(hasAnyAncestor(hasTestTag("chat-tools-section:image")))
         val styles = MessageStyleStore.shared(screen.activity)
         val original = styles.style.value
         try {
             screen.runOnIdle { styles.update { it.copy(tone = MessageTone.Light) } }
             val lightFill = sectionFill("image")
-            for (id in listOf("web", "mcp", "local")) assertEquals(lightFill, sectionFill(id))
-            screen.onNodeWithTag("chat-tools-group:local").performScrollTo().performClick()
+            for (id in listOf("web", "shell", "workspace", "agent-tools")) assertEquals(lightFill, sectionFill(id))
             checkScrolledFeather(lightFill)
             val selectedInk = textInk(R.string.panel_time)
             screen.onNodeWithTag("panel-switch:Time").performScrollTo().assertIsOn().performClick().assertIsOff()
             val plainInk = textInk(R.string.panel_time)
-            val secondaryInk = textInk(R.string.panel_local)
+            val secondaryInk = textInk(R.string.panel_agent_tools)
             assertNotEquals("Enabled control keeps its accent", selectedInk, plainInk)
             assertEquals(darkPlain, plainInk)
             assertEquals(darkHeading, secondaryInk)
@@ -742,8 +766,7 @@ class HostToolPanelTest {
         }
         fun localPanel() {
             openFromComposer()
-            if (screen.onAllNodesWithTag("panel-switch:AskUser").fetchSemanticsNodes().isEmpty())
-                screen.onNodeWithTag("chat-tools-group:local").performScrollTo().performClick()
+            localSwitch().performScrollTo().assertIsDisplayed()
         }
         fun back() {
             // The center of the full-screen scrim can lie behind the open panel.
@@ -912,18 +935,15 @@ class HostToolPanelTest {
         screen.onNodeWithTag("chat-tools-option:web:模型内置搜索").assertIsNotEnabled()
         val beforeModes = screen.runOnIdle { vm.state.value.draft }
         screen.onNodeWithTag("chat-tools-track:web", true).performScrollTo().assertIsNotEnabled().performTouchInput { swipeRight() }
-        screen.onNodeWithTag("chat-tools-group:image").performScrollTo().performClick()
         screen.onNodeWithTag("chat-tools-track:image", true).performScrollTo().assertIsNotEnabled().performTouchInput { click() }
-        screen.onNodeWithTag("chat-tools-group:image").performScrollTo().performClick()
         assertEquals(beforeModes, screen.runOnIdle { vm.state.value.draft })
-        screen.onNodeWithTag("chat-tools-group:local").performScrollTo().performClick()
         act("AskUser").assertIsNotEnabled()
         act("Time").assertIsNotEnabled()
-        screen.onNodeWithTag("chat-tools-group:local").assertTextContains("0/5")
+        screen.onNodeWithTag("chat-tools-group:agent-tools").assertTextContains(screen.activity.getString(R.string.panel_manual_only, 0, 5))
         for (id in listOf("Time", "Create", "Calendar", "Browser")) enable(id)
         val assistant = screen.runOnIdle { decodeWorkspace(encodeWorkspace(model.backupSnapshot())).assistants.single() }
         assertEquals(ManualPanelTool.entries.toSet() - ManualPanelTool.AskUser, assistant.manualPanelTools)
-        screen.onNodeWithTag("chat-tools-group:local").assertTextContains("4/5")
+        screen.onNodeWithTag("chat-tools-group:agent-tools").assertTextContains(screen.activity.getString(R.string.panel_manual_only, 4, 5))
         tap("Time")
         screen.onNodeWithTag("panel-current-time").assertIsDisplayed()
         dialogButton(android.R.string.ok)
@@ -987,6 +1007,8 @@ class HostToolPanelTest {
         screen.onNode(hasText("Fixture remote") and hasAnyAncestor(isDialog())).assertIsDisplayed()
         screen.onNodeWithText("Other assistant fixture").assertDoesNotExist()
         screen.onNodeWithContentDescription(label(R.string.settings_back)).performClick()
+        // Leaving management reloads this assistant's catalog from disk.
+        awaitUi { screen.onAllNodes(hasTestTag("panel-action:" + server.id) and isOn()).fetchSemanticsNodes().isNotEmpty() }
         act(server.id).performScrollTo().assertIsOn()
         screen.onNodeWithTag("composer-panel-dismiss").performTouchInput { click(percentOffset(.5f, .05f)) }
         screen.onNodeWithTag("chat-tools-page").assertDoesNotExist()
