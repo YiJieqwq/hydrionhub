@@ -1,0 +1,1553 @@
+package io.hydrion.hub.ui.chrome
+
+import android.animation.ValueAnimator
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Looper
+import android.view.KeyEvent
+import android.view.View
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.roundToIntRect
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.drawToBitmap
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import io.hydrion.hub.ui.HydrionApp
+import io.hydrion.hub.ui.openConversationTimeline
+import io.hydrion.hub.ui.openInteractionContext
+import io.hydrion.hub.ui.contextBack
+import io.hydrion.hub.ui.closeInteractionContext
+import io.hydrion.hub.ui.openChatTools
+import io.hydrion.hub.ui.assertChatTextStyle
+import io.hydrion.hub.MainActivity
+import io.hydrion.hub.R
+import io.hydrion.hub.model.*
+import io.hydrion.hub.provider.ProviderStore
+import io.hydrion.hub.provider.externalModelId
+import io.hydrion.hub.provider.deepSeekProvider
+import io.hydrion.hub.ui.ChatPanelMotionMillis
+import io.hydrion.hub.ui.messages.MessageStyleStore
+import io.hydrion.hub.ui.messages.MessageTone
+import org.junit.After
+import org.junit.Before
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.util.ReflectionHelpers
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+// Seed only Robolectric's private app directory before the normal Activity restores its workspace.
+class ContextWindowFixture : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        val base = deepSeekProvider.models.first()
+        val known = base.copy(profile = base.profile.copy(contextWindowTokens = 1000))
+        val opaque = base.copy(id = "fixture-opaque", profile = base.profile.copy(externalId = "fixture-opaque"))
+        val provider = deepSeekProvider.copy(models = listOf(known, opaque))
+        ProviderStore(this).apply {
+            saveDefaults(provider, "", mapOf(Mode.Chat to known.id))
+            setPerChatModel(true)
+        }
+        fun chat(id: String, model: String, usage: TokenUsage?, times: List<RequestTimeline> = emptyList()): Conversation {
+            val route = RemoteModel(provider.id, model)
+            val q = Message(id = id + "-q", role = Role.User, text = "A fixture question")
+            val a = Message(id = id + "-a", role = Role.Assistant, replyTo = q.id, text = "A fixture reply", remoteModel = route,
+                parameters = mapOf("model" to provider.models.single { it.id == model }.externalModelId), usage = usage,
+                requestTimeline = times)
+            return Conversation(id = id, title = id, messages = listOf(q, a), modelRoutes = mapOf(Mode.Chat to route))
+        }
+        val sample = chat("Reading", known.id, TokenUsage(200, 50, 250, 90, 20))
+        val over = chat("Over", known.id, TokenUsage(inputTokens = 1250, totalTokens = 1400))
+        val unknown = chat("Unknown", opaque.id, TokenUsage(inputTokens = 27), listOf(
+            RequestTimeline(1, 100, toolMs = listOf(210), endedMs = 250), RequestTimeline(2, 900, 1100)))
+        val totalOnly = chat("Total only", known.id, TokenUsage(totalTokens = 999))
+        val code = "word ".repeat(72)
+        val rich = sample.messages.last().copy(id = "axis-a1", thought = "Reflect", text = "First paragraph. Last paragraph.",
+            toolCalls = listOf(ReplyToolCall("read_file", ToolCallState.Completed, 17, result = "fixture petals", slot = 4),
+                ReplyToolCall("shell", ToolCallState.Completed, 17, slot = 6)),
+            replySteps = listOf(ReplyStep.Thought(0, 0, 0, 7, 900), ReplyStep.Tool(4, 5), ReplyStep.Tool(6, 3)),
+            requestTimeline = listOf(RequestTimeline(1, 100, toolMs = listOf(260), endedMs = 330), RequestTimeline(2, 900, 1100)))
+        val q2 = Message(id = "axis-q2", role = Role.User, text = "Second sample")
+        val notes = (1..24).joinToString("\n\n") { "Fixture observation $it." }
+        val legacy = Message(id = "axis-a2", role = Role.Assistant, text = "$notes\n\n~~~text\n$code\n~~~", thought = "Legacy",
+            replyTo = q2.id, toolCalls = listOf(ReplyToolCall("old", ToolCallState.Completed)))
+        val axis = sample.copy(id = "axis-thread-long-0123456789-1234567890", title = "Axis fixture",
+            updatedAt = 1_700_000_000_000L, messages = listOf(sample.messages.first().copy(createdAt = 1_700_000_000_000L), rich,
+                rich.copy(id = "axis-continue", text = "Continuation with a second observation about the flowers in the garden.", thought = "", toolCalls = emptyList(),
+                    replySteps = emptyList(), continuesAssistant = true), q2, legacy))
+        val longThread = sample.copy(id = "long-thread", title = "Long fixture")
+        val searchable = sample.copy(id = "search-thread", title = "Wildflower journal", messages = (1..22).flatMap { n ->
+            val prompt = Message(id = "find-q$n", role = Role.User, text = "Journal day $n")
+            val tools = if (n == 18 || n == 22) listOf("petal_lookup_petal_lookup", "stem", "leaf", "soil") else emptyList()
+            val before = if (tools.isEmpty()) "Field note $n." else (1..27).joinToString("\n\n") { "Field note $n, paragraph $it." }
+            val calls = tools.mapIndexed { slot, name -> ReplyToolCall(name, ToolCallState.Completed, before.length,
+                arguments = """{"private":"hidden-fixture-sentinel"}""", slot = slot) }
+            val reply = Message(id = "find-a$n", role = Role.Assistant, replyTo = prompt.id,
+                text = before + if (tools.isEmpty()) "" else " Later that day.", toolCalls = calls,
+                replySteps = calls.indices.map { ReplyStep.Tool(it) })
+            listOf(prompt, reply)
+        })
+        val chosen = searchable.messages.first { it.id == "find-a18" }
+        val rail = searchable.copy(id = "rail-thread", contextStart = "find-q12",
+            messages = searchable.messages.mapIndexed { i, m -> m.copy(createdAt = 1_700_000_000_000L + i.toLong() * i * 60_017) },
+            versions = mapOf(chosen.id to MessageVersions(1, listOf(chosen.copy(text = "Archived revision")))))
+        val lost = sample.copy(id = "missing-binding", title = "Missing binding", environmentId = "00000000-0000-4000-8000-000000000001")
+        val owner = LocalAssistant.Default.copy(chatModel = sample.modelRoutes?.get(Mode.Chat))
+        HistoryFile(this).save(SavedWorkspace(history = listOf(sample, over, unknown, totalOnly, axis, lost, longThread, searchable, rail),
+            drafts = mapOf(sample.id to Draft(text = "Existing draft")), assistants = listOf(owner), lastThreads = mapOf(owner.id to sample.id)))
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = ContextWindowFixture::class, qualifiers = "en-rUS-w407dp-h915dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@OptIn(ExperimentalTestApi::class)
+class ContextWindowInteractionTest {
+    // Keep the test recomposer on the same duration scale as Android's animator.
+    @get:Rule val screen = createAndroidComposeRule<MainActivity>(effectContext = object : MotionDurationScale {
+        override val scaleFactor get() = ValueAnimator.getDurationScale()
+    })
+    private val fixtureOwner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+
+    @Before fun openSeededWorkspace() {
+        screen.activityRule.scenario.onActivity { activity ->
+            // Each Robolectric Application owns its seeded history. The AndroidViewModel factory
+            // can outlive that Application when several Activity fixtures run in one test worker.
+            val factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T = HubViewModel(activity.application) as T
+            }
+            ViewModelProvider(fixtureOwner, factory)[HubViewModel::class.java]
+            activity.setContent { CompositionLocalProvider(LocalViewModelStoreOwner provides fixtureOwner) { HydrionApp() } }
+        }
+    }
+
+    @After fun closeSeededWorkspace() { screen.runOnUiThread { fixtureOwner.viewModelStore.clear() } }
+
+    private fun tag(name: String) = screen.onNodeWithTag(name, useUnmergedTree = true)
+    private fun layoutStyle(node: SemanticsNodeInteraction): androidx.compose.ui.text.TextStyle {
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        return layouts.single().layoutInput.style
+    }
+    private fun textInk(node: SemanticsNodeInteraction) = layoutStyle(node).color.toArgb()
+    private fun part(type: ContextPart) = screen.onNodeWithTag("context-part-" + type.name)
+    private fun chip() = tag("conversation-chip")
+    private fun summaryScroll() = screen.onNode(hasScrollAction() and hasAnyAncestor(hasTestTag("context-window")), useUnmergedTree = true)
+
+    private fun paintedFrame(check: (Bitmap) -> Unit) = screen.runOnIdle {
+        val bitmap = screen.activity.window.decorView.drawToBitmap()
+        try { check(bitmap) } finally { bitmap.recycle() }
+    }
+
+    private fun navigationFrame(name: String) {
+        System.getenv("HYDRION_NAV_PREVIEW_DIR")?.let { dir ->
+            paintedFrame { image ->
+                java.io.File(dir, "${image.width}-$name.png").outputStream().use {
+                    check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+            }
+        }
+    }
+
+    private fun checkSideTitle(page: String) {
+        val title = chip().fetchSemanticsNode().boundsInWindow
+        val width = screen.activity.window.decorView.width
+        assertEquals("Title on $page", width / 2f, title.center.x, .5f)
+        assertTrue(tag("header-previous-page").fetchSemanticsNode().boundsInWindow.right < title.left)
+        println("$page at ${width}px: title ${title.left}..${title.right}, center=${title.center.x}")
+        navigationFrame(page)
+    }
+
+    private fun checkPageBackground(expected: Int) {
+        val y = tag("floating-header").fetchSemanticsNode().boundsInWindow.bottom.roundToInt() + 1
+        paintedFrame { pixels ->
+            // First vacant line below the floating header goes through both page edges and the moving pager seam.
+            for (x in 0 until pixels.width) assertEquals("Page background at ($x,$y)", expected, pixels.getPixel(x, y))
+        }
+    }
+
+    private data class ScrollInk(val track: IntRange, val thumb: IntRange) {
+        val visibleShare get() = (thumb.last - thumb.first + 1f) / (track.last - track.first + 1f)
+    }
+
+    /** Sample the painted edge against its adjacent empty padding, clear of text and the token bar. */
+    private fun scrollbarInk(): ScrollInk? {
+        val panel = tag("context-window").fetchSemanticsNode().boundsInWindow.roundToIntRect()
+        val density = screen.density.density
+        return screen.runOnIdle {
+            val bitmap = screen.activity.window.decorView.drawToBitmap()
+            try {
+                val x = (panel.right - 5.5f * density).toInt()
+                val background = (panel.right - 10.5f * density).toInt()
+                val inset = (14f * density).roundToInt()
+                val track = mutableListOf<Int>()
+                val thumb = mutableListOf<Int>()
+                for (y in panel.top + inset until panel.bottom - inset) {
+                    val difference = abs(Color.red(bitmap.getPixel(x, y)) - Color.red(bitmap.getPixel(background, y)))
+                    if (difference > 10) track += y
+                    if (difference > 75) thumb += y
+                }
+                if (track.isEmpty()) null else {
+                    assertTrue("Visible rail without a thumb", thumb.isNotEmpty())
+                    ScrollInk(track.first()..track.last(), thumb.first()..thumb.last())
+                }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+    }
+    private fun awaitText(text: String) {
+        try {
+            screen.waitUntil(10000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                screen.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (timeout: ComposeTimeoutException) {
+            val state = screen.runOnIdle { model().state.value }
+            throw AssertionError("Missing '$text', current=" + state.current.title + ", saved=" + state.history.map { it.title }, timeout)
+        }
+    }
+    // Drive the Activity's real inset consumer. Robolectric supplies no physical keyboard.
+    private fun keyboard(dp: Int) = screen.runOnUiThread {
+        val density = screen.density.density
+        val content = screen.activity.findViewById<View>(android.R.id.content)
+        val frame = WindowInsetsCompat.Builder(ViewCompat.getRootWindowInsets(content) ?: WindowInsetsCompat.CONSUMED)
+            .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, (dp * density).roundToInt()))
+            .setVisible(WindowInsetsCompat.Type.ime(), dp > 0).build()
+        ViewCompat.dispatchApplyWindowInsets(content, frame)
+    }
+
+    private fun tapChip() = chip().performTouchInput { click() }
+    private fun back() = screen.runOnIdle { screen.activity.onBackPressedDispatcher.onBackPressed() }
+    private fun model() = ViewModelProvider(fixtureOwner)[HubViewModel::class.java]
+
+    @Test @Config(qualifiers = "zh-rCN-w393dp-h851dp-mdpi")
+    fun timelineBackDismissesOnlyTheImeThenReturnsDirectlyHome() {
+        openFixture("Reading")
+        val field = tag("page-search-editor")
+        val query = "字".repeat(240)
+        screen.openConversationTimeline()
+        field.performTouchInput { click() }
+        keyboard(250)
+        field.performTextReplacement("310")
+
+        // Legacy key path: offer Back to the view tree before simulating the IME consuming it.
+        screen.runOnIdle {
+            val decor = screen.activity.window.decorView
+            for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                assertFalse(decor.dispatchKeyEventPreIme(KeyEvent(action, KeyEvent.KEYCODE_BACK)))
+            }
+        }
+        keyboard(0)
+        tag("thread-timeline").assertIsDisplayed()
+        field.assertIsNotFocused().assertTextContains("310")
+        // Focus can be gone a frame before the IME. The activity must still stay on this page.
+        keyboard(180)
+        back()
+        tag("thread-timeline").assertIsDisplayed()
+        keyboard(0)
+        field.performTouchInput { click() }
+        keyboard(250)
+        field.performTextReplacement("一\n二\n三\n四\n五")
+        val fiveLines = field.fetchSemanticsNode().boundsInWindow.height
+        field.performTextReplacement(query)
+        field.assertIsFocused()
+        // The field scrolls all 240 characters within the same five visible lines.
+        assertEquals(fiveLines, field.fetchSemanticsNode().boundsInWindow.height, 1f)
+        val raised = tag("composer-capsule").fetchSemanticsNode().boundsInWindow
+
+        // Activity fallback while the platform still reports a visible keyboard.
+        back()
+        tag("thread-timeline").assertIsDisplayed()
+        field.assertTextContains(query)
+        keyboard(0)
+        field.assertIsNotFocused().assertTextContains(query)
+        val parked = tag("composer-capsule").fetchSemanticsNode().boundsInWindow
+        assertTrue("Search docks after IME dismissal: $raised to $parked",
+            parked.bottom > raised.bottom && parked.width < raised.width && parked.height < raised.height)
+        screen.mainClock.autoAdvance = false
+        try {
+            back()
+            val width = screen.activity.window.decorView.width
+            val offsets = mutableListOf<Float>()
+            repeat(24) {
+                screen.mainClock.advanceTimeByFrame()
+                tag("thread-info").assertDoesNotExist()
+                val node = screen.onAllNodesWithTag("thread-timeline", useUnmergedTree = true).fetchSemanticsNodes().singleOrNull()
+                node?.boundsInWindow?.left?.let { x ->
+                    if (x in width * .1f..width * .9f) {
+                        if (offsets.isEmpty()) navigationFrame("back-in-motion")
+                        offsets.add(x)
+                    }
+                }
+            }
+            println("Timeline return, width=$width: intermediate x=$offsets")
+            assertTrue("Visible timeline-to-home motion: $offsets", offsets.distinct().size >= 2)
+            assertEquals(offsets.sorted(), offsets)
+        } finally { screen.mainClock.autoAdvance = true }
+        tag("header-drawer-capsule").assertIsDisplayed()
+        val draft = screen.onNode(hasSetTextAction() and hasContentDescription("消息输入框"))
+        draft.assertIsNotFocused().assertTextContains("Existing draft")
+
+        // Reopening by gesture keeps this thread's query; the header and system Back both lead home.
+        screen.openConversationTimeline()
+        field.assertIsNotFocused().assertTextContains(query)
+        tag("header-previous-page").performTouchInput { click() }
+        tag("header-drawer-capsule").assertIsDisplayed()
+        screen.openConversationTimeline()
+        tag("thread-timeline").performTouchInput { swipeRight() }
+        tag("header-drawer-capsule").assertIsDisplayed()
+        screen.openConversationTimeline()
+        back()
+        tag("header-drawer-capsule").assertIsDisplayed()
+        draft.performClick().assertIsFocused()
+        keyboard(250)
+        back()
+        keyboard(0)
+        tag("header-drawer-capsule").assertIsDisplayed()
+        draft.assertIsNotFocused().assertTextContains("Existing draft")
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w407dp-h915dp-mdpi")
+    fun aRightSwipeStartingOnTimelineNeverRevealsTheDrawer() {
+        openFixture("Reading")
+        val clock = screen.mainClock
+        val root = screen.onRoot()
+        val width = root.fetchSemanticsNode().size.width.toFloat()
+        val timeline = screen.activity.getString(R.string.conversation_timeline)
+        fun drawerOffset() = tag("drawer-workspace").fetchSemanticsNode().boundsInWindow.left
+        fun enterDuringSlide() {
+            screen.onNodeWithContentDescription(timeline).performClick()
+            clock.advanceTimeUntil(1_000) {
+                val node = screen.onAllNodesWithTag("thread-timeline", useUnmergedTree = true).fetchSemanticsNodes().singleOrNull()
+                node != null && node.boundsInWindow.left in width * .08f..width * .35f
+            }
+        }
+        fun returnSwipe(start: Float, stepMs: Long) {
+            val offsets = mutableListOf<Float>()
+            root.performTouchInput { down(percentOffset(start, .55f)) }
+            repeat(8) { index ->
+                val x = start + (.96f - start) * (index + 1) / 8
+                root.performTouchInput { moveTo(percentOffset(x, .55f), stepMs) }
+                clock.advanceTimeByFrame()
+                offsets.add(drawerOffset())
+            }
+            root.performTouchInput { up() }
+            repeat(30) {
+                clock.advanceTimeByFrame()
+                offsets.add(drawerOffset())
+            }
+            assertTrue("Drawer exposed during Timeline swipe from $start at $stepMs ms/step: $offsets",
+                offsets.all { it == 0f })
+            tag("header-drawer-capsule").assertIsDisplayed()
+            tag("thread-timeline").assertDoesNotExist()
+        }
+        clock.autoAdvance = false
+        try {
+            // Touch the visible Timeline while the opening slide still has Chat as its settled page.
+            enterDuringSlide()
+            returnSwipe(.40f, 12)
+            enterDuringSlide()
+            root.performTouchInput {
+                down(percentOffset(.45f, .55f))
+                moveTo(percentOffset(.51f, .55f), 24)
+            }
+            clock.advanceTimeByFrame()
+            assertEquals(0f, drawerOffset(), 0f)
+            root.performTouchInput { cancel() }
+            repeat(30) {
+                clock.advanceTimeByFrame()
+                assertEquals("Drawer after a cancelled transition", 0f, drawerOffset(), 0f)
+            }
+            if (screen.onAllNodesWithTag("thread-timeline").fetchSemanticsNodes().isNotEmpty()) {
+                returnSwipe(.19f, 20)
+            }
+            tag("header-drawer-capsule").assertIsDisplayed()
+            for ((start, ms) in listOf(.13f to 80L, .28f to 10L, .20f to 30L)) {
+                screen.onNodeWithContentDescription(timeline).performClick()
+                clock.advanceTimeBy(600)
+                returnSwipe(start, ms)
+            }
+            // Cancelling a slight drag never grants the drawer the rest of the pointer stream.
+            screen.onNodeWithContentDescription(timeline).performClick()
+            clock.advanceTimeBy(600)
+            root.performTouchInput {
+                down(percentOffset(.25f, .55f))
+                moveTo(percentOffset(.29f, .55f), 120)
+                cancel()
+            }
+            clock.advanceTimeBy(600)
+            assertEquals(0f, drawerOffset(), 0f)
+            tag("thread-timeline").assertIsDisplayed()
+            returnSwipe(.22f, 20)
+            root.performTouchInput { swipe(percentOffset(.18f, .55f), percentOffset(.94f, .55f), 350) }
+            clock.advanceTimeBy(600)
+            assertTrue("A new Chat swipe opens the drawer", drawerOffset() > width * .7f)
+        } finally { clock.autoAdvance = true }
+    }
+
+    @Test fun sideSearchFindsOriginalRowsAndRevealsOffscreenToolsInTheirOwnTurns() {
+        openFixture("search-thread")
+        val original = screen.runOnIdle { model().state.value.current.messages }
+        screen.openConversationTimeline()
+        val field = tag("page-search-editor")
+        val count = tag("page-search-count")
+        fun countSp(): Float {
+            val layout = mutableListOf<TextLayoutResult>()
+            count.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+            return layout.single().layoutInput.style.fontSize.value
+        }
+        assertEquals(12f, countSp(), 0f)
+        fun checkHint(hint: String) {
+            val node = screen.onNode(hasText(hint) and hasAnyAncestor(hasTestTag("page-search-editor")), useUnmergedTree = true)
+            assertChatTextStyle(layoutStyle(node.assertIsDisplayed()))
+        }
+        tag("thread-timeline").assertIsDisplayed()
+        // 22 prompts, 24 body blocks and eight calls, including calls in uncomposed cards.
+        count.assertTextEquals("54")
+        assertEquals(12f, countSp(), 0f)
+        tag("timeline-turn-find-q18").assertDoesNotExist()
+        field.performClick()
+        keyboard(240)
+        field.performTextReplacement("PETAL_LOOKUP")
+        fun verify(n: Int, position: Int) {
+            count.assertTextEquals("$position/2")
+            assertEquals(14f, countSp(), 0f)
+            val hit = tag("page-match:find-a$n:tool:0").assertIsDisplayed()
+            hit.assert(hasAnyDescendant(hasText("petal_lookup_petal_lookup")))
+            val bounds = hit.fetchSemanticsNode().boundsInWindow
+            assertTrue("Tool target is on the original list and above the search field",
+                bounds.height > 12 && bounds.bottom <= tag("composer-capsule").fetchSemanticsNode().boundsInWindow.top + 1)
+            screen.onNode(hasAnyAncestor(hasTestTag("timeline-turn-find-q$n")) and hasText("#$n,", substring = true),
+                useUnmergedTree = true).assertExists()
+            field.assertIsFocused()
+        }
+        verify(18, 1)
+        screen.onNodeWithContentDescription("Next match").performTouchInput { click() }
+        verify(22, 2)
+        screen.onNodeWithContentDescription("Previous match").performTouchInput { click() }
+        verify(18, 1)
+        field.performTextReplacement("paragraph 26")
+        count.assertTextEquals("1/2")
+        screen.onNode(hasText("Field note 18, paragraph 26.") and hasAnyAncestor(hasTestTag("page-match:find-a18:body:0")),
+            useUnmergedTree = true).assertIsDisplayed()
+        field.performTextReplacement("hidden-fixture-sentinel")
+        count.assertTextEquals("0/0")
+        screen.onNodeWithContentDescription("Next match").assertIsNotEnabled()
+        screen.onNodeWithContentDescription("Clear search").performTouchInput { click() }
+        count.assertTextEquals("54")
+        assertEquals("", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        checkHint("Search items")
+        tag("thread-timeline-list").performScrollToIndex(3)
+        screen.onNodeWithText("Journal day 4", useUnmergedTree = true).assertIsDisplayed()
+        tag("header-previous-page").performTouchInput { click() }
+        tag("header-drawer-capsule").assertIsDisplayed()
+        screen.runOnIdle { assertEquals(original, model().state.value.current.messages) }
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w407dp-h915dp-night-mdpi")
+    fun homeActionsOpenTimelineAndSearchTheCurrentChatFromItsAttachmentPanel() {
+        openFixture("Reading")
+        val draft = screen.onNode(hasContentDescription("消息输入框") and hasSetTextAction())
+        val plus = tag("chat-composer-attach")
+        val panel = tag("chat-attachments-page")
+        screen.onNodeWithContentDescription("更多会话操作").assertDoesNotExist()
+        screen.onNodeWithContentDescription("New conversation").assertHasClickAction()
+        tag("header-action-divider").assertIsDisplayed()
+        navigationFrame("home-actions")
+        screen.onNodeWithContentDescription(screen.activity.getString(R.string.conversation_timeline)).performTouchInput { click() }
+        tag("thread-timeline").assertIsDisplayed()
+        navigationFrame("timeline-actions")
+        tag("header-previous-page").performTouchInput { click() }
+        draft.performClick()
+        keyboard(240)
+        draft.performTextInputSelection(TextRange(2, 7))
+        plus.performTouchInput { click() }
+        keyboard(0)
+        panel.assertIsDisplayed()
+        back()
+        draft.assertIsFocused().assertTextContains("Existing draft")
+        assertEquals(TextRange(2, 7), draft.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+        keyboard(240)
+        back()
+        keyboard(0)
+        plus.performTouchInput { click() }
+        panel.assertIsDisplayed()
+        val actions = listOf("Camera", "Images", "Upload file")
+        val labels = screen.onAllNodes(hasAnyAncestor(hasTestTag("chat-attachments-page")) and
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes()
+            .flatMap { node -> node.config[SemanticsProperties.Text].map { it.text } }
+        assertEquals(actions + "Find in page", labels)
+        val tiles = actions.map { label -> screen.onNode(hasText(label) and hasClickAction())
+            .assertIsDisplayed().fetchSemanticsNode().boundsInWindow }
+        assertTrue(tiles.zipWithNext().all { (a, b) -> a.right <= b.left + 1 && a.top == b.top && abs(a.width - b.width) <= 1 })
+        navigationFrame("attachment-actions")
+        val grip = tag("chat-attachments-grip").fetchSemanticsNode().boundsInRoot.center
+        val height = tag("composer-capsule").fetchSemanticsNode().boundsInRoot.height
+        screen.onRoot().performTouchInput { swipe(grip, grip + Offset(0f, height * .65f), 400) }
+        panel.assertDoesNotExist()
+        draft.assertIsNotFocused().assertTextContains("Existing draft")
+        plus.performTouchInput { click() }
+        screen.onNodeWithText("Find in page").performTouchInput { click() }
+        panel.assertDoesNotExist()
+        val search = tag("chat-find-editor")
+        val hint = screen.onNode(hasText("Find in page") and hasAnyAncestor(hasTestTag("chat-find-editor")), useUnmergedTree = true)
+        assertChatTextStyle(layoutStyle(hint))
+        search.performClick().performTextInput("fixture")
+        assertChatTextStyle(layoutStyle(search))
+        screen.onNodeWithText("1/2").assertIsDisplayed()
+        screen.onNodeWithContentDescription("下一处").performTouchInput { click() }
+        screen.onNodeWithText("2/2").assertIsDisplayed()
+        tag("page-search-editor").assertDoesNotExist()
+        screen.onNodeWithContentDescription("关闭查找").performTouchInput { click() }
+        draft.assertTextContains("Existing draft")
+    }
+
+    @Test fun attachmentChoicesUseTheirRealActivityContractsAndPreserveTheDraft() {
+        openFixture("Reading")
+        val activity = screen.activity
+        val host = shadowOf(activity)
+        fun launch(label: String): Intent {
+            tag("chat-composer-attach").performTouchInput { click() }
+            screen.onNodeWithText(label).performTouchInput { click() }
+            return requireNotNull(host.nextStartedActivityForResult).intent
+        }
+        for ((label, mime) in listOf("Images" to "image/*", "Upload file" to "*/*")) {
+            val intent = launch(label)
+            assertEquals(Intent.ACTION_OPEN_DOCUMENT, intent.action)
+            assertArrayEquals(arrayOf(mime), intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES))
+            assertTrue(intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
+            screen.runOnIdle { host.receiveResult(intent, Activity.RESULT_CANCELED, null) }
+        }
+        val capture = launch("Camera")
+        assertEquals(MediaStore.ACTION_IMAGE_CAPTURE, capture.action)
+        @Suppress("DEPRECATION")
+        val output = requireNotNull(capture.getParcelableExtra<Uri>(MediaStore.EXTRA_OUTPUT))
+        assertEquals(activity.packageName + ".images", output.authority)
+        assertEquals("camera", output.pathSegments.first())
+        screen.runOnIdle {
+            val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+            try {
+                activity.contentResolver.openOutputStream(output)!!.use { assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it)) }
+            } finally { bitmap.recycle() }
+            host.receiveResult(capture, Activity.RESULT_OK, Intent())
+        }
+        screen.runOnIdle {
+            val draft = model().state.value.draft
+            assertEquals("Existing draft", draft.text)
+            assertEquals(output.toString(), draft.attachments.single().uri)
+        }
+        val cancelled = launch("Camera")
+        screen.runOnIdle { host.receiveResult(cancelled, Activity.RESULT_CANCELED, Intent()) }
+        screen.runOnIdle {
+            assertEquals(1, java.io.File(activity.filesDir, "camera-attachments").listFiles()!!.size)
+            assertEquals(1, model().state.value.draft.attachments.size)
+        }
+        val galleryFile = java.io.File(activity.cacheDir, "copies/gallery.jpg").apply {
+            parentFile!!.mkdirs()
+            activity.contentResolver.openInputStream(output)!!.use { input -> outputStream().use { input.copyTo(it) } }
+        }
+        val galleryUri = androidx.core.content.FileProvider.getUriForFile(activity, activity.packageName + ".images", galleryFile)
+        // Robolectric starts with an empty MIME registry. Supply the type advertised by this fixture.
+        shadowOf(android.webkit.MimeTypeMap.getSingleton()).addExtensionMimeTypeMapping("jpg", "image/jpeg")
+        assertEquals("image/jpeg", activity.contentResolver.getType(galleryUri))
+        val gallery = launch("Images")
+        screen.runOnIdle { host.receiveResult(gallery, Activity.RESULT_OK, Intent().setData(galleryUri)) }
+        screen.waitUntil(10_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            model().state.value.draft.attachments.any { it.uri == galleryUri.toString() }
+        }
+        val importedImage = model().state.value.draft.attachments.single { it.uri == galleryUri.toString() }
+        assertEquals("image/jpeg", importedImage.mimeType)
+        assertEquals("gallery.jpg", importedImage.name)
+        val sample = java.io.File(activity.cacheDir, "copies/note.txt").apply {
+            parentFile!!.mkdirs()
+            writeText("Local attachment fixture")
+        }
+        val uri = androidx.core.content.FileProvider.getUriForFile(activity, activity.packageName + ".images", sample)
+        val upload = launch("Upload file")
+        screen.runOnIdle { host.receiveResult(upload, Activity.RESULT_OK, Intent().setData(uri)) }
+        screen.waitUntil(10_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            model().state.value.draft.attachments.any { it.uri == uri.toString() && it.name == "note.txt" }
+        }
+    }
+
+    @Test fun drawerSearchHintAndTypedQueryUseTheComposerSize() {
+        openFixture("Reading")
+        tag("header-drawer-capsule").performTouchInput { click() }
+        val hint = screen.activity.getString(io.hydrion.hub.R.string.drawer_search)
+        val field = screen.onNode(hasSetTextAction() and hasContentDescription(hint))
+        assertChatTextStyle(layoutStyle(screen.onNodeWithText(hint, useUnmergedTree = true)))
+        field.performClick().performTextInput("Reading")
+        assertChatTextStyle(layoutStyle(field))
+    }
+
+    @Test fun drawerLongPressOffersRenamePinAndDeleteForTheOpenChat() {
+        openFixture("Reading")
+        tag("header-drawer-capsule").performTouchInput { click() }
+        tag("drawer-conversation-list").performScrollToNode(hasText("Reading"))
+        screen.onNode(hasText("Reading") and hasClickAction() and hasAnyAncestor(hasTestTag("drawer-conversation-list")))
+            .performTouchInput { longClick() }
+        for (action in listOf(R.string.drawer_rename, R.string.drawer_pin, R.string.drawer_delete)) {
+            screen.onNode(hasText(screen.activity.getString(action)) and hasClickAction())
+                .performScrollTo().assertIsDisplayed().assertIsEnabled()
+        }
+    }
+    private fun systemScale(scale: Float) = ReflectionHelpers.callStaticMethod<Any?>(ValueAnimator::class.java, "setDurationScale",
+        ReflectionHelpers.ClassParameter.from(Float::class.javaPrimitiveType, scale))
+    private fun openFixture(id: String) {
+        val vm = screen.runOnIdle { model() }
+        screen.waitUntil(10000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            vm.workspaceLoad.value == WorkspaceLoad.Ready
+        }
+        screen.runOnIdle {
+            assertTrue("Missing fixture $id in ${screen.activity.application.javaClass.simpleName}: ${vm.state.value.history.map { it.id }}",
+                vm.state.value.history.any { it.id == id })
+            vm.openConversation(id)
+        }
+        val title = vm.state.value.current.title
+        screen.waitUntil(10000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            screen.onAllNodes(hasText(title) and hasAnyAncestor(hasTestTag("conversation-chip")), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test fun opensFromTheChipAboveAFocusedDraftAndNavigatesToTheRealAssistantLimit() {
+        openFixture("Reading")
+        val field = screen.onNodeWithContentDescription("消息输入框")
+        field.performClick().assertIsFocused().assertTextContains("Existing draft")
+        val anchor = chip().fetchSemanticsNode().boundsInRoot
+        tapChip()
+        screen.onNodeWithText("200 / 1,000 · 20%").assertIsDisplayed()
+        screen.onNodeWithTag("thread-created").assertTextContains("Not recorded")
+        screen.onNodeWithTag("thread-active").assertTextContains("Last active")
+        tag("thread-copy").assertHasClickAction()
+        part(ContextPart.Unattributed).assertDoesNotExist()
+        tag("context-usage-icon").assert(hasStateDescription("This request’s input · Server reported · 200 / 1000"))
+        val panel = tag("context-window").fetchSemanticsNode().boundsInRoot
+        assertTrue("anchor=$anchor panel=$panel", panel.top >= anchor.bottom && panel.left <= anchor.center.x && panel.right >= anchor.center.x)
+        val density = screen.density.density
+        assertEquals(12f * density, panel.left, 1f)
+        assertEquals("v45 right edge on a 407 dp window", anchor.left + 288f * density, panel.right, 1f)
+        tag("thread-copy").assertIsDisplayed()
+        assertEquals(0f, summaryScroll().fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].maxValue(), 0f)
+        tag("thread-copy").assertIsDisplayed()
+        assertNull("Fully visible summary must have no painted scrollbar", scrollbarInk())
+        println("Full summary: x=" + panel.left / density + ".." + panel.right / density + " dp, height=" + panel.height / density + " dp")
+        assertEquals(anchor, chip().fetchSemanticsNode().boundsInRoot)
+        val bar = tag("thread-context-bar").fetchSemanticsNode().boundsInRoot
+        val bitmap = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
+        fun ink(x: Float) = bitmap.getPixel((bar.left + bar.width * x).roundToInt(), bar.center.y.roundToInt())
+        assertNotEquals(ink(.15f), ink(.30f))
+        assertEquals(ink(.30f), ink(.90f))
+        bitmap.recycle()
+        field.assertIsFocused().performTextReplacement("Existing draft with edits")
+        screen.onNodeWithText("200 / 1,000 · 20%").assertIsDisplayed()
+        back()
+        tag("context-window").assertDoesNotExist()
+        field.assertIsFocused().assertTextContains("Existing draft with edits")
+        tapChip()
+        tag("thread-context").performScrollTo().performTouchInput { click() }
+        screen.onNodeWithContentDescription("Limit chat context").assertIsDisplayed().assertIsOff().performClick()
+        screen.onNode(hasSetTextAction() and hasText("64")).performTextReplacement("3")
+        screen.onNodeWithText("Save").performClick()
+        screen.runOnIdle {
+            assertEquals(3, model().state.value.assistants.single().contextLimit)
+            assertEquals("Existing draft with edits", model().state.value.draft.text)
+        }
+        tapChip()
+        screen.onNodeWithContentDescription(screen.activity.getString(R.string.conversation_timeline)).performTouchInput { click() }
+        tag("thread-timeline").assertIsDisplayed()
+        tag("context-window").assertDoesNotExist()
+    }
+
+    @Test @Config(sdk = [35], application = ContextWindowFixture::class, qualifiers = "en-rUS-w320dp-h640dp-mdpi")
+    fun narrowSummaryLeavesTheLiveEditorReachableWithAndWithoutTheKeyboard() {
+        openFixture("Reading")
+        val field = screen.onNodeWithContentDescription("消息输入框")
+        val density = screen.density.density
+        fun bounds(id: String) = tag(id).fetchSemanticsNode().boundsInRoot
+        fun openAndMeasure(label: String): Float {
+            val editor = bounds("composer-capsule")
+            val message = bounds("message-turn-Reading-a")
+            val anchor = chip().fetchSemanticsNode().boundsInRoot
+            tapChip()
+            val panel = bounds("context-window")
+            assertEquals(12f * density, panel.left, 1f)
+            assertEquals("v45 right edge on a 320 dp window", 308f * density, panel.right, 1f)
+            assertEquals(anchor.bottom + 4f * density, panel.top, 1f)
+            assertTrue("panel=$panel editor=$editor", editor.top - panel.bottom >= 12f * density - 1f)
+            assertEquals(editor, bounds("composer-capsule"))
+            assertEquals(message, bounds("message-turn-Reading-a"))
+            println("$label: summary " + panel.width / density + " x " + panel.height / density +
+                " dp, gap " + (editor.top - panel.bottom) / density + " dp")
+            return panel.height
+        }
+        keyboard(0)
+        val closedEditorTop = bounds("composer-capsule").top
+        val closedHeight = openAndMeasure("IME hidden")
+        val parkedPanelLeft = bounds("context-window").left
+        assertTrue("The folded editor is inset further", parkedPanelLeft < bounds("composer-capsule").left)
+        field.performTouchInput { click() }
+        tag("context-window").assertDoesNotExist()
+        field.assertIsFocused().performTextReplacement("Keep editing this draft")
+        val caret = TextRange(4)
+        field.performTextInputSelection(caret)
+        keyboard(345)
+        assertTrue("IME inset must actually move the editor", bounds("composer-capsule").top < closedEditorTop - 180f * density)
+        val openHeight = openAndMeasure("IME shown")
+        assertEquals("Both opened summaries use the actual expanded composer edge", bounds("composer-capsule").left, parkedPanelLeft, 1f)
+        assertTrue(openHeight < closedHeight)
+        val range = summaryScroll().fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+        assertEquals(0f, range.value(), 0f)
+        val first = requireNotNull(scrollbarInk()) { "Scrollbar missing before first scroll" }
+        assertEquals(first.track.first.toFloat(), first.thumb.first.toFloat(), 2f)
+        assertEquals(openHeight / (openHeight + range.maxValue()), first.visibleShare, .025f)
+        assertEquals(caret, field.assertIsFocused().fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+        field.performTextInput("!")
+        tag("context-window").assertIsDisplayed()
+        field.assertTextContains("Keep! editing this draft")
+        keyboard(366)
+        val smaller = bounds("context-window")
+        assertTrue(smaller.height < openHeight)
+        assertTrue(smaller.bottom <= bounds("composer-capsule").top - 12f * density + 1f)
+        val top = requireNotNull(scrollbarInk())
+        assertTrue(top.visibleShare < first.visibleShare)
+        val scroll = summaryScroll()
+        scroll.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, range.maxValue() / 2) }
+        val middle = requireNotNull(scrollbarInk())
+        assertEquals(.5f, range.value() / range.maxValue(), .02f)
+        assertEquals(top.track, middle.track)
+        assertEquals((middle.track.first + middle.track.last) / 2f, (middle.thumb.first + middle.thumb.last) / 2f, 2f)
+        assertEquals(top.visibleShare, middle.visibleShare, .025f)
+        scroll.performTouchInput { swipeUp() }
+        val bottom = requireNotNull(scrollbarInk())
+        assertEquals(range.maxValue(), range.value(), 1f)
+        assertEquals(bottom.track.last.toFloat(), bottom.thumb.last.toFloat(), 2f)
+        tag("thread-copy").assertIsDisplayed()
+        println("Painted scrollbar: first=" + first.thumb + ", resized=" + top.thumb +
+            ", middle=" + middle.thumb + ", bottom=" + bottom.thumb + ", track=" + bottom.track)
+
+        back()
+        field.assertIsFocused().assertTextContains("Keep! editing this draft")
+        screen.openInteractionContext()
+        screen.onNodeWithText("Context preview").assertDoesNotExist()
+        screen.onNodeWithText("Usage details").assertDoesNotExist()
+        screen.onNodeWithText("Context Management").performScrollTo().performTouchInput { click() }
+        screen.onNodeWithContentDescription("Limit chat context").assertIsDisplayed()
+        screen.runOnIdle { assertEquals("Keep! editing this draft", model().state.value.draft.text) }
+    }
+
+    @Test @Config(sdk = [35], application = ContextWindowFixture::class, qualifiers = "zh-rCN-w360dp-h720dp")
+    fun unknownLimitAndOverageRemainDistinctWithReducedMotionAndRealHeaderNavigation() {
+        val previousScale = ValueAnimator.getDurationScale()
+        val style = MessageStyleStore.shared(screen.activity)
+        val original = style.style.value
+        try {
+            systemScale(0f)
+            openFixture("Over")
+            screen.runOnIdle { style.update { it.copy(tone = MessageTone.Light) } }
+            screen.mainClock.autoAdvance = false
+            tapChip()
+            screen.mainClock.advanceTimeBy(32)
+            screen.onNodeWithText("1,250 / 1,000 · 125%").assertIsDisplayed()
+            part(ContextPart.Free).assertDoesNotExist()
+            val anchor = chip().fetchSemanticsNode().boundsInRoot
+            assertTrue(tag("context-window").fetchSemanticsNode().boundsInRoot.top >= anchor.bottom)
+            val bar = tag("thread-context-bar").fetchSemanticsNode().boundsInRoot
+            val bitmap = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
+            assertEquals(bitmap.getPixel((bar.left + bar.width * .1f).roundToInt(), bar.center.y.roundToInt()),
+                bitmap.getPixel((bar.left + bar.width * .9f).roundToInt(), bar.center.y.roundToInt()))
+            bitmap.recycle()
+            tapChip()
+            screen.mainClock.advanceTimeBy(32)
+            tag("context-window").assertDoesNotExist()
+            screen.mainClock.autoAdvance = true
+            openFixture("Unknown")
+            tapChip()
+            screen.onNodeWithText("27 / 上限未知").assertIsDisplayed()
+            screen.onNodeWithText("本轮请求输入 · 服务端实报").assertIsDisplayed()
+            back()
+            screen.openInteractionContext()
+            part(ContextPart.Free).assertTextContains("未统计")
+            part(ContextPart.Unattributed).assertTextContains("27")
+            screen.onNodeWithTag("context-usage-summary").performScrollTo().performClick()
+            screen.onNodeWithText("请求时间轴").performScrollTo().performClick()
+            screen.onNodeWithText("第 1 次请求").assertExists()
+            screen.onNodeWithText("工具调用 1").performScrollTo().assertTextContains("+110 ms")
+            screen.onNodeWithText("第 2 次请求").assertExists()
+            screen.onNodeWithText("回复首字（可见正文）").performScrollTo().assertTextContains("+200 ms")
+            screen.onAllNodesWithText("请求结束").assertCountEquals(1)
+            repeat(2) { screen.contextBack() }
+            screen.closeInteractionContext()
+            tag("context-window").assertDoesNotExist()
+            openFixture("Total only")
+            tapChip()
+            screen.onNodeWithText("— / 1,000").assertIsDisplayed()
+            screen.onNodeWithText("本轮请求输入 · 未统计").assertIsDisplayed()
+            back()
+            screen.openInteractionContext()
+            awaitText("≈10")
+            screen.onNodeWithTag("context-visible-history").assertTextContains("≈10")
+            part(ContextPart.Free).assertTextContains("未统计")
+            part(ContextPart.Unattributed).assertDoesNotExist()
+            screen.onNodeWithTag("context-usage-summary").performScrollTo().performTouchInput { click() }
+            screen.onNodeWithTag("usage-estimate").assertTextContains("无可比估算")
+            screen.onNodeWithTag("usage-reported-input").assertTextContains("未回传")
+            screen.onNodeWithTag("usage-reported-total").assertTextContains("999")
+            screen.onNodeWithTag("usage-input-difference").assertDoesNotExist()
+            screen.onNodeWithText("请求时间轴").performScrollTo().performTouchInput { click() }
+            screen.onNodeWithText("这条回复没有已记录的请求时间点。").assertIsDisplayed()
+            screen.onNodeWithText("发起请求").assertDoesNotExist()
+            screen.contextBack()
+            screen.onNodeWithTag("context-usage-details").assertExists()
+            screen.contextBack()
+            screen.onNodeWithText("— / 1,000").assertIsDisplayed()
+        } finally {
+            screen.mainClock.autoAdvance = true
+            systemScale(previousScale)
+            screen.runOnIdle { style.update { original } }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w407dp-h915dp-night")
+    fun titleGlyphsStayVisibleOnEveryReturnFrameByTapAndBack() {
+        openFixture("Reading")
+        val field = screen.onNodeWithContentDescription("消息输入框")
+        field.performClick()
+        val draft = field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+        assertTrue("Fixture needs a draft with an interior caret", draft.length > 4)
+        val caret = TextRange(4)
+        field.performTextInputSelection(caret)
+        val title = screen.onNode(hasText("Reading") and hasAnyAncestor(hasTestTag("conversation-chip")),
+            useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.roundToIntRect()
+        // The node locates the title. Sample the composited window so an overlay hiding its
+        // glyphs is visible to the assertion even when the text node is still present.
+        fun titlePixels() = screen.runOnIdle {
+            val bitmap = screen.activity.window.decorView.drawToBitmap()
+            try {
+                IntArray(title.width * title.height).also {
+                    bitmap.getPixels(it, 0, title.width, title.left, title.top, title.width, title.height)
+                }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+        val reference = titlePixels()
+        val glyphs = reference.indices.filter { Color.luminance(reference[it]) > .8f }
+        assertTrue("No title ink in the closed reference: ${glyphs.size} pixels", glyphs.size >= 20)
+
+        val previousScale = ValueAnimator.getDurationScale()
+        val scale = .5f
+        val clock = screen.mainClock
+        val countsByRoute = mutableMapOf<String, List<Int>>()
+        try {
+            systemScale(scale)
+            clock.autoAdvance = false
+            for ((route, close) in mapOf("title tap" to ::tapChip, "system back" to ::back)) {
+                tapChip()
+                clock.advanceTimeByFrame()
+                screen.waitForIdle()
+                clock.advanceTimeBy(ChatPanelMotionMillis.toLong())
+                screen.onNodeWithText("200 / 1,000 · 20%").assertIsDisplayed()
+                close()
+                // Include the frames that dispatch the close and the first settled frames.
+                val finish = clock.currentTime + (ChatPanelMotionMillis * scale).toLong() + 64
+                val counts = mutableListOf<Int>()
+                while (clock.currentTime < finish) {
+                    clock.advanceTimeByFrame()
+                    val pixels = titlePixels()
+                    counts += glyphs.count { Color.luminance(pixels[it]) > .6f }
+                }
+                countsByRoute[route] = counts
+                tag("context-window").assertDoesNotExist()
+                field.assertIsFocused().assertTextContains(draft)
+                assertEquals(caret, field.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            }
+        } finally {
+            clock.autoAdvance = true
+            systemScale(previousScale)
+        }
+        assertTrue("Visible title pixels per frame (reference ${glyphs.size}): $countsByRoute",
+            countsByRoute.values.all { frames -> frames.all { it >= glyphs.size * .95f } })
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w320dp-h640dp-mdpi")
+    fun longThreadAndWorkspaceNamesLeaveTheShortcutsReachableAndHandleAMissingBinding() {
+        openFixture("long-thread")
+        val vm = screen.runOnIdle { model() }
+        val title = "这是用于核对两行标题的合成会话".repeat(6)
+        val name = "长工作环境名称".repeat(7)
+        val store = vm.environments
+        val env = runBlocking {
+            store.saveContainer(null, "Synthetic", null)
+            store.createEnvironment(store.catalog().containers.single().id, name)
+            store.catalog().environments.single()
+        }
+        screen.runOnIdle {
+            vm.rename("long-thread", title)
+            vm.viewModelScope.launch { vm.bindEnvironment("long-thread", env.id) }
+        }
+        awaitText(name)
+        tapChip()
+        val titleNode = screen.onNode(hasText(title) and hasAnyAncestor(hasTestTag("context-window")), useUnmergedTree = true)
+        val titleBounds = titleNode.fetchSemanticsNode().boundsInRoot
+        val editBounds = tag("thread-agent-configuration").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(titleBounds.right <= editBounds.left + 1)
+        titleNode.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { get ->
+            val result = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            assertTrue(get(result))
+            assertEquals(2, result.single().lineCount)
+        }
+        screen.onNodeWithTag("thread-environment").assertTextContains(name).assertHasClickAction()
+        tag("thread-context").performScrollTo().assertIsDisplayed()
+        back()
+        openFixture("missing-binding")
+        tapChip()
+        awaitText("环境不可用")
+        screen.onNodeWithTag("thread-environment").assertTextContains("环境不可用")
+        back()
+        screen.openChatTools()
+        screen.onNodeWithTag("panel-action:Files").performScrollTo().assertIsNotEnabled()
+        screen.onNodeWithTag("panel-action:Path").assertIsNotEnabled()
+    }
+
+    @Test fun floatingActionsUseTheStoredThreadAndLeaveUnboundWorkspacesUnbound() {
+        val id = "axis-thread-long-0123456789-1234567890"
+        openFixture(id)
+        val vm = screen.runOnIdle { model() }
+        val before = vm.state.value.current
+        tapChip()
+        tag("thread-copy").performScrollTo().performClick()
+        val clipboard = screen.activity.getSystemService(android.content.ClipboardManager::class.java)
+        assertEquals(id, clipboard.primaryClip!!.getItemAt(0).text.toString())
+        tag("thread-environment").performClick()
+        screen.onNodeWithText(screen.activity.getString(io.hydrion.hub.R.string.settings_environments)).assertIsDisplayed()
+        screen.onNodeWithContentDescription("Back").performClick()
+        screen.onNode(isDialog()).assertDoesNotExist()
+        assertEquals(before, vm.state.value.current)
+        tapChip()
+        tag("thread-rename").assertIsDisplayed()
+        tag("thread-rename").performTouchInput { click() }
+        screen.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextReplacement("Renamed fixture")
+        screen.onNodeWithText("Save").performClick()
+        screen.onNodeWithTag("conversation-chip").assertTextContains("Renamed fixture")
+        assertEquals(id, vm.state.value.current.id)
+    }
+
+    @Test fun timelineRailScopesOnlyNavigationWhileSearchAndTheConversationStayIntact() {
+        openFixture("rail-thread")
+        val original = screen.runOnIdle { model().state.value.current }
+        fun selectedContext(chat: Conversation) = model().contextMessages(chat).withinChatContext(chat.contextStart, null)
+        val context = screen.runOnIdle { selectedContext(original) }
+        assertEquals("find-q12", context.first().id)
+        assertEquals(1, original.versions.getValue("find-a18").selected)
+        screen.openConversationTimeline()
+        val list = tag("thread-timeline-list")
+        tag("timeline-rail-mode").assertDoesNotExist()
+        val rail = tag("timeline-rail")
+        val count = tag("page-search-count")
+        fun card(n: Int) = tag("timeline-turn-find-q$n")
+        count.assertTextEquals("54")
+        tag("timeline-rail-dates").assertDoesNotExist()
+        val actions = rail.fetchSemanticsNode().config[SemanticsActions.CustomActions]
+        fun navigate(label: Int) {
+            val action = actions.single { it.label == screen.activity.getString(label) }
+            screen.runOnIdle { assertTrue(action.action()) }
+        }
+        navigate(io.hydrion.hub.R.string.timeline_rail_last)
+        card(22).assertIsDisplayed()
+        navigate(io.hydrion.hub.R.string.timeline_rail_first)
+        card(1).assertIsDisplayed()
+        rail.performSemanticsAction(SemanticsActions.SetProgress) { it(13f) }
+        val y = card(13).fetchSemanticsNode().boundsInRoot.top
+        // A down away from the visible turns previews its date immediately. Cancellation must not seek.
+        rail.performTouchInput { down(Offset(centerX, 0f)) }
+        tag("timeline-rail-dates").assertIsDisplayed()
+        assertEquals(y, card(13).fetchSemanticsNode().boundsInRoot.top, 1f)
+        rail.performTouchInput { cancel() }
+        tag("timeline-rail-time").assertDoesNotExist()
+        assertEquals(y, card(13).fetchSemanticsNode().boundsInRoot.top, 1f)
+        card(1).assertDoesNotExist()
+
+        val field = tag("page-search-editor")
+        field.performClick().performTextReplacement("PETAL_LOOKUP")
+        count.assertTextEquals("1/2")
+        tag("page-match:find-a18:tool:0").assertIsDisplayed()
+        screen.onNodeWithContentDescription("Next match").performTouchInput { click() }
+        count.assertTextEquals("2/2")
+        tag("page-match:find-a22:tool:0").assertIsDisplayed()
+        val stamp = java.time.format.DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss.SSS", java.util.Locale.US)
+            .withZone(java.time.ZoneId.systemDefault())
+        val prompts = original.messages.filter { it.role == Role.User }
+        fun date(n: Int) = stamp.format(java.time.Instant.ofEpochMilli(prompts[n - 1].createdAt))
+        fun tip(n: Int) = tag("timeline-rail-time").assertTextEquals(date(n)).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        // Keep the same physical pointer down across assertions, including a reversal and both endpoints.
+        rail.performTouchInput { down(percentOffset(.5f, .52f)) }
+        tag("timeline-rail-dates").assertIsDisplayed()
+        val middle = tip(12)
+        val labels = screen.onAllNodesWithTag("timeline-rail-date-mark", useUnmergedTree = true)
+            .fetchSemanticsNodes().map { it.boundsInRoot }.filter { it.height > 0f }.sortedBy { it.top }
+        assertTrue("Several date marks fit beside the held rail", labels.size in 2..5)
+        assertTrue(labels.zipWithNext().all { (a, b) -> a.bottom < b.top })
+        assertTrue(labels.all { it.bottom < middle.top || it.top > middle.bottom })
+        rail.performTouchInput { moveTo(percentOffset(.5f, .3f)) }
+        assertTrue(tip(7).top < middle.top)
+        card(7).assertIsDisplayed()
+        navigationFrame("full-rail-date")
+        rail.performTouchInput { moveTo(Offset(centerX, height - 1f)) }
+        assertTrue(tip(22).top > middle.top)
+        card(22).assertIsDisplayed()
+        rail.performTouchInput { moveTo(Offset(centerX, 0f)) }
+        assertTrue(tip(1).bottom < middle.top)
+        card(1).assertIsDisplayed()
+        rail.performTouchInput { up() }
+        tag("timeline-rail-time").assertDoesNotExist()
+        tag("timeline-rail-dates").assertDoesNotExist()
+        card(1).assertIsDisplayed()
+        field.assertTextContains("PETAL_LOOKUP")
+        count.assertTextEquals("2/2")
+        val scroll = { list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() }
+        assertEquals(0f, scroll(), 0f)
+        // A gesture that starts on the cards never activates the full rail.
+        list.performTouchInput { down(Offset(54.dp.toPx(), height * .8f)) }
+        tag("timeline-rail-dates").assertDoesNotExist()
+        list.performTouchInput { moveTo(Offset(54.dp.toPx(), height * .26f), 450) }
+        tag("timeline-rail-time").assertDoesNotExist()
+        list.performTouchInput { up() }
+        assertTrue(scroll() > 0f)
+        screen.onNodeWithContentDescription("Clear search").performTouchInput { click() }
+        count.assertTextEquals("54")
+        screen.runOnIdle {
+            assertEquals(original, model().state.value.current)
+            assertEquals(context, selectedContext(model().state.value.current))
+        }
+    }
+
+    @Test fun timelineRailHandlesASingleTurnAndAnEmptyChat() {
+        openFixture("Reading")
+        screen.openConversationTimeline()
+        tag("timeline-rail-mode").assertDoesNotExist()
+        val rail = tag("timeline-rail")
+        rail.performTouchInput { down(center) }
+        val singleTime = tag("timeline-rail-time").assertIsDisplayed().fetchSemanticsNode().config[SemanticsProperties.Text]
+        rail.performTouchInput { moveTo(Offset(centerX, 0f)) }
+        assertEquals(singleTime, tag("timeline-rail-time").fetchSemanticsNode().config[SemanticsProperties.Text])
+        rail.performTouchInput { up() }
+        tag("timeline-rail-time").assertDoesNotExist()
+        tag("timeline-turn-Reading-q").assertIsDisplayed()
+        back()
+        screen.runOnIdle { model().newConversation() }
+        screen.openConversationTimeline()
+        screen.onNodeWithText("No replies yet").assertIsDisplayed()
+        tag("timeline-rail").assertDoesNotExist()
+        tag("timeline-rail-mode").assertDoesNotExist()
+        tag("page-search-count").assertTextEquals("0")
+    }
+
+    @Test fun turnCardsPaintOneAxisAndOpenTheChatToolBetweenTheRecordedParagraphs() {
+        openFixture("axis-thread-long-0123456789-1234567890")
+        val header = tag("floating-header").fetchSemanticsNode().boundsInWindow
+        val code = screen.onNode(hasText("word word", substring = true) and hasScrollAction(), useUnmergedTree = true)
+        code.performScrollTo().performTouchInput { swipeLeft() }
+        assertTrue(code.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange].value() > 0)
+        tag("thread-info").assertDoesNotExist()
+        screen.openConversationTimeline()
+        assertEquals(header, tag("floating-header").fetchSemanticsNode().boundsInWindow)
+        val firstTag = "timeline-turn-Reading-q"
+        val lastTag = "timeline-turn-axis-q2"
+        val first = tag(firstTag)
+        val last = tag(lastTag)
+        fun toggle(id: String, title: String) = screen.onNode(hasText(title) and hasClickAction() and
+            hasAnyAncestor(hasTestTag(id))).performScrollTo().performTouchInput { click() }
+        val expectedInk = setOf(0xFFBCA2EB.toInt(), 0xFF80C6A5.toInt(), 0xFFE7B66F.toInt(), 0xFF88C4E8.toInt(), 0xFF89909C.toInt())
+        fun checkAxis() {
+            val start = first.fetchSemanticsNode().boundsInWindow
+            val end = last.fetchSemanticsNode().boundsInWindow
+            val x = (start.left - 16 * screen.density.density).roundToInt()
+            val pixels = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
+            try {
+                val top = start.top.roundToInt()
+                val bottom = end.bottom.roundToInt()
+                val colors = (top until bottom).map { pixels.getPixel(x, it) }
+                val divider = 0xFFF5F5F5.toInt()
+                assertEquals(expectedInk + divider, colors.toSet())
+                assertEquals(divider, colors.first())
+                assertEquals(0xFFBCA2EB.toInt(), colors.first { it != divider })
+                assertEquals(0xFF89909C.toInt(), colors.last { it != divider })
+                assertEquals(divider, colors.last())
+                assertFalse(pixels.getPixel(x, top - 1) in expectedInk)
+                assertFalse(pixels.getPixel(x, bottom) in expectedInk)
+                println("Timeline axis from card top $top through ${bottom - 1}, including the inter-card gap")
+            } finally { pixels.recycle() }
+        }
+        val expectedStamp = java.time.format.DateTimeFormatter.ofPattern("yy/MM/dd, hh:mm a", java.util.Locale.US)
+            .withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(1_700_000_000_000L))
+        screen.onNodeWithText("#1, $expectedStamp", useUnmergedTree = true).assertIsDisplayed()
+        tag("timeline-turn-axis-continue").assertDoesNotExist()
+        checkAxis()
+        val withinFirst = hasAnyAncestor(hasTestTag(firstTag))
+        val snippet = screen.onNode(withinFirst and hasTestTag("timeline-preview"), useUnmergedTree = true)
+        val avatar = screen.onNode(withinFirst and hasTestTag("timeline-avatar"), useUnmergedTree = true)
+        assertTrue(snippet.fetchSemanticsNode().boundsInWindow.left > avatar.fetchSemanticsNode().boundsInWindow.right)
+        val lines = mutableListOf<TextLayoutResult>()
+        snippet.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(lines) }
+        assertEquals(2, lines.single().lineCount)
+        assertEquals(lines.single().getLineLeft(0), lines.single().getLineLeft(1), 1f)
+        toggle(firstTag, "A fixture question")
+        fun body(text: String) = screen.onNode(withinFirst and hasText(text, substring = true), useUnmergedTree = true)
+        val tool = screen.onNode(withinFirst and hasText("read_file") and hasClickAction())
+        assertTrue(body("First paragraph.").fetchSemanticsNode().boundsInWindow.bottom <= tool.fetchSemanticsNode().boundsInWindow.top)
+        assertTrue(tool.fetchSemanticsNode().boundsInWindow.bottom <= body("Last paragraph.").fetchSemanticsNode().boundsInWindow.top)
+        tool.performScrollTo().performTouchInput { click() }
+        tag("turn-action-sheet").assertIsDisplayed()
+        screen.onNode(hasAnyAncestor(hasTestTag("turn-action-sheet")) and hasText("fixture petals"), useUnmergedTree = true).assertExists()
+        screen.onNodeWithContentDescription(screen.activity.getString(io.hydrion.hub.R.string.turn_close_details)).performClick()
+        body("Continuation").assertExists()
+        checkAxis()
+        toggle(firstTag, "A fixture question")
+        checkAxis()
+        toggle(lastTag, "Second sample")
+        screen.onNode(hasAnyAncestor(hasTestTag(lastTag)) and hasText("Event order not recorded"), useUnmergedTree = true)
+            .performScrollTo().assertIsDisplayed()
+        val list = tag("thread-timeline-list")
+        list.performTouchInput { swipeUp() }
+        assertTrue("Scrolled to the last card", list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() > 0)
+        val edge = last.fetchSemanticsNode().boundsInWindow
+        val bitmap = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
+        try {
+            val x = (edge.left - 16 * screen.density.density).roundToInt()
+            assertEquals(0xFFF5F5F5.toInt(), bitmap.getPixel(x, edge.bottom.toInt() - 1))
+            assertEquals(0xFF89909C.toInt(), bitmap.getPixel(x, edge.bottom.toInt() - 1 - screen.density.density.roundToInt()))
+            assertFalse(bitmap.getPixel(x, edge.bottom.toInt()) in expectedInk)
+        } finally { bitmap.recycle() }
+        tapChip()
+        tag("context-window").assertIsDisplayed()
+        back()
+        tag("thread-timeline").assertIsDisplayed()
+        back()
+        tag("thread-info").assertDoesNotExist()
+        tag("header-drawer-capsule").assertIsDisplayed()
+        tag("conversation-pages").performTouchInput { swipeRight() }
+        tag("drawer-conversation-list").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w407dp-h915dp-mdpi")
+    fun longReplyScrollsBehindAnOpaqueSubtitleWithAndWithoutTheKeyboard() {
+        openFixture("axis-thread-long-0123456789-1234567890")
+        val styles = MessageStyleStore.shared(screen.activity)
+        val original = styles.style.value
+        val list = tag("message-timeline")
+        val field = screen.onNodeWithContentDescription("消息输入框")
+        val subtitle = screen.onNode(hasText("未绑定") and hasAnyAncestor(hasTestTag("conversation-chip")), useUnmergedTree = true)
+        try {
+            // A colored bubble makes the underlying reply independently visible in the gap beside the capsule.
+            screen.runOnIdle { styles.update { it.copy(assistantBubble = true,
+                dark = it.dark.copy(assistant = it.dark.assistant.copy(background = "#C42C82"))) } }
+            val differences = listOf(0, 240).map { ime ->
+                if (ime > 0) field.performClick().assertIsFocused().performTextReplacement("临时草稿")
+                keyboard(ime)
+                list.performScrollToIndex(0)
+                val bounds = subtitle.fetchSemanticsNode().boundsInWindow.roundToIntRect()
+                val reference = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
+                val gapX = ((tag("header-drawer-capsule").fetchSemanticsNode().boundsInWindow.right +
+                    chip().fetchSemanticsNode().boundsInWindow.left) / 2).roundToInt()
+                val y = bounds.center.y
+                try {
+                    list.performScrollToIndex(4)
+                    list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 280f * screen.density.density) }
+                    val scrolled = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
+                    try {
+                        val gap = scrolled.getPixel(gapX, y)
+                        assertTrue("Long reply visible beside subtitle, IME=$ime: ${Color.red(gap)},${Color.green(gap)}",
+                            Color.red(gap) > Color.green(gap))
+                        assertNotEquals(reference.getPixel(gapX, y), gap)
+                        assertEquals(bounds, subtitle.fetchSemanticsNode().boundsInWindow.roundToIntRect())
+                        (bounds.left until bounds.right).sumOf { x -> (bounds.top until bounds.bottom).count { row ->
+                            reference.getPixel(x, row) != scrolled.getPixel(x, row)
+                        } }
+                    } finally { scrolled.recycle() }
+                } finally { reference.recycle() }
+            }
+            println("Changed subtitle pixels at 0/240 dp IME: $differences")
+            assertEquals("Underlying reply must leave the painted subtitle intact", listOf(0, 0), differences)
+            field.assertIsFocused().assertTextContains("临时草稿")
+        } finally { screen.runOnIdle { styles.update { original } } }
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w320dp-h640dp-mdpi")
+    fun opaqueThreadTitleKeepsItsThemeAndOneHeaderRoutesBothPages() {
+        openFixture("Reading")
+        fun child(label: String) = screen.onNode(hasText(label) and hasAnyAncestor(hasTestTag("conversation-chip")), useUnmergedTree = true)
+        fun ink(label: String) = textInk(child(label))
+        fun checkPlate(fill: Int, dark: Boolean) {
+            val b = chip().fetchSemanticsNode().boundsInWindow.roundToIntRect()
+            paintedFrame { pixels ->
+                assertEquals(fill, pixels.getPixel(b.left + 6, b.center.y))
+                if (dark) {
+                    for (dy in 0..1) assertEquals(0xFF4F4F4F.toInt(), pixels.getPixel(b.center.x, b.top + dy))
+                    assertEquals(fill, pixels.getPixel(b.center.x, b.top + 2))
+                }
+            }
+        }
+        val style = MessageStyleStore.shared(screen.activity)
+        val original = style.style.value
+        val header = tag("floating-header").fetchSemanticsNode().boundsInWindow
+        try {
+            tag("header-drawer-capsule").assertIsDisplayed()
+            tag("header-actions-capsule").assertIsDisplayed()
+            tag("context-usage-icon").assert(hasStateDescription("This request’s input · Server reported · 200 / 1000"))
+            child("200").assertIsDisplayed()
+            assertEquals(0xFFFFFFFF.toInt(), ink("Reading"))
+            assertEquals(0xFFD6D6D6.toInt(), ink("Not bound"))
+            assertEquals(0xFFD6D6D6.toInt(), ink("200"))
+            checkPlate(0xFF303030.toInt(), dark = true)
+            screen.openConversationTimeline()
+            val left = tag("header-previous-page")
+            checkSideTitle("timeline")
+            screen.onNodeWithText("Home").assertDoesNotExist()
+            screen.onNodeWithContentDescription("Home").assertHasClickAction()
+            tapChip()
+            tag("context-window").assertIsDisplayed()
+            back()
+            tag("thread-timeline").assertIsDisplayed()
+            assertEquals(header, tag("floating-header").fetchSemanticsNode().boundsInWindow)
+            tag("header-next-page").assertDoesNotExist()
+            tag("header-actions-capsule").assertDoesNotExist()
+            left.performTouchInput { click() }
+            tag("header-drawer-capsule").assertIsDisplayed()
+            screen.runOnIdle { style.update { it.copy(tone = MessageTone.Light) } }
+            assertEquals(0xFF202124.toInt(), ink("Reading"))
+            assertEquals(0xFF53565B.toInt(), ink("Not bound"))
+            checkPlate(androidx.compose.material3.lightColorScheme().surfaceContainerHigh.toArgb(), dark = false)
+            checkPageBackground(0xFFFAFAFB.toInt())
+            screen.openConversationTimeline()
+            tag("thread-timeline").assertIsDisplayed()
+            checkPageBackground(Color.WHITE)
+        } finally { screen.runOnIdle { style.update { original } } }
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w407dp-h915dp-mdpi")
+    fun darkPagesMeetAtBlackEdgesAndNavigationInkHasBalancedInsets() {
+        openFixture("Reading")
+        checkPageBackground(Color.BLACK)
+        tag("header-drawer-capsule").performTouchInput { click() }
+        val drawer = tag("drawer-sheet").assertIsDisplayed().fetchSemanticsNode().boundsInWindow.roundToIntRect()
+        // Thread selection can move with history order and paints an edge-to-edge highlight.
+        val clearRows = listOf("drawer-assistant-header", "drawer-new-chat").map {
+            tag(it).fetchSemanticsNode().boundsInWindow.center.y.roundToInt()
+        }
+        paintedFrame { pixels ->
+            for (y in clearRows) {
+                assertEquals(0xFF212121.toInt(), pixels.getPixel(drawer.left + 2, y))
+                assertEquals(0xFF212121.toInt(), pixels.getPixel(drawer.right - 3, y))
+                assertEquals(0xFF424242.toInt(), pixels.getPixel(drawer.right - 2, y))
+            }
+        }
+        back()
+        fun navInk(name: String, label: String) {
+            val pill = tag(name).fetchSemanticsNode().boundsInWindow.roundToIntRect()
+            screen.onNode(hasContentDescription(label) and hasClickAction()).assertIsDisplayed()
+            screen.onNodeWithText(label).assertDoesNotExist()
+            paintedFrame { image ->
+                val xs = (pill.left until pill.right).filter { x ->
+                    (pill.top + 6 until pill.bottom - 6).any { y -> Color.red(image.getPixel(x, y)) > 175 }
+                }
+                assertTrue("Visible arrow and label for $label", xs.isNotEmpty())
+                val left = xs.first() - pill.left
+                val right = pill.right - 1 - xs.last()
+                println("$label visible left/right inset: $left/$right px at mdpi")
+                assertTrue("Unbalanced $label insets: $left/$right", left >= 8 && right >= 8 && abs(left - right) <= 1)
+            }
+        }
+        val timelineAction = screen.onNodeWithContentDescription(screen.activity.getString(R.string.conversation_timeline))
+        timelineAction.assertIsDisplayed()
+        screen.mainClock.autoAdvance = false
+        try {
+            timelineAction.performTouchInput { click() }
+            screen.mainClock.advanceTimeByFrame()
+            screen.mainClock.advanceTimeBy(80)
+            val pager = tag("conversation-pages").fetchSemanticsNode().boundsInWindow
+            val seam = tag("thread-timeline").fetchSemanticsNode().boundsInWindow.left
+            assertTrue("Both pages visible during navigation: seam=$seam", seam > pager.left + 3 && seam < pager.right - 3)
+            checkPageBackground(Color.BLACK)
+        } finally { screen.mainClock.autoAdvance = true }
+        screen.waitForIdle()
+        navInk("header-previous-page", "主页")
+        checkSideTitle("timeline")
+        tag("header-next-page").assertDoesNotExist()
+        checkPageBackground(Color.BLACK)
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w393dp-h852dp-mdpi")
+    fun darkDrawerDividerAtMdpi() = checkDrawerDrag(density = 1f)
+
+    @Test @Config(qualifiers = "en-rUS-w393dp-h852dp-xxhdpi")
+    fun darkDrawerDividerAtXxhdpi() = checkDrawerDrag(density = 3f)
+
+    @Test @Config(qualifiers = "ar-rEG-ldrtl-w393dp-h852dp-xhdpi")
+    fun darkDrawerDividerFacesChatInRtl() = checkDrawerDrag(density = 2f, rtl = true)
+
+    private fun checkDrawerDrag(density: Float, rtl: Boolean = false) {
+        openFixture("Reading")
+        assertEquals(density, screen.density.density, 0f)
+        val root = screen.onRoot()
+        val width = root.fetchSemanticsNode().size.width
+        val sign = if (rtl) -1 else 1
+        val sheetColor = 0xFF212121.toInt()
+        val divider = 0xFF424242.toInt()
+        fun sample(partial: Boolean) {
+            val node = tag("drawer-sheet").assertIsDisplayed().fetchSemanticsNode()
+            val visible = node.boundsInWindow.roundToIntRect()
+            val seam = if (rtl) visible.left else visible.right
+            val chat = tag("drawer-workspace").fetchSemanticsNode().boundsInWindow.roundToIntRect()
+            assertEquals(seam, if (rtl) chat.right else chat.left)
+            assertEquals(minOf(.8f * width, 348 * density), node.size.width.toFloat(), 1f)
+            if (partial) assertTrue("Drawer held between anchors: $visible", visible.width in 3 until node.size.width)
+            else assertEquals(node.size.width, visible.width)
+            val firstChatPixel = if (rtl) seam - 1 else seam
+            val scrim = (245 * .12f * visible.width / node.size.width).roundToInt()
+            paintedFrame { image ->
+                for (y in listOf(visible.top + visible.height / 3, visible.center.y)) {
+                    for (distance in -8..5) {
+                        val x = firstChatPixel + sign * distance
+                        val pixel = image.getPixel(x, y)
+                        when {
+                            distance < -2 -> assertEquals("Sidebar fill at ($x,$y)", sheetColor, pixel)
+                            distance < 0 -> assertEquals("Divider at ($x,$y)", divider, pixel)
+                            else -> {
+                                assertEquals(Color.rgb(Color.red(pixel), Color.red(pixel), Color.red(pixel)), pixel)
+                                assertEquals("Chat scrim at ($x,$y)", scrim.toFloat(), Color.red(pixel).toFloat(), 1f)
+                            }
+                        }
+                    }
+                }
+                for (y in visible.top until visible.bottom) {
+                    assertEquals(divider, image.getPixel(firstChatPixel - sign, y))
+                    assertEquals(divider, image.getPixel(firstChatPixel - sign * 2, y))
+                }
+            }
+        }
+        checkPageBackground(Color.BLACK)
+        root.performTouchInput {
+            down(Offset(width * (if (rtl) .96f else .04f), center.y))
+            repeat(2) { moveBy(Offset(width * .12f * sign, 0f)) }
+        }
+        try { sample(partial = true) } finally {
+            root.performTouchInput { moveTo(Offset(width * (if (rtl) .08f else .92f), center.y)); up() }
+        }
+        sample(partial = false)
+        tag("drawer-conversation-list").performScrollToNode(hasText("Over"))
+        screen.onNode(hasText("Over") and hasAnyAncestor(hasTestTag("drawer-conversation-list")), useUnmergedTree = true)
+            .performTouchInput { click() }
+        screen.onNode(hasText("Over") and hasAnyAncestor(hasTestTag("conversation-chip")), useUnmergedTree = true)
+            .assertIsDisplayed()
+        checkPageBackground(Color.BLACK)
+    }
+
+    @Test fun lightDrawerKeepsItsExistingFlatEdge() {
+        openFixture("Reading")
+        val styles = MessageStyleStore.shared(screen.activity)
+        val original = styles.style.value
+        try {
+            screen.runOnIdle { styles.update { it.copy(tone = MessageTone.Light) } }
+            tag("header-drawer-capsule").performTouchInput { click() }
+            val bounds = tag("drawer-sheet").assertIsDisplayed().fetchSemanticsNode().boundsInWindow.roundToIntRect()
+            paintedFrame { image ->
+                for (x in bounds.right - 8 until bounds.right) assertEquals(Color.BLACK, image.getPixel(x, bounds.center.y))
+            }
+        } finally { screen.runOnIdle { styles.update { original } } }
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w399dp-h867dp-378dpi")
+    fun drawerSelectionReachesTheDividerAndTheChatButtonKeepsItsFootprint() {
+        openFixture("Reading")
+        val vm = screen.runOnIdle { model() }
+        val density = screen.density.density
+        fun row(title: String) = screen.onNode(hasText(title) and hasClickAction() and
+            hasAnyAncestor(hasTestTag("drawer-conversation-list")))
+        tag("header-drawer-capsule").performTouchInput { click() }
+        val list = tag("drawer-conversation-list")
+        assertEquals(0xFFBFBFBF.toInt(), textInk(screen.onNodeWithText("Today", useUnmergedTree = true)))
+        list.performScrollToNode(hasText("Reading"))
+        val sheet = tag("drawer-sheet").fetchSemanticsNode().boundsInWindow.roundToIntRect()
+        val selected = row("Reading").assertIsSelected().fetchSemanticsNode().boundsInWindow.roundToIntRect()
+        assertEquals(sheet.left, selected.left)
+        assertEquals(sheet.right, selected.right)
+        assertEquals(48 * density, selected.height.toFloat(), 1f)
+        val button = tag("drawer-new-chat").fetchSemanticsNode().boundsInWindow.roundToIntRect()
+        val labelLeft = screen.onNode(hasText("Chat") and hasAnyAncestor(hasTestTag("drawer-new-chat")), useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInWindow.left
+        assertEquals(113 * density, button.width.toFloat(), 1f)
+        assertEquals(48 * density, button.height.toFloat(), 1f)
+        assertEquals(32 * density, (button.left - sheet.left).toFloat(), 1f)
+        paintedFrame { image ->
+            for (y in listOf(selected.top, selected.center.y, selected.bottom - 1)) {
+                for (x in listOf(sheet.left, sheet.left + 1, sheet.right - 3)) {
+                    assertEquals("Square selection at ($x,$y)", 0xFF414141.toInt(), image.getPixel(x, y))
+                }
+                assertEquals(0xFF424242.toInt(), image.getPixel(sheet.right - 2, y))
+            }
+            val icon = android.graphics.Rect()
+            val text = android.graphics.Rect()
+            for (y in button.top until button.bottom) for (x in button.left until button.right) {
+                val pixel = image.getPixel(x, y)
+                if (minOf(Color.red(pixel), Color.green(pixel), Color.blue(pixel)) >= 190) {
+                    (if (x < labelLeft) icon else text).union(x, y, x + 1, y + 1)
+                }
+            }
+            // Compare the painted glyphs to the reference, normalized to the measured button width.
+            val scale = button.width / 267f
+            assertEquals(42 * scale, icon.width().toFloat(), 3f)
+            assertEquals(42 * scale, icon.height().toFloat(), 3f)
+            assertEquals(83 * scale, text.width().toFloat(), 5f)
+            assertEquals(30 * scale, text.height().toFloat(), 3f)
+            assertEquals(28 * scale, (text.left - icon.right).toFloat(), 4f)
+            assertEquals(button.center.x.toFloat(), (icon.left + text.right) / 2f, 2 * density)
+            assertEquals(button.center.y.toFloat(), icon.exactCenterY(), density)
+            assertEquals(button.center.y.toFloat(), text.exactCenterY(), 2 * density)
+            println("Drawer Chat: ${button.width}x${button.height} px, icon ${icon.width()}x${icon.height()}, " +
+                "label ${text.width()}x${text.height()}, gap ${text.left - icon.right}")
+        }
+        list.performScrollToNode(hasText("Over"))
+        row("Over").performTouchInput { click(Offset(1f, center.y)) }
+        screen.waitUntil(5_000) { vm.state.value.current.id == "Over" }
+        tag("header-drawer-capsule").performTouchInput { click() }
+        row("Over").assertIsSelected()
+        tag("drawer-new-chat").performTouchInput { click() }
+        screen.waitUntil(5_000) { vm.state.value.current.messages.isEmpty() && vm.state.value.current.id != "Over" }
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w407dp-h915dp-mdpi")
+    fun wholeAssistantHeaderTogglesAndChildEditorsKeepTheirOwnTarget() {
+        openFixture("Reading")
+        val vm = screen.runOnIdle { model() }
+        val owners = screen.runOnIdle { assertTrue(vm.addAssistant("Fixture Iris")); vm.state.value.assistants }
+        val current = vm.state.value.current.assistantId
+        val other = owners.single { it.id != current }
+        tag("header-drawer-capsule").performTouchInput { click() }
+        val header = tag("drawer-assistant-header")
+        val label = screen.onNodeWithText("全部助手", useUnmergedTree = true)
+        label.assertDoesNotExist()
+        header.performTouchInput { click(Offset(width - 2f, center.y)) }
+        val child = tag("assistant-row-" + other.id)
+        val rowLeft = child.assertIsDisplayed().fetchSemanticsNode().boundsInWindow.left
+        val caption = label.assertIsDisplayed().fetchSemanticsNode().boundsInWindow.roundToIntRect()
+        assertEquals(rowLeft + 4, caption.left.toFloat(), 1f)
+        assertTrue(rowLeft > header.fetchSemanticsNode().boundsInWindow.left + 24)
+        assertEquals(Color.WHITE, textInk(label))
+        paintedFrame { image ->
+            // Small antialiased glyphs need not have a fully opaque interior pixel.
+            val peak = (caption.left until caption.right).maxOf { x -> (caption.top until caption.bottom).maxOf { y ->
+                val pixel = image.getPixel(x, y)
+                minOf(Color.red(pixel), Color.green(pixel), Color.blue(pixel))
+            } }
+            assertTrue("Visible label at $caption, peak=$peak", peak > 160)
+        }
+        header.performTouchInput { click(Offset(2f, center.y)) }
+        label.assertDoesNotExist()
+        header.performTouchInput { click(center) }
+        for (owner in owners) {
+            val edit = screen.activity.getString(R.string.assistant_edit, owner.name)
+            screen.onNodeWithContentDescription(edit).performTouchInput { click() }
+            val detail = hasTestTag("assistant-detail-" + owner.id)
+            screen.onNode(detail).assertIsDisplayed()
+            if (owner.id == current) tag("agent-thread-context").assertExists()
+            else tag("agent-thread-context").assertDoesNotExist()
+            assertEquals(current, vm.state.value.current.assistantId)
+            screen.onNode(hasContentDescription(screen.activity.getString(R.string.settings_back)) and hasAnyAncestor(detail))
+                .performTouchInput { click() }
+            label.assertIsDisplayed()
+        }
+        child.performTouchInput { click() }
+        screen.waitUntil(5_000) { vm.state.value.current.assistantId == other.id }
+        tag("header-drawer-capsule").performTouchInput { click() }
+        screen.onNode(hasText(other.name) and hasAnyAncestor(hasTestTag("drawer-assistant-header")), useUnmergedTree = true)
+            .assertIsDisplayed()
+        label.assertDoesNotExist()
+        screen.onNode(hasText("Reading") and hasAnyAncestor(hasTestTag("drawer-conversation-list"))).assertDoesNotExist()
+    }
+
+    @Test fun panelTravelsDownFromThePillAndReturnsThroughAnIntermediateFrame() {
+        openFixture("Reading")
+        val previousScale = ValueAnimator.getDurationScale()
+        val clock = screen.mainClock
+        fun frame() = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
+        fun startTransition() {
+            // The header lives in a subcomposed Scaffold. Deliver its Android layout pass
+            // before advancing the Compose clock to the frame we want to measure.
+            clock.advanceTimeByFrame()
+            screen.waitForIdle()
+        }
+        try {
+            systemScale(1f)
+            val anchor = chip().fetchSemanticsNode().boundsInRoot
+            val center = anchor.center.x.roundToInt()
+            val band = (anchor.right.roundToInt() + 2)..(anchor.right.roundToInt() + 10)
+            val before = frame()
+            clock.autoAdvance = false
+            tapChip()
+            startTransition()
+            clock.advanceTimeBy(128)
+            val opening = frame()
+            clock.advanceTimeBy(450)
+            val expanded = tag("context-window").fetchSemanticsNode().boundsInRoot.top.roundToInt()
+            val surface = frame().getPixel(center, expanded + 2)
+            // Closing removes the accessibility pane and leaves the pill unobstructed.
+            // Track the painted shell just outside the pill where it still crosses the header.
+            fun shellTop(bitmap: Bitmap): Int? = (anchor.top.roundToInt()..expanded + 4).firstOrNull { y ->
+                band.count { x -> bitmap.getPixel(x, y) == surface } >= 7
+            }
+            assertNull("unopened surface", shellTop(before))
+            assertTrue("expanded=$expanded anchor=$anchor", expanded >= anchor.bottom)
+            val openingTop = shellTop(opening)
+            assertTrue("opening=$openingTop expanded=$expanded", openingTop != null && openingTop > anchor.top && openingTop < expanded)
+            back()
+            startTransition()
+            clock.advanceTimeBy(144)
+            val closing = shellTop(frame())
+            assertTrue("anchor=$anchor closing=$closing expanded=$expanded", closing != null && closing > anchor.top && closing < expanded)
+            clock.advanceTimeBy(450)
+            tag("context-window").assertDoesNotExist()
+            assertNull("returned to the title pill", shellTop(frame()))
+        } finally {
+            clock.autoAdvance = true
+            systemScale(previousScale)
+        }
+    }
+}

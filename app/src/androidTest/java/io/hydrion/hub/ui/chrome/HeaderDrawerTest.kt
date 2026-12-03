@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.model.Mode
+import io.hydrion.hub.model.RequestInputEstimate
 import io.hydrion.hub.ui.theme.HydrionTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -36,7 +38,8 @@ class HeaderDrawerTest {
                 HydrionTheme {
                     Header(
                         mode = Mode.Chat, locked = locked.value, title = "示例会话", pinned = false,
-                        contextUsage = ContextUsage(500, 5000, estimated = true), onMode = {}, onDrawer = { opens++ },
+                        contextUsage = ContextUsage(null, 5000, estimate = RequestInputEstimate(500, 0, 0)), contextWindow = remember { ContextWindowState() },
+                        onMode = {}, onDrawer = { opens++ },
                         onNew = {}, onRename = {}, onPin = {}, onFind = {}, onDelete = {}
                     )
                 }

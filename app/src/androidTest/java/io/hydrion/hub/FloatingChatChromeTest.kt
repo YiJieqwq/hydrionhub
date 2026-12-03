@@ -1,9 +1,9 @@
 package io.hydrion.hub
 
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import android.util.Log
+import android.view.View
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.sp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -46,10 +47,11 @@ class FloatingChatChromeTest {
     }
 
     private fun checkHintLayout(shell: ComposeRect, startDp: Float, baselineDp: Float) {
-        val hint = screen.onNodeWithText("Chat with AI", useUnmergedTree = true)
+        val hint = screen.onNode(hasAnyAncestor(hasTestTag("composer-capsule")) and hasText("Message ", substring = true), useUnmergedTree = true)
         val layouts = mutableListOf<TextLayoutResult>()
         hint.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val layout = layouts.single()
+        assertEquals("Placeholder retains its original letter spacing", 0.5.sp, layout.layoutInput.style.letterSpacing)
         val box = hint.fetchSemanticsNode().boundsInRoot
         val baseline = box.top - shell.top + layout.firstBaseline
         assertDp("placeholder start", startDp, box.left - shell.left)
@@ -131,7 +133,7 @@ class FloatingChatChromeTest {
             input.assertIsFocused()
             assertEquals(keyboard, imeHeight())
             assertEquals(expanded, bounds("composer-capsule"))
-            screen.onNodeWithContentDescription("打开工具箱").assertIsDisplayed()
+            screen.onNodeWithContentDescription(screen.activity.getString(R.string.panel_open_toolbox)).assertIsDisplayed()
         }
     }
 
@@ -190,7 +192,9 @@ class FloatingChatChromeTest {
             requireNotNull(middle)
             assertTrue("The moving tool stroke must fade in: $frames", middle.ink in 50 until end.ink - 2)
             assertTrue("The tool must translate within the changing capsule: $frames", middle.glyphX + density < end.glyphX)
-            assertTrue("The finished tool is #AFAFAF", abs(end.ink - 175) <= 2)
+            screen.onNodeWithContentDescription(screen.activity.getString(R.string.panel_open_toolbox)).assertIsDisplayed()
+            val peak = Color.red(ExpectedChatToolInk)
+            assertTrue("Final tool ink is $peak after its reveal", abs(end.ink - peak) <= 2)
         } finally {
             clock.autoAdvance = true
             screen.runOnIdle { vm.setDraft("") }
@@ -201,26 +205,33 @@ class FloatingChatChromeTest {
 
     private fun sampleToolFrame(): ToolFrame {
         val shell = screen.onNodeWithTag("composer-capsule", true)
+        val bounds = shell.fetchSemanticsNode().boundsInRoot
         val image = shell.captureToImage().asAndroidBitmap()
-        // Crop around the second toolbar button, leaving out the editor, adjacent glyphs, and capsule edge.
-        val xs = (46f * density).roundToInt()..(78f * density).roundToInt()
+        // The tool has no semantics in early reveal frames. Anchor its second-slot drawing region
+        // to the persistent attachment, including the glyph radius and its full 8dp translation.
+        val add = screen.onNodeWithContentDescription("添加附件").fetchSemanticsNode().boundsInRoot
+        val rtl = screen.activity.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val settledX = add.center.x - bounds.left + (if (rtl) -39f else 39f) * density
+        val xs = (settledX - 18f * density).roundToInt()..(settledX + 10f * density).roundToInt()
         val ys = image.height - (32f * density).roundToInt()..image.height - (15f * density).roundToInt()
         val ink = ys.maxOf { y -> xs.maxOf { x -> Color.red(image.getPixel(x, y)) } }
         val strokeColumns = xs.filter { x -> ys.any { y -> Color.red(image.getPixel(x, y)) >= ink - 2 } }
         val center = (strokeColumns.first() + strokeColumns.last()) / 2f
-        return ToolFrame(shell.fetchSemanticsNode().boundsInRoot, ink, center)
+        return ToolFrame(bounds, ink, center)
     }
 
-    @Test fun scrollingRevealsMessagesBehindChromeAndClearsFirstAndLastTurns() {
+    @Test fun scrollingFadesChatBehindTheControlsAndKeepsRestingMessagesClear() {
         val vm = screen.runOnIdle { ViewModelProvider(screen.activity)[HubViewModel::class.java] }
         val styles = MessageStyleStore.shared(screen.activity)
         val previousStyle = styles.style.value
-        val fill = "#764588"
+        // A uniform, colored reply makes each sampled pixel independent of glyphs and font scale.
+        val fill = "#C42C82"
+        val card = MessageCardStyle(fill, fill, fill)
         val conversationId = screen.runOnIdle {
             check(vm.state.value.current.messages.isEmpty() && vm.state.value.draft.text.isEmpty())
             styles.update { style ->
-                style.copy(tone = MessageTone.Light, material = CardMaterial.Solid, assistantBubble = true,
-                    light = style.light.copy(assistant = MessageCardStyle(fill, fill, "#FFFFFF")))
+                style.copy(tone = MessageTone.Dark, material = CardMaterial.Solid, assistantBubble = true,
+                    dark = style.dark.copy(assistant = card), light = style.light.copy(assistant = card))
             }
             vm.setDraft("开始")
             vm.send("Hydrion")
@@ -263,32 +274,58 @@ class FloatingChatChromeTest {
             timeline.performScrollToIndex(1)
             timeline.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, header.height + 180f * density) }
             screen.waitForIdle()
-            val root = screen.onRoot().captureToImage().asAndroidBitmap()
             val ink = Color.parseColor(fill)
             val timelineBounds = timeline.fetchSemanticsNode().boundsInRoot
             assertTrue("Transcript viewport reaches header and lower clearance", timelineBounds.top < header.bottom && timelineBounds.bottom > capsule.bottom)
-            val band = 3f * density
-            val nearLeft = capsule.left - 5f * density
-            val nearRight = capsule.right + 5f * density
-            assertPaint(root, nearLeft, capsule.center.y, band, ink, "left of composer")
-            assertPaint(root, nearRight, capsule.center.y, band, ink, "right of composer")
-            assertPaint(root, capsule.center.x, capsule.bottom + 3f * density, band, ink, "below composer")
-            assertPaint(root, header.center.x, header.bottom - 2f * density, 1.5f * density, ink, "under header capsules")
+            val gapX = if (left.center.x < title.center.x) (left.right + title.left) / 2
+                else (left.left + title.right) / 2
+            for (tone in listOf(MessageTone.Dark, MessageTone.Light)) {
+                screen.runOnIdle { styles.update { it.copy(tone = tone) } }
+                val bitmap = screen.onRoot().captureToImage().asAndroidBitmap()
+                fun pixel(x: Float, y: Float) = bitmap.getPixel(x.roundToInt(), y.roundToInt())
+                val bg = if (tone == MessageTone.Dark) Color.BLACK else Color.parseColor("#FAFAFB")
+                fun assertGradient(name: String, outer: Int, inner: Int) {
+                    // The red-green difference shrinks as the reply blends into either neutral background.
+                    fun chroma(color: Int) = Color.red(color) - Color.green(color)
+                    assertTrue("$tone $name retains some scrolling message at the outer sample", chroma(outer) > 0)
+                    assertTrue("$tone $name fades progressively toward the edge",
+                        chroma(outer) < chroma(inner) && chroma(inner) < chroma(ink))
+                    assertTrue("$tone $name fades toward the timeline theme",
+                        abs(Color.red(outer) - Color.red(bg)) < abs(Color.red(inner) - Color.red(bg)))
+                }
+                assertEquals("$tone middle of transcript", ink, pixel(timelineBounds.center.x, timelineBounds.center.y))
+                assertGradient("header gap", pixel(gapX, left.center.y), pixel(gapX, left.bottom))
+                fun assertShade(name: String, color: Int, expected: Float, tolerance: Float) {
+                    val chroma = Color.red(color) - Color.green(color)
+                    val shade = 1f - chroma.toFloat() / (Color.red(ink) - Color.green(ink))
+                    assertEquals("$tone $name", expected, shade, tolerance)
+                }
+                assertShade("below header", pixel(gapX, header.bottom + 12f * density), .39f, .08f)
+                assertEquals("$tone clears below header", ink, pixel(gapX, header.bottom + 58f * density))
+                for (x in listOf(capsule.left - 5f * density, capsule.right + 5f * density)) {
+                    assertEquals("$tone clear above composer", ink, pixel(x, capsule.top - 30f * density))
+                    assertShade("at composer top", pixel(x, capsule.top), .45f, .05f)
+                    assertShade("at composer bottom", pixel(x, capsule.bottom), .88f, .05f)
+                    assertGradient("beside the composer", pixel(x, capsule.bottom + 3f * density), pixel(x, capsule.center.y))
+                }
+                val chrome = Color.parseColor("#303030")
+                assertEquals("header remains above the fade", chrome, pixel(left.center.x, left.top + 7f * density))
+                assertEquals("composer remains above the fade", chrome, pixel(capsule.center.x, capsule.bottom - 6f * density))
+            }
+            screen.runOnIdle {
+                vm.editMessage(messages[1].id, "短回复")
+                vm.deleteMessage(messages[2].id)
+            }
+            val body = screen.onNodeWithTag("message-assistant-body", useUnmergedTree = true)
+                .performScrollTo().assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val resting = screen.onRoot().captureToImage().asAndroidBitmap()
+            assertEquals("resting short reply keeps its original fill", ink,
+                resting.getPixel(body.center.x.roundToInt(), body.center.y.roundToInt()))
         } finally {
             screen.runOnIdle {
                 styles.update { previousStyle }
                 vm.deleteConversation(conversationId)
             }
         }
-    }
-
-    private fun assertPaint(bitmap: Bitmap, x: Float, y: Float, radius: Float, color: Int, name: String) {
-        val area = ComposeRect(x - radius, y - radius, x + radius, y + radius)
-        val found = (area.top.roundToInt()..area.bottom.roundToInt()).any { row ->
-            (area.left.roundToInt()..area.right.roundToInt()).any { col ->
-                col in 0 until bitmap.width && row in 0 until bitmap.height && bitmap.getPixel(col, row) == color
-            }
-        }
-        assertTrue("Expected scrolling reply color $name at ($x, $y)", found)
     }
 }

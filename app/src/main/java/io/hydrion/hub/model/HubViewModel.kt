@@ -1,44 +1,107 @@
 package io.hydrion.hub.model
 
 import android.app.Application
+import io.hydrion.hub.timeline.PlainChatTimeline
+import io.hydrion.hub.ui.messages.MessageStyleStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.hydrion.hub.provider.DefaultManualSearchPort
+import io.hydrion.hub.provider.ManualSearchPort
+import io.hydrion.hub.provider.WebSearchStore
 import io.hydrion.hub.provider.ProviderStore
 import io.hydrion.hub.provider.responsesImageSources
-import io.hydrion.hub.provider.imageRequest
+import io.hydrion.hub.provider.LocalModelRequest
+import io.hydrion.hub.provider.imageInvocation
+import io.hydrion.hub.provider.prepareOfficialImageGeneration
+import io.hydrion.hub.runtime.ProotEnvironmentStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-class HubViewModel(app: Application) : AndroidViewModel(app) {
+internal enum class WorkspaceLoad { Reading, Ready, Unavailable }
+
+class HubViewModel internal constructor(app: Application, internal val timeline: PlainChatTimeline?, stream: ChatStream) : AndroidViewModel(app) {
+    internal constructor(app: Application, stream: ChatStream) : this(app, null, stream)
+    constructor(app: Application) : this(app, ChatTransports::stream)
+
     private val historyFile = HistoryFile(app)
-    private val writes = Channel<SavedWorkspace>(Channel.CONFLATED)
-    private var loaded = false
+    private val changes = HistoryChanges()
+    private val writes = Channel<Pair<Long, HistoryWrite>>(Channel.CONFLATED)
+    private val historyLock = Mutex()
+    @Volatile private var storageEpoch = 0L
+    private val load = MutableStateFlow(WorkspaceLoad.Reading)
+    internal val workspaceLoad = load.asStateFlow()
+    private val loaded get() = load.value == WorkspaceLoad.Ready
+    private val initialMediaScan = CompletableDeferred<Unit>()
     private var changedDuringLoad = false
     internal val providers = ProviderStore(app)
-    private val generation = ChatGenerationRepository({ providers.catalog.value }, providers::sessionKey,
-        app.contentResolver::responsesImageSources)
+    internal val webSearch = WebSearchStore(app)
+    internal val manualSearch: ManualSearchPort by lazy { DefaultManualSearchPort(app, webSearch) }
+    internal val environments by lazy { ProotEnvironmentStore(app) }
+    internal val appRestores = AppRestoreStore.current(app)
+    private val images = GeneratedImageStore(app)
+    internal val backups by lazy { LocalChatBackup(getApplication(), images) }
+    private val chatGeneration = ChatGenerationRepository({ providers.catalog.value }, providers::sessionKey, app::responsesImageSources, stream)
+    private val generation = ImageGenerationRepository(
+        chatGeneration,
+        ::prepareImage, OpenAiImagesTransport()::generate, images::saveBatch, images::discard
+    )
     private val mutableErrors = MutableStateFlow<Map<String, String>>(emptyMap())
     internal val errors = mutableErrors.asStateFlow()
     private val session = ConversationSession(viewModelScope, generation,
-        persist = { snapshot -> if (loaded) writes.trySend(snapshot) else changedDuringLoad = true },
-        onGenerationError = ::reportError)
+        persist = { snapshot -> if (loaded) writes.trySend(storageEpoch to changes.full(snapshot)) else changedDuringLoad = true },
+        newRoutes = providers::newThreadRoutes, showRoutes = providers::showRoutes,
+        allowSearch = { webSearch.settings.value.localEnabled }, onGenerationError = ::reportError,
+        describeAskFailure = { app.getString(it.label) },
+        checkpoint = { chat, reply ->
+            if (!loaded) changedDuringLoad = true
+            else changes.checkpoint(chat, reply)?.let { writes.trySend(storageEpoch to it) }
+        }, commitAnswers = ::commitAnswerHistory, textTimeline = timeline)
+    internal val translations = ReplyTranslations(viewModelScope, session, chatGeneration)
+    internal val questions get() = session.questions
     val state = session.state
+    internal fun contextMessages(chat: Conversation) = session.contextMessages(chat)
+    internal fun inputReading(chatId: String, row: Message?) = session.inputReading(chatId, row)
+    internal fun addAssistant(name: String) = loaded && session.addAssistant(name)
+    internal fun renameAssistant(id: String, name: String) = loaded && session.renameAssistant(id, name)
+    internal fun updateAssistant(id: String, name: String, avatar: String, prompt: String, route: RemoteModel?, contextLimit: Int? = null): Boolean {
+        val old = state.value.assistants.find { it.id == id } ?: return false
+        if (!loaded || (route != null && route != old.chatModel && providers.catalog.value.entries(Mode.Chat).none {
+                (m, p) -> p.id == route.providerId && m.id == route.modelId
+            })) return false
+        return session.updateAssistant(id, name, avatar, prompt, route, contextLimit)
+    }
+    internal fun setManualPanelTool(assistantId: String, tool: ManualPanelTool, enabled: Boolean) {
+        if (loaded) session.setManualPanelTool(assistantId, tool, enabled)
+    }
+    internal fun selectAssistant(id: String) { if (loaded) session.selectAssistant(id) }
     private val mutableNotice = MutableStateFlow<String?>(null)
     val notice = mutableNotice.asStateFlow()
 
     init {
+        val previousRoutes = providers.legacyRoutes()
+        providers.onModelPicked = session::selectModel
+        providers.onAssistantModelPicked = { route ->
+            state.value.assistants.find { it.id == state.value.current.assistantId }?.let {
+                updateAssistant(it.id, it.name, it.avatarText, it.systemPrompt, route, it.contextLimit)
+            }
+        }
+        providers.showRoutes(state.value.current.modelRoutes, null)
         // The single writer finishes queued atomic saves even if the Activity is closed.
         CoroutineScope(Dispatchers.IO).launch {
-            for (snapshot in writes) {
+            for ((epoch, snapshot) in writes) {
                 try {
-                    historyFile.save(snapshot)
+                    historyLock.withLock { if (epoch == storageEpoch) historyFile.write(snapshot) }
                 } catch (_: Exception) {
                     mutableNotice.value = "本地历史保存失败，请检查设备存储空间。"
                 }
@@ -47,14 +110,119 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val saved = withContext(Dispatchers.IO) { historyFile.load() }
-                session.restore(saved)
-                loaded = true
-                if (changedDuringLoad) writes.trySend(session.snapshot())
+                val scoped = saved.withLegacyModelRoutes(previousRoutes)
+                session.restore(scoped)
+                val recovered = saved.history.any { chat -> chat.messages.any { it.status.isActive } }
+                if (changedDuringLoad || scoped != saved || recovered) writes.trySend(storageEpoch to changes.full(session.snapshot()))
+                load.value = WorkspaceLoad.Ready
+                val retained = saved.imageReferences() + session.snapshot().imageReferences() +
+                    state.value.draft.attachments.mapNotNull { it.imageKey }
+                try {
+                    backups.pruneIfCurrent(retained, appRestores)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // The next startup can reclaim old images after history has been read successfully.
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
+                load.value = WorkspaceLoad.Unavailable
                 mutableNotice.value = "本地历史加载失败，本次会话仅在内存中保留。"
+            } finally { initialMediaScan.complete(Unit) }
+        }
+    }
+
+    private suspend fun commitAnswerHistory(): Boolean {
+        if (workspaceLoad.first { it != WorkspaceLoad.Reading } != WorkspaceLoad.Ready) return false
+        val epoch = storageEpoch
+        var retried = false
+        while (epoch == storageEpoch) {
+            val batch = changes.latest ?: return false
+            try {
+                if (withContext(Dispatchers.IO) {
+                    historyLock.withLock { epoch == storageEpoch && historyFile.write(batch) }
+                }) return true
+                // A concurrent full save (for example a draft edit) includes the receipt too.
+                if (changes.latest === batch) return false
+            } catch (_: java.io.IOException) {
+                if (retried) return false
+                retried = true
             }
+        }
+        return false
+    }
+
+    internal fun backupSnapshot(): SavedWorkspace {
+        check(loaded)
+        return session.snapshot(includeUnsent = true)
+    }
+
+    internal fun appBackupSettings() = AppBackupSettings(providers.backupCatalog().portableCatalog(),
+        MessageStyleStore.shared(getApplication()).style.value)
+
+    internal suspend fun replaceFromAppBackup(preview: InspectedChatArchive) {
+        initialMediaScan.await()
+        val settings = requireNotNull(preview.settings)
+        val before = backupSnapshot()
+        check(before.history.none { c -> c.messages.any { it.status.isActive } })
+        val oldSettings = appBackupSettings()
+        withContext(Dispatchers.IO) {
+            appRestores.reclaim(getApplication())
+            check(!appRestores.pendingRestart())
+            val dest = appRestores.stage()
+            val scratch = backups.workDirectory()
+            try {
+                // The rollback ZIP owns its media, even if the old generated files are later pruned.
+                val rollback = backups.export(scratch, before, oldSettings)
+                rollback.inputStream().use { backups.inspect(scratch, it, application = true) }
+                backups.withMedia(preview) { incoming ->
+                    appRestores.prepare(dest, incoming, settings, rollback)
+                    withContext(Dispatchers.Main.immediate) {
+                        check(backupSnapshot() == before && appBackupSettings() == oldSettings)
+                        appRestores.publish(dest)
+                    }
+                }
+            } finally {
+                dest.deleteRecursively()
+                scratch.deleteRecursively()
+            }
+        }
+    }
+
+    internal suspend fun applyBackup(preview: InspectedChatArchive) {
+        initialMediaScan.await()
+        val before = backupSnapshot()
+        val legacyRoutes = providers.legacyRoutes()
+        mergeBackup(before, preview.workspace.withLegacyModelRoutes(legacyRoutes)) // Fail on collisions before publishing any files.
+        withContext(Dispatchers.IO) {
+            var rollback: java.io.File? = null
+            try {
+                backups.withMedia(preview, beforeWrite = { incoming ->
+                    rollback = backups.stageRollback(before, mergeBackup(before, incoming.withLegacyModelRoutes(legacyRoutes)))
+                }) { incoming -> commitBackup(before, mergeBackup(before, incoming.withLegacyModelRoutes(legacyRoutes)), requireNotNull(rollback)) }
+            } finally { rollback?.delete() }
+        }
+    }
+
+    internal suspend fun undoBackup() {
+        val (before, after) = withContext(Dispatchers.IO) { backups.rollbackPoint() }
+        check(backupSnapshot() == after)
+        withContext(Dispatchers.IO) { commitBackup(after, before, rollback = null) }
+    }
+
+    private suspend fun commitBackup(before: SavedWorkspace, after: SavedWorkspace, rollback: java.io.File?) {
+        historyLock.withLock {
+            val staged = stageBackupHistory(historyFile.path, after)
+            try {
+                withContext(Dispatchers.Main.immediate) {
+                    check(loaded && session.snapshot(includeUnsent = true) == before)
+                    rollback?.let(backups::publishRollback)
+                    publishBackupFile(staged, historyFile.path)
+                    storageEpoch++
+                    session.adoptBackup(after)
+                }
+            } finally { staged.delete() }
         }
     }
 
@@ -67,13 +235,36 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun openConversation(id: String) = session.openConversation(id)
     fun setMode(mode: Mode) = session.setMode(mode)
+    internal fun setPanelActionsDenied(chatId: String, denied: Boolean) {
+        if (loaded) session.setPanelActionsDenied(chatId, denied)
+    }
+
+    internal suspend fun bindEnvironment(conversationId: String, environmentId: String?) {
+        if (environmentId != null) requireNotNull(environments.getEnvironment(environmentId)) { "环境已不存在。" }
+        withContext(Dispatchers.Main.immediate) { session.bindEnvironment(conversationId, environmentId) }
+    }
     fun rename(id: String, title: String) = session.rename(id, title)
+    internal fun hasDrawerDraft(id: String) = session.hasDraft(id)
+    internal fun copyAssistant(id: String, name: String) = loaded && session.copyAssistant(id, name)
+    internal fun groupAssistant(id: String, group: String) = loaded && session.groupAssistant(id, group)
+    internal fun canRemoveAssistant(id: String) = loaded && session.canRemoveAssistant(id)
+    internal fun removeEmptyAssistant(id: String) { if (loaded) session.removeEmptyAssistant(id) }
+    internal fun setArchived(id: String, archived: Boolean) { if (loaded) session.setArchived(id, archived) }
+    internal fun setPinned(ids: Set<String>, pinned: Boolean) { if (loaded) session.setPinned(ids, pinned) }
+    internal fun moveConversations(ids: Set<String>, target: String) { if (loaded) session.moveConversations(ids, target) }
+    internal fun duplicateConversation(id: String, title: String) { if (loaded) session.duplicateConversation(id, title) }
+    internal fun deleteConversations(ids: Set<String>) {
+        if (!loaded) return
+        session.deleteConversations(ids)
+        mutableErrors.update { it - ids }
+    }
     fun togglePin(id: String) = session.togglePin(id)
     fun deleteConversation(id: String) {
         session.deleteConversation(id)
         clearError(id)
     }
     fun setDraft(text: String) = session.setDraft(text)
+    internal fun restoreModelPickerDraft(id: String, draft: Draft) = session.restoreModelPickerDraft(id, draft)
     fun setSearch(value: String) = session.setSearch(value)
     fun setImageTool(value: String) = session.setImageTool(value)
     fun addAttachment(attachment: Attachment) = session.addAttachment(attachment)
@@ -81,24 +272,61 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     fun referenceImage(imageKey: String, width: Int? = null, height: Int? = null) =
         session.referenceImage(imageKey, width, height)
     fun send(model: String, parameters: Map<String, String> = emptyMap(), search: String? = null,
-             imageTool: String? = null, image: ImageInvocation? = null, remoteModel: RemoteModel? = null) {
+             imageTool: String? = null, image: ImageInvocation? = null, remoteModel: RemoteModel? = null,
+             restoreDraftOnError: Boolean = false) {
         clearError(state.value.current.id)
-        session.send(model, parameters, search, imageTool, image, remoteModel)
+        session.send(model, parameters, search, imageTool, image, remoteModel, restoreDraftOnError)
     }
     fun stop() = session.stop()
     fun editMessage(id: String, text: String) = session.editMessage(id, text)
+    internal fun forkMessage(id: String) = session.forkMessage(id)
+    internal fun continueEditedReply(chatId: String, source: Message, text: String, model: String,
+        parameters: Map<String, String>, route: RemoteModel?) = session.continueEditedReply(chatId, source, text, model, parameters, route)
+    internal fun forkEditedMessage(
+        chatId: String, messageId: String, text: String, title: String,
+        model: String, parameters: Map<String, String>, image: ImageInvocation?, remoteModel: RemoteModel?,
+    ) = session.forkEditedMessage(chatId, messageId, text, title, model, parameters, image, remoteModel)
+
+    internal fun setContextStart(id: String?) = session.setContextStart(id)
+    internal fun chooseMessageVersion(id: String, ordinal: Int) = session.chooseMessageVersion(id, ordinal)
+    internal fun deleteSelectedVersions(chatId: String, ids: Set<String>, allVersions: Boolean) =
+        session.deleteSelectedVersions(chatId, ids, allVersions)
+    internal fun deleteChatVersion(id: String, otherVersions: Boolean = false, expectedGroup: MessageVersions? = null) =
+        session.deleteChatVersion(id, otherVersions, expectedGroup)
+    internal fun deleteChatMessage(id: String) {
+        if (state.value.current.mode == Mode.Chat && !state.value.isGenerating) session.deleteMessage(id)
+    }
     fun deleteMessage(id: String) = session.deleteMessage(id)
     fun regenerate(id: String) {
         clearError(state.value.current.id)
-        session.regenerate(id) { prompt, parentImageLimit ->
-            val request = providers.catalog.value.imageRequest(prompt, parentImageLimit)
-            ImageInvocation(request.model, request.parameters)
-        }
+        session.regenerate(id, ::validateImage, ::resolveRetryImage)
     }
+
+    private fun resolveRetryImage(prompt: String, parentImageLimit: Int?) =
+        providers.catalog.value.imageInvocation(prompt, parentImageLimit)
+
+    internal fun validateImage(image: ImageInvocation, prompt: String, attachments: List<Attachment>) {
+        if (image.remoteModel != null) prepareImage(image, prompt, attachments)
+    }
+
+    private fun prepareImage(image: ImageInvocation, prompt: String, attachments: List<Attachment>): LocalModelRequest {
+        require(attachments.isEmpty()) { IMAGE_TEXT_ONLY }
+        return providers.catalog.value.prepareOfficialImageGeneration(requireNotNull(image.remoteModel), prompt,
+            image.parameters, providers::sessionKey)
+    }
+
     fun preparePrompt(id: String) = session.preparePrompt(id)
 
     override fun onCleared() {
         writes.close()
         super.onCleared()
     }
+}
+
+private fun SavedWorkspace.imageReferences(): Set<String> = buildSet {
+    for (conversation in history) for (message in conversation.allStoredMessages()) {
+        addAll(message.imageKeys)
+        message.attachments.mapNotNullTo(this) { it.imageKey }
+    }
+    drafts.values.forEach { draft -> draft.attachments.mapNotNullTo(this) { it.imageKey } }
 }

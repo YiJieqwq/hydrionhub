@@ -3,16 +3,37 @@ package io.hydrion.hub.ui.messages
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MessageStyleTest {
+    @Test fun choosingAnUnchangedPresetSurvivesReloadOnlyForItsToneAndResetReturnsToAutomatic() {
+        val fresh = MessageStyle()
+        val otherSettings = fresh.copy(assistantBubble = true)
+        assertTrue(readMessageStyle(otherSettings.toPreferences()).usesAutomaticUserTint)
+        val selected = fresh.withPalette(MessageTone.Dark, fresh.dark, userSelected = true)
+        val persisted = readMessageStyle(selected.toPreferences())
+        assertFalse(persisted.usesAutomaticUserTint)
+        assertTrue(persisted.copy(tone = MessageTone.Light).usesAutomaticUserTint)
+        assertEquals(fresh, readMessageStyle(fresh.toPreferences(), fallback = persisted))
+    }
+
     @Test fun firstInstallUsesRequestedDarkPaletteWithoutAnAssistantBubble() {
         val restored = readMessageStyle(emptyMap<String, String>())
         assertEquals(MessageTone.Dark, restored.tone)
         assertEquals(CardMaterial.Solid, restored.material)
         assertFalse(restored.assistantBubble)
+        assertFalse(restored.colorCodeReasoningEffort)
         assertEquals(MessageCardStyle("#242628", "#3B3F44", "#FFFFFF"), restored.palette.assistant)
         assertEquals(MessageCardStyle("#020562", "#030776", "#D3F0FF"), restored.palette.user)
+    }
+
+    @Test fun aMissingReasoningEffortChoiceKeepsTheRestOfAnOlderAppearance() {
+        val oldStyle = MessageStyle(tone = MessageTone.Light, material = CardMaterial.Frosted, assistantBubble = true)
+        val oldFields = oldStyle.toPreferences() - "colorCodeReasoningEffort"
+        assertEquals(oldStyle, readMessageStyle(oldFields))
+        val optedIn = oldStyle.copy(colorCodeReasoningEffort = true)
+        assertEquals(optedIn, readMessageStyle(optedIn.toPreferences()))
     }
 
     @Test fun eachToneAndRoleSurvivesRoundTripIndependently() {
