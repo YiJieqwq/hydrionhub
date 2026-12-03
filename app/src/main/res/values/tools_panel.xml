@@ -25,7 +25,7 @@
     <string name="panel_calendar">Look up calendar events</string>
     <string name="panel_browser">Browser</string>
     <string name="panel_mcp">MCP</string>
-    <string name="panel_mcp_manage">Manage servers</string>
+    <string name="panel_mcp_manage">Manage MCP servers</string>
     <string name="panel_no_servers">No configured servers</string>
     <string name="panel_untrusted">Trust this server in management first.</string>
     <string name="panel_manual_only">%1$d of %2$d local tools enabled</string>
@@ -85,4 +85,6 @@
     <string name="ask_receipt_acknowledged">Answer recorded · follow-up acknowledged</string>
     <string name="ask_receipt_save_failed">Could not save the answer. The follow-up was stopped.</string>
     <string name="panel_open_image_tools">Open toolbox</string>
+    <string name="panel_agent_tools">Agent Tools</string>
+    <string name="panel_manage_skills">Manage skills</string>
 </resources>

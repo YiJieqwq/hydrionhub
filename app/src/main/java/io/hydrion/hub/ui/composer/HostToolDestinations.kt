@@ -42,6 +42,7 @@ import io.hydrion.hub.runtime.ProotPreparation
 import io.hydrion.hub.runtime.WorkspaceEntry
 import io.hydrion.hub.runtime.WorkspaceFileTarget
 import io.hydrion.hub.ui.settings.ContainerSettings
+import io.hydrion.hub.ui.settings.SkillSettings
 import io.hydrion.hub.ui.settings.McpSettings
 import io.hydrion.hub.ui.settings.runtimeUnavailableLabel
 import java.text.DateFormat
@@ -65,6 +66,9 @@ internal fun HostToolDestination(page: HostToolPage, vm: HubViewModel, chat: Con
     } ?: true)
     when (page) {
         HostToolPage.Settings -> PanelWindow(close) { ContainerSettings(vm, close) }
+        HostToolPage.Skills -> PanelWindow(close) {
+            ModelSettingsFrame(title, close) { SkillSettings(vm, close, ownerId = chat.assistantId) }
+        }
         HostToolPage.Mcp -> PanelWindow(close) {
             ModelSettingsFrame(title, close) { McpSettings(vm, close, ownerId = chat.assistantId) }
         }

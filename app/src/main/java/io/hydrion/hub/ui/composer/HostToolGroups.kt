@@ -36,7 +36,8 @@ internal enum class HostToolPage(@StringRes val label: Int, val manualTool: Manu
     Environment(R.string.panel_environment), Settings(R.string.env_edit), Files(R.string.panel_files),
     Terminal(R.string.panel_terminal), Path(R.string.panel_path), Info(R.string.panel_info), Permissions(R.string.panel_policy),
     Time(R.string.panel_time, ManualPanelTool.Time), AskUser(R.string.panel_ask_user, ManualPanelTool.AskUser), Create(R.string.panel_create, ManualPanelTool.CreateEvent),
-    Calendar(R.string.panel_calendar, ManualPanelTool.ViewCalendar), Browser(R.string.panel_browser, ManualPanelTool.Browser), Mcp(R.string.panel_mcp_manage)
+    Calendar(R.string.panel_calendar, ManualPanelTool.ViewCalendar), Browser(R.string.panel_browser, ManualPanelTool.Browser),
+    Skills(R.string.panel_manage_skills), Mcp(R.string.panel_mcp_manage)
 }
 
 @Composable
@@ -125,15 +126,14 @@ internal fun HostToolGroups(vm: HubViewModel, query: String, legacyMatches: Bool
         }
     }
     val mcpTitle = stringResource(R.string.panel_mcp)
-    val manageTitle = stringResource(R.string.panel_mcp_manage)
     val servers = mcp?.getOrNull()?.servers.orEmpty()
     val serverMatches = matchingToolChoices(query, mcpTitle, servers) { it.definition.name }
-    val showManage = matchingToolChoices(query, mcpTitle, listOf(manageTitle)) { it }.isNotEmpty()
-    val mcpVisible = serverMatches.isNotEmpty() || showManage
+    val showMcpGroup = matchingToolChoices(query, mcpTitle, listOf(mcpTitle)) { it }.isNotEmpty()
+    val mcpVisible = serverMatches.isNotEmpty() || showMcpGroup
     val serverCount = if (mcp?.isSuccess == true) "${servers.count { it.canTest }}/${servers.size}" else "—"
     PanelSection("mcp", mcpTitle, serverCount, mcpVisible, true, query.isNotEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (showManage && servers.isEmpty()) {
+            if (servers.isEmpty()) {
                 val status = when {
                     mcp == null -> R.string.panel_loading
                     mcp.isFailure -> R.string.feature_unavailable
@@ -176,12 +176,24 @@ internal fun HostToolGroups(vm: HubViewModel, query: String, legacyMatches: Bool
                 }
             }
             if (saveError) Text(stringResource(R.string.runtime_error), color = MaterialTheme.colorScheme.error)
-            if (showManage) PanelToolRow(manageTitle, R.drawable.lucide_settings2, enabled = canUse, id = "Mcp",
-                value = state.assistants.find { it.id == chat.assistantId }?.name) { show(HostToolPage.Mcp) }
+        }
+    }
+    val agentToolsTitle = stringResource(R.string.panel_agent_tools)
+    val management = matchingEntries(query, agentToolsTitle, listOf(
+        Entry(HostToolPage.Skills, R.drawable.lucide_wand_sparkles),
+        Entry(HostToolPage.Mcp, R.drawable.lucide_settings2)
+    ))
+    PanelSection("agent-tools", agentToolsTitle, "", management.isNotEmpty(), true, !browsing) {
+        val ownerName = state.assistants.find { it.id == chat.assistantId }?.name
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (entry in management) {
+                PanelToolRow(stringResource(entry.page.label), entry.icon, enabled = canUse, id = entry.page.name,
+                    value = ownerName) { show(entry.page) }
+            }
         }
     }
     val workVisible = WorkspaceEnvironmentDetails(vm, query)
-    if (!legacyMatches && !workVisible && local.isEmpty() && !mcpVisible) {
+    if (!legacyMatches && !workVisible && local.isEmpty() && !mcpVisible && management.isEmpty()) {
         Text(stringResource(R.string.chat_tools_empty), Modifier.fillMaxWidth().testTag("chat-tools-empty")
             .semantics { liveRegion = LiveRegionMode.Polite }.padding(8.dp), style = MaterialTheme.typography.bodyMedium)
     }

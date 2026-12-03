@@ -25,7 +25,7 @@
     <string name="panel_calendar">查询日程</string>
     <string name="panel_browser">浏览器</string>
     <string name="panel_mcp">MCP</string>
-    <string name="panel_mcp_manage">管理服务器</string>
+    <string name="panel_mcp_manage">管理 MCP 服务器</string>
     <string name="panel_no_servers">暂无已配置服务器</string>
     <string name="panel_untrusted">请先在管理页确认信任。</string>
     <string name="panel_manual_only">本地工具已启用 %1$d 项，共 %2$d 项</string>
@@ -85,4 +85,6 @@
     <string name="ask_receipt_acknowledged">回答已记录 · 后续请求已获响应</string>
     <string name="ask_receipt_save_failed">回答保存失败，后续请求已停止。</string>
     <string name="panel_open_image_tools">打开工具箱</string>
+    <string name="panel_agent_tools">智能体工具</string>
+    <string name="panel_manage_skills">管理技能</string>
 </resources>

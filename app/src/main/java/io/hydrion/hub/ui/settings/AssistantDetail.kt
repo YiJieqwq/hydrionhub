@@ -36,9 +36,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.hydrion.hub.R
 import io.hydrion.hub.model.*
 import io.hydrion.hub.provider.ModelCatalog
-import io.hydrion.hub.provider.ModelSettingsFrame
-import io.hydrion.hub.provider.ModelSettingsRow
-import io.hydrion.hub.ui.composer.PanelWindow
 import io.hydrion.hub.provider.ModelSelectionSheet
 import io.hydrion.hub.provider.route
 import io.hydrion.hub.ui.sidebar.AssistantAvatar
@@ -67,38 +64,9 @@ internal fun AssistantDetail(vm: HubViewModel, id: String, initialTab: Assistant
         }, close = close, initialTab = initialTab, openAtContextLimit = openAtContextLimit, onThreadContext = onThreadContext) { tab ->
             when (tab) {
                 AssistantTab.Memory -> MemorySettings(vm, close, id)
-                AssistantTab.Custom -> AssistantCustomSettings(vm, id)
+                AssistantTab.Custom -> Text(stringResource(R.string.agent_custom_request_scope),
+                    Modifier.fillMaxWidth().padding(16.dp), style = MaterialTheme.typography.bodyMedium)
                 else -> error("Unexpected assistant tool tab")
-            }
-        }
-    }
-}
-
-private enum class AgentExtension(val title: Int, val icon: Int) {
-    Skills(R.string.settings_skill, R.drawable.lucide_wand_sparkles),
-    Mcp(R.string.settings_mcp, R.drawable.lucide_server)
-}
-
-@Composable
-private fun AssistantCustomSettings(vm: HubViewModel, ownerId: String) {
-    var editing by rememberSaveable { mutableStateOf<AgentExtension?>(null) }
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        DetailCard {
-            for (extension in AgentExtension.entries) {
-                ModelSettingsRow(stringResource(extension.title), { editing = extension }, leading = {
-                    Icon(painterResource(extension.icon), null, Modifier.size(20.dp))
-                })
-            }
-        }
-    }
-    editing?.let { extension ->
-        val back = { editing = null }
-        PanelWindow(back) {
-            ModelSettingsFrame(stringResource(extension.title), back) {
-                when (extension) {
-                    AgentExtension.Skills -> SkillSettings(vm, back, ownerId)
-                    AgentExtension.Mcp -> McpSettings(vm, back, ownerId)
-                }
             }
         }
     }

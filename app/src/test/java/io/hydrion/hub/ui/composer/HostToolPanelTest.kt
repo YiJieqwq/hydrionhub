@@ -28,6 +28,8 @@ import io.hydrion.hub.ui.contextBack
 import io.hydrion.hub.ui.assertChatTextStyle
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.R
+import io.hydrion.hub.localtools.SkillDocument
+import io.hydrion.hub.localtools.skillFile
 import io.hydrion.hub.localtools.NoteType
 import io.hydrion.hub.localtools.memoryFile
 import io.hydrion.hub.localtools.McpDefinition
@@ -203,6 +205,12 @@ class HostToolPanelTest {
                 memoryFile(noteFiles, owner).update { it.copy(enabled = true).save(null, note, NoteType.Workflow) }
             }
         }
+        runBlocking {
+            for ((owner, name) in listOf(chat.assistantId to "garden-skill", defaultId to "default-skill")) {
+                val skill = SkillDocument.parse("---\nname: $name\ndescription: Local fixture\n---\nSample text.")
+                skillFile(noteFiles, owner).update { it.install(skill, null) }
+            }
+        }
         screen.onNodeWithTag("conversation-chip").performClick()
         screen.onNodeWithTag("thread-agent-configuration").performClick()
         screen.onNode(config).assertIsDisplayed()
@@ -229,16 +237,33 @@ class HostToolPanelTest {
         screen.onNode(tab and hasText(tabs[1])).performClick().assertIsSelected()
         screen.onNodeWithTag("assistant-system-prompt").assertIsDisplayed()
         screen.onNode(tab and hasText(tabs[3])).performClick().assertIsSelected()
-        fun extension(title: Int) = screen.onNode(hasText(label(title)) and hasClickAction() and hasAnyAncestor(config))
+        screen.onNodeWithText(label(R.string.agent_custom_request_scope)).assertIsDisplayed()
+        for (title in listOf(R.string.settings_skill, R.string.settings_mcp)) {
+            screen.onNode(hasText(label(title)) and hasAnyAncestor(config)).assertDoesNotExist()
+        }
+        leaveAgent()
+        screen.onNode(hasContentDescription("消息输入框") and hasSetTextAction()).assertTextContains("Panel draft")
+        open()
+        val heading = SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
+        screen.onNode(heading and hasText(label(R.string.panel_agent_context))).assertIsDisplayed()
+        screen.onNode(heading and hasText(label(R.string.panel_agent_permissions))).performScrollTo().assertIsDisplayed()
+        screen.onNodeWithText(panelTitle).assertIsDisplayed()
         fun closeExtension() = screen.onNode(hasContentDescription(label(R.string.settings_back)) and
-            hasAnyAncestor(isDialog()) and !hasAnyAncestor(config)).performClick()
-        extension(R.string.settings_skill).performClick()
+            hasAnyAncestor(isDialog())).performClick()
+        val toolGroup = hasAnyAncestor(hasTestTag("chat-tools-section:agent-tools"))
+        for (id in listOf("Skills", "Mcp")) {
+            screen.onAllNodesWithTag("panel-action:$id").assertCountEquals(1)
+            act(id).assert(toolGroup).assertTextContains("Garden agent")
+        }
+        tap("Skills")
+        waitForText("garden-skill")
+        screen.onNodeWithText("default-skill").assertDoesNotExist()
         waitForText(label(R.string.skill_paste))
         screen.onNodeWithText(label(R.string.skill_paste)).performClick()
         screen.onNodeWithText("SKILL.md").assertIsDisplayed()
         screen.onNodeWithText(label(R.string.settings_cancel)).performClick()
         closeExtension()
-        extension(R.string.settings_mcp).performClick()
+        tap("Mcp")
         waitForText(label(R.string.mcp_add_fixture))
         screen.onNodeWithText(label(R.string.mcp_add_fixture)).performClick()
         waitForText(label(R.string.mcp_fixture))
@@ -249,14 +274,6 @@ class HostToolPanelTest {
             assertTrue(mcpFile(noteFiles, defaultId).read().servers.isEmpty())
         }
         closeExtension()
-        screen.onNode(tab and hasText(tabs[3])).assertIsSelected()
-        leaveAgent()
-        screen.onNode(hasContentDescription("消息输入框") and hasSetTextAction()).assertTextContains("Panel draft")
-        open()
-        val heading = SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
-        screen.onNode(heading and hasText(label(R.string.panel_agent_context))).assertIsDisplayed()
-        screen.onNode(heading and hasText(label(R.string.panel_agent_permissions))).performScrollTo().assertIsDisplayed()
-        screen.onNodeWithText(panelTitle).assertIsDisplayed()
         act("InteractionContext").performScrollTo()
         assertTrue(act("InteractionContext").getUnclippedBoundsInRoot().top < act("PersistentMemory").getUnclippedBoundsInRoot().top)
         act("PersistentMemory").performScrollTo().assertTextContains(label(R.string.panel_persistent_memory_detail))

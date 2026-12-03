@@ -15,4 +15,5 @@
     <string name="assistant_limit">Limit chat context</string>
     <string name="assistant_limit_range">Latest messages per request (1–4096)</string>
     <string name="agent_thread_context">Current thread context usage</string>
+    <string name="agent_custom_request_scope">Configure custom requests in the provider or model settings. Agent-specific request overrides are unavailable.</string>
 </resources>

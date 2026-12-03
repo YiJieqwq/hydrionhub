@@ -15,4 +15,5 @@
     <string name="assistant_limit">限制上下文消息数</string>
     <string name="assistant_limit_range">每次请求携带的最近消息条数（1–4096）</string>
     <string name="agent_thread_context">当前线程上下文用量</string>
+    <string name="agent_custom_request_scope">自定义请求可在供应商或模型设置中配置。当前不支持为单个智能体覆盖请求参数。</string>
 </resources>
