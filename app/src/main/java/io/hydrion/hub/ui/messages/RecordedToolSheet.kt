@@ -105,7 +105,7 @@ private fun RecordHeader(title: String, exit: Int?, close: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         SelectionContainer(Modifier.weight(1f)) {
             Text(title, Modifier.semantics { heading() }, fontSize = 15.sp, lineHeight = 18.sp,
-                letterSpacing = 0.sp, fontWeight = FontWeight.Medium)
+                letterSpacing = 0.sp, fontWeight = LocalChatStrongWeight.current ?: FontWeight.Medium)
         }
         exit?.let { ShellExitLabel(it) }
         IconButton(onClick = close) { Icon(Icons.Outlined.Close, stringResource(R.string.turn_close_details)) }

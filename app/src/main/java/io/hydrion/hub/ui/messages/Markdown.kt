@@ -58,7 +58,8 @@ internal fun highlighted(value: String, query: String): AnnotatedString {
 internal fun richText(value: String, query: String, chat: Boolean, inlineCode: SpanStyle = SpanStyle(fontSize = if (chat) .86.em else TextUnit.Unspecified)): AnnotatedString {
     val colors = MaterialTheme.colorScheme
     val style = LocalMessageStyle.current.renderPalette.assistant
-    return remember(value, query, colors, style, chat, inlineCode) {
+    val strong = LocalChatStrongWeight.current ?: FontWeight.Bold
+    return remember(value, query, colors, style, chat, inlineCode, strong) {
         buildAnnotatedString {
             var start = 0
             for (match in inlineMarkdown.findAll(value)) {
@@ -71,7 +72,7 @@ internal fun richText(value: String, query: String, chat: Boolean, inlineCode: S
                         background = style.background.messageColor(), color = style.text.messageColor()
                     )) { append(label) }
                     token.startsWith("**") || token.startsWith("__") ->
-                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(label) }
+                        withStyle(SpanStyle(fontWeight = strong)) { append(label) }
                     token.startsWith("~~") -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
                         append(label)
                     }
@@ -166,7 +167,7 @@ private fun MarkdownPart(block: MarkdownBlock, rich: RichFragment?, images: Map<
             val style = if (chat) body.copy(fontSize = body.fontSize * headingScales[block.level - 1],
                 lineHeight = headingLeads[block.level - 1].em) else if (block.level < 3)
                 MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium
-            val weight = if (!chat) FontWeight.SemiBold else if (block.level <= 3) FontWeight.Medium else FontWeight.Normal
+            val weight = LocalChatStrongWeight.current ?: if (!chat) FontWeight.SemiBold else if (block.level <= 3) FontWeight.Medium else FontWeight.Normal
             if (rich == null) Text(richText(block.value, query, chat), style = style, fontWeight = weight)
             else RichBlock(rich, block, images, query, style.copy(fontWeight = weight))
         }

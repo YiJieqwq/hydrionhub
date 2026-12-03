@@ -48,7 +48,7 @@ internal fun RichBlock(fragment: RichFragment, block: MarkdownBlock, images: Map
                 for ((rowIndex, row) in fragment.rows.withIndex()) {
                     Row {
                         for (cell in row) Box(Modifier.width(width).padding(horizontal = 6.dp, vertical = 4.dp)) {
-                            RichLine(cell, query, if (rowIndex == 0) style.copy(fontWeight = FontWeight.SemiBold) else style, images)
+                            RichLine(cell, query, if (rowIndex == 0) style.copy(fontWeight = LocalChatStrongWeight.current ?: FontWeight.SemiBold) else style, images)
                         }
                     }
                     HorizontalDivider(Modifier.width(width * row.size))

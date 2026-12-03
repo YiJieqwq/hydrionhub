@@ -101,7 +101,7 @@ private fun SheetAction(id: Int, @DrawableRes icon: Int, enabled: Boolean = true
         val color = (if (destructive) colors.error else colors.onSurface).copy(alpha = if (enabled) 1f else .38f)
         Icon(painterResource(icon), null, Modifier.size(20.dp), tint = color)
         Text(stringResource(id), color = color, fontSize = 15.sp, lineHeight = 18.75.sp,
-            letterSpacing = 0.sp, fontWeight = FontWeight.Normal)
+            letterSpacing = 0.sp, fontWeight = MaterialTheme.typography.labelLarge.fontWeight)
     }
 }
 
@@ -192,7 +192,7 @@ private fun AssistantReplyEditor(msg: Message, chat: Conversation, vm: HubViewMo
                     }
                 }) { Text(stringResource(R.string.turn_save_continue)) }
                 Text(stringResource(R.string.turn_edit), Modifier.weight(1f), textAlign = TextAlign.Center,
-                    fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                    fontSize = 18.sp, fontWeight = LocalChatStrongWeight.current ?: FontWeight.Medium)
                 TextButton(enabled = valid, onClick = {
                     if (vm.state.value.current == chat && vm.editMessage(msg.id, text)) close()
                 }) { Text(stringResource(R.string.settings_save)) }
@@ -292,7 +292,7 @@ internal fun ChatTurnOverlay(msg: Message, chat: Conversation, vm: HubViewModel,
                     IconButton(onClick = { copySource(msg.text) }) {
                         Icon(painterResource(R.drawable.lucide_code), stringResource(R.string.turn_copy_markdown_source), Modifier.size(20.dp))
                     }
-                    Text(stringResource(R.string.turn_select_copy), fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                    Text(stringResource(R.string.turn_select_copy), fontSize = 18.sp, fontWeight = LocalChatStrongWeight.current ?: FontWeight.Medium)
                     TextButton(onClick = { copyAll(msg.text) }) { Text(stringResource(R.string.turn_copy_all)) }
                 }
                 Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 8.dp)) {

@@ -1472,7 +1472,16 @@ class ComposerPanelJourneyTest {
     @Test @Config(qualifiers = "en-rUS-w320dp-h800dp-night-xxhdpi")
     fun astraLabelWithAParkedDraftOnNarrowScreens() = checkAstraComposer(raised = false)
 
-    private fun checkAstraComposer(raised: Boolean) {
+    @Test @Config(qualifiers = "en-rUS-w393dp-h851dp-night-xxhdpi")
+    fun astraLabelWithASingleCharacterParkedDraft() = checkAstraComposer(raised = false, message = "好")
+
+    @Test @Config(qualifiers = "en-rUS-w375dp-h812dp-night-xxhdpi")
+    fun astraLabelFitsOnAStandardParkedComposer() = checkAstraComposer(raised = false, message = "1")
+
+    @Test @Config(qualifiers = "en-rUS-w360dp-h800dp-night-xxhdpi")
+    fun astraLabelOnASmallerParkedComposer() = checkAstraComposer(raised = false, message = "好")
+
+    private fun checkAstraComposer(raised: Boolean, message: String = draft) {
         val name = "6.2 Astra"
         val level = "Medium"
         val model = ProviderModel("astra", name, listOf(Capability("effort", "Effort", listOf("Low", level, "High"))))
@@ -1480,13 +1489,20 @@ class ComposerPanelJourneyTest {
         ui.runOnIdle {
             vm.providers.save(provider, "", null)
             vm.providers.configure(Mode.Chat, RemoteModel(provider.id, model.id), mapOf("effort" to level))
-            vm.setDraft(if (raised) "" else draft)
+            vm.setDraft("")
         }
+        val empty = editor.assertIsNotFocused().fetchSemanticsNode().config
+        assertEquals("", empty[SemanticsProperties.EditableText].text)
+        ui.onNodeWithText("Message HydrionHub", useUnmergedTree = true).assertIsDisplayed()
+        tag("chat-model-trigger").assertDoesNotExist()
         if (raised) {
             editor.performClick()
             keyboard(260)
             editor.assertIsFocused()
-        } else editor.assertIsNotFocused().assertTextEquals(draft)
+        } else {
+            ui.runOnIdle { vm.setDraft(message) }
+            editor.assertIsNotFocused().assertTextEquals(message)
+        }
         fun layout(node: SemanticsNodeInteraction): TextLayoutResult {
             val result = mutableListOf<TextLayoutResult>()
             node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(result) }
@@ -1507,14 +1523,11 @@ class ComposerPanelJourneyTest {
         val effort = source(level)
         val titleLayout = layout(title)
         val effortLayout = layout(effort)
-        assertEquals(15.sp, titleLayout.layoutInput.style.fontSize)
-        assertEquals(FontWeight(450), titleLayout.layoutInput.style.fontWeight)
-        assertEquals(15.sp, effortLayout.layoutInput.style.fontSize)
-        assertEquals(FontWeight(350), effortLayout.layoutInput.style.fontWeight)
-        if (raised) {
-            assertFalse(titleLayout.isLineEllipsized(0))
-            assertFalse(effortLayout.isLineEllipsized(0))
-        }
+        assertEquals(14.sp, titleLayout.layoutInput.style.fontSize)
+        assertEquals(FontWeight(475), titleLayout.layoutInput.style.fontWeight)
+        assertEquals(14.sp, effortLayout.layoutInput.style.fontSize)
+        assertEquals(FontWeight(475), effortLayout.layoutInput.style.fontWeight)
+        val screenWidth = ui.activity.resources.configuration.screenWidthDp
         val density = ui.density.density
         val root = ui.onRoot().fetchSemanticsNode().boundsInRoot
         val inset = (if (raised) 12f else 35f) * density
@@ -1524,16 +1537,26 @@ class ComposerPanelJourneyTest {
         val gear = toolbox.fetchSemanticsNode().boundsInRoot
         val titleBounds = title.fetchSemanticsNode().boundsInRoot
         val effortBounds = effort.fetchSemanticsNode().boundsInRoot
+        val mic = bounds("chat-composer-dictate")
+        val send = bounds("chat-composer-send")
+        assertEquals(6f * density, mic.left - effortBounds.right, 1f)
+        assertEquals(48f * density, mic.width, 1f)
+        assertEquals(48f * density, send.width, 1f)
+        assertTrue(mic.right <= send.left)
         assertEquals(1, titleLayout.lineCount)
         assertEquals(1, effortLayout.lineCount)
         assertTrue(gear.right <= trigger.left && trigger.right <= bounds("chat-composer-dictate").left)
         assertTrue(trigger.left <= titleBounds.left && titleBounds.right <= effortBounds.left && effortBounds.right <= trigger.right)
         val state = if (raised) "expanded" else "parked"
-        println("Astra $state: shell=$shell gear=$gear trigger=$trigger fieldBox=${field.fetchSemanticsNode().boundsInRoot} " +
+        println("Astra $state: shell=$shell gear=$gear name=$titleBounds effort=$effortBounds trigger=$trigger fieldBox=${field.fetchSemanticsNode().boundsInRoot} " +
             "fieldWidthOverflow=${fieldLayout.didOverflowWidth} fieldHeightOverflow=${fieldLayout.didOverflowHeight} fieldEllipsis=${fieldLayout.isLineEllipsized(0)} fieldEnd=${fieldLayout.getLineEnd(0, true)} " +
             "nameEnd=${titleLayout.getLineEnd(0, true)} effortEnd=${effortLayout.getLineEnd(0, true)} " +
             "nameEllipsis=${titleLayout.isLineEllipsized(0)} effortEllipsis=${effortLayout.isLineEllipsized(0)}")
-        capture("astra-$state")
+        assertEquals("$name $level", tag("chat-model-trigger").fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        if (raised || screenWidth >= 375) assertFalse("Model at ${screenWidth}dp", titleLayout.isLineEllipsized(0))
+        if (raised || screenWidth >= 360) assertFalse("Effort at ${screenWidth}dp", effortLayout.isLineEllipsized(0))
+        assertTrue(titleLayout.getLineEnd(0, true) > 0 && effortLayout.getLineEnd(0, true) > 0)
+        capture(if (raised || screenWidth == 320) "astra-$state" else "astra-$state-$screenWidth")
     }
 
     @Test @Config(qualifiers = "zh-rCN-w393dp-h851dp-night-xhdpi")

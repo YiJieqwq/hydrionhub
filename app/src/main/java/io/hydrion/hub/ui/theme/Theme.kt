@@ -46,6 +46,8 @@ object HubStyle {
 internal val ChatTextWeight = FontWeight(350)
 
 internal val ChatMessageWeight = FontWeight(375)
+internal val ChatLabelWeight = FontWeight(475)
+internal val ChatStrongWeight = FontWeight(575)
 
 internal fun TextStyle.forChatText(weight: FontWeight = ChatTextWeight) = copy(fontSize = 16.sp, fontWeight = weight)
 

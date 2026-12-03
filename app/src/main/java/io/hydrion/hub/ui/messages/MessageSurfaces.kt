@@ -30,6 +30,8 @@ import io.hydrion.hub.model.Role
 import io.hydrion.hub.ui.theme.HubShapes
 import io.hydrion.hub.ui.theme.HubStyle
 import androidx.compose.ui.text.font.FontWeight
+import io.hydrion.hub.ui.theme.ChatLabelWeight
+import io.hydrion.hub.ui.theme.ChatStrongWeight
 import io.hydrion.hub.ui.theme.ChatMessageWeight
 import io.hydrion.hub.ui.theme.forChatText
 import java.util.Locale
@@ -37,6 +39,8 @@ import kotlin.random.Random
 
 val LocalMessageStyleStore = staticCompositionLocalOf<MessageStyleStore> { error("ProvideMessageStyle is required") }
 internal val LocalMessageStyle = compositionLocalOf { MessageStyle() }
+// Shared message renderers also serve Timeline and Image. Only chat supplies this emphasis.
+internal val LocalChatStrongWeight = staticCompositionLocalOf<FontWeight?> { null }
 private val LocalChatScheme = compositionLocalOf<ColorScheme?> { null }
 
 @Composable
@@ -65,9 +69,20 @@ private fun previewScheme(tone: MessageTone) = timelineScheme(tone, LocalChatSch
 
 @Composable
 internal fun MessageCanvas(style: MessageStyle, modifier: Modifier, scheme: ColorScheme = timelineScheme(style.tone),
-    content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = scheme, typography = MaterialTheme.typography, shapes = MaterialTheme.shapes) {
-        CompositionLocalProvider(LocalMessageStyle provides style, LocalContentColor provides scheme.onBackground) {
+    chat: Boolean = true, content: @Composable () -> Unit) {
+    val base = MaterialTheme.typography
+    val type = remember(base, chat) {
+        if (chat) base.copy(
+            labelLarge = base.labelLarge.copy(fontWeight = ChatLabelWeight),
+            labelMedium = base.labelMedium.copy(fontWeight = ChatLabelWeight),
+            titleSmall = base.titleSmall.copy(fontWeight = ChatLabelWeight),
+            titleMedium = base.titleMedium.copy(fontWeight = ChatStrongWeight),
+            titleLarge = base.titleLarge.copy(fontWeight = ChatStrongWeight)
+        ) else base
+    }
+    MaterialTheme(colorScheme = scheme, typography = type, shapes = MaterialTheme.shapes) {
+        CompositionLocalProvider(LocalMessageStyle provides style, LocalContentColor provides scheme.onBackground,
+            LocalChatStrongWeight provides if (chat) ChatStrongWeight else null) {
             Box(modifier.background(scheme.background)) { content() }
         }
     }

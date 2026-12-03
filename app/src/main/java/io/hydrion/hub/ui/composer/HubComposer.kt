@@ -101,7 +101,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -134,6 +133,7 @@ import io.hydrion.hub.ui.messages.rememberGeneratedPreview
 import io.hydrion.hub.ui.theme.HubShapes
 import io.hydrion.hub.ui.theme.HubStyle
 import io.hydrion.hub.ui.theme.capsuleEdge
+import io.hydrion.hub.ui.theme.ChatLabelWeight
 import io.hydrion.hub.ui.theme.ChatMessageWeight
 import io.hydrion.hub.ui.theme.forChatText
 import io.hydrion.hub.ui.ThreadPageSearch
@@ -761,11 +761,12 @@ internal fun HubComposer(
                                             modelText.record(chatPicker)
                                         }
                                     }
-                                    val labelEndPadding = if (chat) 16.dp else 4.dp
+                                    val labelStartPadding = if (chat) 0.dp else 21.dp
+                                    val labelEndPadding = if (chat) 6.dp else 4.dp
                                     val actionLabel = if (chatPicker != null) stringResource(R.string.chat_controls_select_model)
                                         else "配置模型"
                                     val closePickerLabel = stringResource(R.string.chat_picker_close)
-                                    val labelStyle = if (chat) MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight(450))
+                                    val labelStyle = if (chat) MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = ChatLabelWeight)
                                         else MaterialTheme.typography.labelLarge
                                     val measurer = rememberTextMeasurer()
                                     val modelWordGap = if (modelLabel.effort == null) 0 else remember(measurer, labelStyle) {
@@ -773,6 +774,8 @@ internal fun HubComposer(
                                     }
                                     val triggerWidth = if (chatPicker != null) {
                                         val width = remember(measurer, modelLabel, labelStyle, fast, density) {
+                                            // Keep the usual press margin when space allows. Only the text insets
+                                            // consume scarce room between the gear and microphone.
                                             (25.dp + with(density) { modelLabel.width(measurer, labelStyle, modelWordGap).toDp() } + if (fast) 17.dp else 0.dp)
                                                 .coerceAtLeast(44.dp)
                                         }
@@ -793,7 +796,7 @@ internal fun HubComposer(
                                                     onConfigure()
                                                 }
                                             }.heightIn(min = 44.dp).then(triggerWidth)
-                                                .padding(start = 25.dp - labelEndPadding, end = labelEndPadding),
+                                                .padding(start = labelStartPadding, end = labelEndPadding),
                                             horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {

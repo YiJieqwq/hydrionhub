@@ -144,7 +144,7 @@ fun MessageList(
     var actionOwner by rememberSaveable(state.current.id) { mutableStateOf<String?>(null) }
     var actionSheet by rememberSaveable(state.current.id) { mutableStateOf<TurnSheet?>(null) }
     val open: (Message, TurnSheet) -> Unit = { target, sheet -> actionOwner = target.id; actionSheet = sheet }
-    MessageCanvas(LocalMessageStyle.current, modifier.fillMaxSize()) {
+    MessageCanvas(LocalMessageStyle.current, modifier.fillMaxSize(), chat = state.current.mode == Mode.Chat) {
         val edges = if (state.current.mode == Mode.Chat) {
             val origin = remember { mutableStateOf<IntOffset?>(null) }
             val background = MaterialTheme.colorScheme.background

@@ -15,7 +15,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import io.hydrion.hub.ui.messages.LocalMessageStyle
-import io.hydrion.hub.ui.theme.ChatTextWeight
 
 internal val PeakEffortLabelColor = Color(0xFF924FF7)
 
@@ -28,11 +27,10 @@ internal data class ChatTriggerLabel(
     val text = if (effort == null) name else "$name $effort"
 
     fun width(measurer: TextMeasurer, style: TextStyle, spaceWidth: Int): Int {
-        fun widthOf(text: String, textStyle: TextStyle) = measurer.measure(text, textStyle, maxLines = 1, softWrap = false).size.width
-        val nameWidth = widthOf(name, style)
+        fun widthOf(text: String) = measurer.measure(text, style, maxLines = 1, softWrap = false).size.width
+        val nameWidth = widthOf(name)
         if (effort == null) return nameWidth
-        val effortStyle = style.copy(fontWeight = ChatTextWeight)
-        return nameWidth + spaceWidth + effortWidth { widthOf(it, effortStyle) }
+        return nameWidth + spaceWidth + effortWidth(::widthOf)
     }
 
     fun effortWidth(measure: (String) -> Int): Int = effortLabels.maxOfOrNull(measure) ?: 0
@@ -74,13 +72,13 @@ internal fun ChatTriggerText(label: ChatTriggerLabel, dark: Boolean, style: Text
                 dark -> Color(0xFFAFAFAF)
                 else -> colors.onSurfaceVariant
             }
-            Text(effort, style = style, fontWeight = ChatTextWeight, color = ink,
+            Text(effort, style = style, color = ink,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }) { children, limits ->
         val name = children.first()
         // Under severe truncation even a user-defined effort may be long. Keep room for both labels.
-        val nameReserve = minOf(name.maxIntrinsicWidth(Constraints.Infinity), limits.maxWidth / 2)
+        val nameReserve = minOf(name.maxIntrinsicWidth(Constraints.Infinity), limits.maxWidth / 3)
         val gap = if (children.size > 1) gapPx.coerceAtMost(limits.maxWidth - nameReserve) else 0
         // The button reserves the widest choice for a stable hit area. End-align only the visible pair.
         val effort = children.getOrNull(1)?.measure(limits.copy(minWidth = 0, maxWidth = limits.maxWidth - nameReserve - gap))

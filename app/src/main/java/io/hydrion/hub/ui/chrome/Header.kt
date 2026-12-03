@@ -44,6 +44,8 @@ import io.hydrion.hub.R
 import io.hydrion.hub.ui.messages.LocalMessageStyle
 import io.hydrion.hub.ui.messages.timelineScheme
 import io.hydrion.hub.ui.theme.capsuleEdge
+import io.hydrion.hub.ui.theme.ChatLabelWeight
+import io.hydrion.hub.ui.theme.ChatStrongWeight
 import io.hydrion.hub.model.Mode
 
 internal object ChatHeaderLayout {
@@ -210,7 +212,7 @@ private fun ConversationChip(
         verticalArrangement = Arrangement.Center
     ) {
         Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp,
-            lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, color = if (titleColors.darkHeader) Color.White else titleColors.onSurface)
+            lineHeight = 16.sp, fontWeight = if (chat) ChatStrongWeight else FontWeight.SemiBold, color = if (titleColors.darkHeader) Color.White else titleColors.onSurface)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -219,7 +221,7 @@ private fun ConversationChip(
                 Icon(painterResource(R.drawable.ic_header_environment), null, Modifier.size(14.dp), tint = detailColor)
                 Text(environmentName ?: stringResource(R.string.header_not_bound), Modifier.weight(1f, fill = false),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, lineHeight = 16.sp,
-                    color = detailColor)
+                    fontWeight = ChatLabelWeight, color = detailColor)
             } else {
                 Icon(Icons.Outlined.Lock, "已锁定", Modifier.size(11.dp), tint = detailColor)
                 Text(mode.name, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, color = detailColor)
@@ -237,7 +239,8 @@ private fun ConversationChip(
                 color = if (usage.high) Color(0xFFEF4444) else Color(0xFF3B82F6), trackColor = Color.White, strokeCap = StrokeCap.Butt,
                 gapSize = 0.dp
             )
-            usage.label?.let { Text(it, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, color = detailColor) }
+            usage.label?.let { Text(it, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1,
+                fontWeight = if (chat) ChatLabelWeight else null, color = detailColor) }
         }
     }
 }

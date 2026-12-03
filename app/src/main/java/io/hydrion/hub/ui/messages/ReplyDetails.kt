@@ -84,7 +84,7 @@ internal fun TurnByline(name: String, time: Long, modifier: Modifier = Modifier,
         textMotion = TextMotion.Animated
     )
     Column(modifier, horizontalAlignment = align, verticalArrangement = Arrangement.spacedBy(if (align == Alignment.End) 2.dp else 0.dp)) {
-        Text(name, style = type, fontSize = 13.sp,
+        Text(name, style = type, fontSize = 13.sp, fontWeight = MaterialTheme.typography.labelLarge.fontWeight,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = .7f),
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(stamp, style = type, fontSize = 11.sp,
@@ -110,7 +110,7 @@ internal fun ReplyUsageButton(msg: Message, modifier: Modifier = Modifier) {
         Box(action.heightIn(min = 28.dp), contentAlignment = Alignment.Center) {
             val label = if (total != null) stringResource(R.string.turn_tokens, formatBriefTokenCount(total))
                 else stringResource(R.string.turn_usage)
-            Text(label,
+            Text(label, fontWeight = if (hasDetails) MaterialTheme.typography.labelLarge.fontWeight else null,
                 fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, color = colors.onSurface.copy(alpha = .5f))
         }
         if (visible.targetState || !visible.isIdle || visible.currentState) Popup(remember(gap) { UsagePosition(gap) }, onDismissRequest = { visible.targetState = false },
@@ -489,7 +489,7 @@ internal fun ReplyTranslationBody(chatId: String, msg: Message, query: String, t
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(painterResource(R.drawable.lucide_languages), null, Modifier.size(18.dp))
                 Text(stringResource(R.string.turn_translation_in, language), Modifier.weight(1f),
-                    fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    fontSize = 13.sp, fontWeight = MaterialTheme.typography.labelLarge.fontWeight)
                 Icon(painterResource(if (expanded) R.drawable.lucide_chevron_up else R.drawable.lucide_chevron_down),
                     null, Modifier.size(14.dp))
             }

@@ -303,6 +303,7 @@ class ReplyBubbleInteractionTest {
                     val bounds = rows[i].getUnclippedBoundsInRoot()
                     assertEquals(44.dp, bounds.bottom - bounds.top)
                 }
+                assertEquals(475, textLayout(label(R.string.turn_copy_markdown_source)).layoutInput.style.fontWeight?.weight)
                 val sheet = snapshot("turn-action-sheet", sheet = true)
                 val expected = if (tone == MessageTone.Dark) Color.Black else Color.White
                 assertEquals(expected.toArgb(), sheet.getPixel(4, sheet.height / 2))
@@ -438,6 +439,7 @@ class ReplyBubbleInteractionTest {
                 val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", locale).format(java.util.Date(msg.createdAt))
                 val time = node(hasText(stamp))
                 val bylineBox = byline.fetchSemanticsNode().boundsInWindow
+                assertEquals(475, layoutOf(byline).layoutInput.style.fontWeight?.weight)
                 val timeBox = time.fetchSemanticsNode().boundsInWindow
                 near(32f, avatar.width)
                 near(32f, avatar.height)
@@ -1214,14 +1216,17 @@ class ReplyBubbleInteractionTest {
         val paragraph = textLayout("Paragraph body with inline").layoutInput
         assertChatTextStyle(paragraph.style, weight = 375)
         assertTrue(paragraph.text.spanStyles.any {
-            it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold &&
+            it.item.fontWeight?.weight == 575 &&
                 paragraph.text.text.substring(it.start, it.end) == "body"
         })
         val code = paragraph.text.spanStyles.single { it.item.fontFamily == androidx.compose.ui.text.font.FontFamily.Monospace }.item
         assertEquals(15.7f * .86f, code.fontSize.value, .001f)
         assertEquals(androidx.compose.ui.text.font.FontWeight.Normal, code.fontWeight)
-        for ((name, reference) in headings.zip(listOf(22.765f, 19.939f, 17.741f, 15.7f, 14.758f, 13.816f)))
+        for ((name, reference) in headings.zip(listOf(22.765f, 19.939f, 17.741f, 15.7f, 14.758f, 13.816f))) {
             assertEquals(name, reference, size(name), .002f)
+            assertEquals(name, 575, textLayout(name).layoutInput.style.fontWeight?.weight)
+        }
+        assertEquals(475, textLayout("lookup").layoutInput.style.fontWeight?.weight)
         assertEquals(13f, size("plain_sample"), .01f)
         assertEquals(12f, size("A sample result."), .01f)
         assertEquals(1.5f, paragraph.density.fontScale, .01f)

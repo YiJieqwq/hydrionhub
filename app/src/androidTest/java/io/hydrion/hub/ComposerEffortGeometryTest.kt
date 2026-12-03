@@ -166,7 +166,7 @@ class ComposerEffortGeometryTest {
                     useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
                 val mic = expected[1]
                 val clearance = if (rtl) suffix.left - mic.right else mic.left - suffix.right
-                assertEquals("Effort ends at the existing toolbar inset", 16f * density, clearance, 1f)
+                assertEquals("Effort keeps the compact clearance before the microphone", 6f * density, clearance, 1f)
                 assertEquals("Trigger, adjacent actions, popup name, chevron and rail keep their bounds", expected, boxes())
             }
         }
