@@ -12,10 +12,22 @@ internal enum class PhaseInk { CONNECTION, REASONING, TOOL, TEXT, OTHER }
 internal data class RailBand(val ink: PhaseInk?, val from: Double, val to: Double)
 internal data class RecordedCall(val state: String, val displayJson: String?, val delivered: Boolean, val output: List<OutputChunk> = emptyList(),
     val partial: Boolean = false, val pending: Boolean = false)
+internal data class StepMeasure(val elapsed: Long, val from: Double?, val to: Double?) {
+    companion object {
+        fun observed(elapsed: Long?, total: Long?, start: Long = 0): StepMeasure? {
+            if (elapsed == null || elapsed < 0) return null
+            if (total == null || total <= 0 || start !in 0..total || elapsed > total - start)
+                return StepMeasure(elapsed, null, null)
+            return StepMeasure(elapsed, start.toDouble() / total, (start + elapsed).toDouble() / total)
+        }
+    }
+}
+
 internal data class CardLine(
     val id: String, val generation: String?, val label: String, val body: String = "",
     val stepInk: PhaseInk? = null, val phase: RecordedPhase? = null,
     val inputAlsoUsedBy: Set<String> = emptySet(), val outcome: Outcome? = null, val terminalOrigin: Origin? = null, val call: RecordedCall? = null,
+    val summary: String? = null, val measure: StepMeasure? = null,
 ) {
     fun visibleIn(version: String?) = generation == null || generation == version || version in inputAlsoUsedBy
 }

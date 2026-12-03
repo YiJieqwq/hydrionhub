@@ -46,4 +46,6 @@
     <string name="chat_timeline_save_failed">时间轴更新保存失败，请检查可用存储空间。</string>
     <string name="chat_fork_local_copy">本地副本</string>
     <string name="chat_fork_reply">复制的回复</string>
+    <string name="timeline_newer_turns">更晚轮次</string>
+    <string name="timeline_deleted_inputs">已删除的输入：%1$d</string>
 </resources>

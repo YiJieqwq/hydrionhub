@@ -174,17 +174,18 @@ private fun StepLine(card: StoredTurnCard, line: CardLine, showRecordedStatus: B
     val style = MaterialTheme.typography
     val ink = line.stepInk
     val target = Modifier.fillMaxWidth().pageSearchTarget(line.id)
+    val summary = line.summary ?: line.body
     if (ink == null) {
         Row(target.padding(start = 32.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(line.label, color = colors.onSurfaceVariant, style = style.labelSmall)
-            if (line.body.isNotEmpty()) Text(line.body, color = colors.onSurfaceVariant, style = style.bodySmall,
+            if (summary.isNotEmpty()) Text(summary, color = colors.onSurfaceVariant, style = style.bodySmall,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         return
     }
     val color = ink.color()
     val phase = line.phase
-    val elapsed = recordedMillis(phase?.start, phase?.end)
+    val elapsed = recordedMillis(phase?.start, phase?.end) ?: line.measure?.elapsed
     val span = remember(card, phase) {
         if (phase == null) null else (turnRail(card.start, card.end, listOf(phase), 1.0) as? TurnRail.Measured)
             ?.spans?.firstOrNull { it.event == line.id }
@@ -211,9 +212,9 @@ private fun StepLine(card: StoredTurnCard, line: CardLine, showRecordedStatus: B
                     Text(line.label, Modifier.weight(1f), color = colors.onSurface, style = style.labelLarge)
                 } else {
                     Text(line.label, color = colors.onSurface, style = style.labelLarge)
-                    Text(line.body, Modifier.weight(1f), color = colors.onSurfaceVariant, style = style.bodySmall,
+                    Text(summary, Modifier.weight(1f), color = colors.onSurfaceVariant, style = style.bodySmall,
                         fontFamily = if (ink == PhaseInk.TOOL) FontFamily.Monospace else null,
-                        maxLines = if (showRecordedStatus && ink == PhaseInk.TEXT) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
+                        maxLines = if (line.summary == null && showRecordedStatus && ink == PhaseInk.TEXT) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (elapsed != null) Text(stringResource(R.string.turn_step_seconds, BigDecimal.valueOf(elapsed, 3)),
                     color = colors.onSurfaceVariant, style = style.labelSmall.copy(fontFeatureSettings = "tnum"))
@@ -235,7 +236,7 @@ private fun StepLine(card: StoredTurnCard, line: CardLine, showRecordedStatus: B
                 }
                 if (call.pending) Text(stringResource(R.string.recorded_output_pending),
                     style = style.labelSmall, color = colors.onSurfaceVariant)
-                call.displayJson?.let { Text(it, style = style.bodySmall, fontFamily = FontFamily.Monospace) }
+                call.displayJson?.takeIf { line.summary == null }?.let { Text(it, style = style.bodySmall, fontFamily = FontFamily.Monospace) }
                 Text(stringResource(if (call.delivered) R.string.recorded_tool_written else R.string.recorded_tool_no_delivery),
                     style = style.labelSmall, color = colors.onSurfaceVariant)
             }
@@ -249,11 +250,13 @@ private fun StepLine(card: StoredTurnCard, line: CardLine, showRecordedStatus: B
                 Text(if (source == null) status else stringResource(source, status),
                     style = style.labelSmall, color = colors.onSurfaceVariant)
             }
-            if (span != null) Canvas(Modifier.fillMaxWidth().height(3.dp).testTag("preview-duration:" + line.id)) {
+            val from = span?.topPx ?: line.measure?.from
+            val to = span?.bottomPx ?: line.measure?.to
+            if (from != null && to != null) Canvas(Modifier.fillMaxWidth().height(3.dp).testTag("preview-duration:" + line.id)) {
                 val radius = CornerRadius(size.height / 2)
                 drawRoundRect(colors.outlineVariant, cornerRadius = radius)
-                val left = (if (layoutDirection == LayoutDirection.Ltr) span.topPx else 1 - span.bottomPx).toFloat() * size.width
-                drawRoundRect(color, Offset(left, 0f), Size((span.bottomPx - span.topPx).toFloat() * size.width, size.height), radius)
+                val left = (if (layoutDirection == LayoutDirection.Ltr) from else 1 - to).toFloat() * size.width
+                drawRoundRect(color, Offset(left, 0f), Size((to - from).toFloat() * size.width, size.height), radius)
             }
         }
     }

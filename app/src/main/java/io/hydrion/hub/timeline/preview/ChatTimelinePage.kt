@@ -5,11 +5,11 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import io.hydrion.hub.R
 import io.hydrion.hub.model.*
 import io.hydrion.hub.timeline.*
 import io.hydrion.hub.ui.messages.ReplyBlock
+import io.hydrion.hub.ui.messages.replyPlainText
 import io.hydrion.hub.ui.messages.replyBlocks
 import io.hydrion.hub.ui.messages.toolSlots
 import java.nio.file.Files
@@ -20,36 +20,68 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun ChatTimelinePage(store: ThreadChatStore, thread: String) {
     val revision by store.revision.collectAsState()
-    key(thread, revision) {
-        TurnPageList(thread, read = { at, before, resources, zone -> store.page(thread, at, before, resources, zone) })
-    }
+    TurnPageList(thread, refresh = revision, read = { at, before, resources, zone ->
+        store.page(thread, at, before, resources, zone)
+    }, navigate = { at, move, resources, zone ->
+        store.page(thread, at, Long.MAX_VALUE, resources, zone, move = move)
+    })
 }
 
+internal sealed interface TurnWindow {
+    data class Around(val turnId: String) : TurnWindow
+    data class After(val cursor: Long) : TurnWindow
+    data class Before(val cursor: Long) : TurnWindow
+}
+
+// Include successors so that the anchor can sit at the reading edge even when reached from an older page.
+private fun <T> around(anchorAndEarlier: List<T>, successors: List<T>, limit: Int): List<T> =
+    anchorAndEarlier.takeLast(limit - successors.size) + successors
+
 internal suspend fun ThreadChatStore.page(thread: String, at: Long?, before: Long, resources: Resources,
-    zone: ZoneId, limit: Int = 24): RecordedPage = withContext(Dispatchers.IO) {
+    zone: ZoneId, limit: Int = 24, move: TurnWindow = TurnWindow.Before(before)): RecordedPage = withContext(Dispatchers.IO) {
+    require(limit in 1..128)
     val folder = directory(thread)
     if (Files.notExists(folder.toPath())) return@withContext RecordedPage(0, null, null, emptyList())
     ThreadTurnSnapshot.open(folder, thread, at).use { reader ->
-        if (reader.readConnection.hasForkIndex()) return@use reader.forkPage(before, limit, resources, zone)
-        val cards = reader.older(before, limit).map { reader.readConnection.projectChatTurn(it, reader.at, resources, zone) }
+        if (reader.readConnection.hasForkIndex()) return@use reader.forkPage(limit, resources, zone, move)
+        val heads = when (move) {
+            is TurnWindow.Before -> reader.older(move.cursor, limit)
+            is TurnWindow.After -> reader.newer(move.cursor, limit)
+            is TurnWindow.Around -> {
+                val preceding = reader.windowAt(move.turnId, limit)
+                val anchor = preceding.lastOrNull()
+                if (anchor == null) reader.older(Long.MAX_VALUE, limit)
+                else around(preceding, if (limit == 1) emptyList() else reader.newer(anchor.seq, limit - 1), limit)
+            }
+        }
+        val cards = heads.map { reader.readConnection.projectChatTurn(it, reader.at, resources, zone) }
         RecordedPage(reader.at, reader.firstId, reader.lastId, cards)
     }
 }
 
-private fun ThreadTurnSnapshot.forkPage(before: Long, limit: Int, resources: Resources, zone: ZoneId): RecordedPage {
-    require(limit in 1..128)
-    // Ordinals in this branch index survive promotion of a copied turn to an observed request.
-    // A removed copy has no visible row unless this thread actually recorded a fact for its turn.
-    fun turns(bound: Long, count: Int, ascending: Boolean = false): List<Pair<Long, String>> {
+private fun ThreadTurnSnapshot.forkPage(limit: Int, resources: Resources, zone: ZoneId, move: TurnWindow): RecordedPage {
+    // Ordinals belong to the branch, including copies that have never been dispatched.
+    fun turns(bound: Long, count: Int, ascending: Boolean = false, inclusive: Boolean = false): List<Pair<Long, String>> {
         val order = if (ascending) "ASC" else "DESC"
-        return readConnection.query("""SELECT f.number,f.turn FROM chat_fork_turn f WHERE f.number<? AND
+        val comparison = if (ascending) ">" else if (inclusive) "<=" else "<"
+        return readConnection.query("""SELECT f.number,f.turn FROM chat_fork_turn f WHERE f.number $comparison ? AND
             (EXISTS(SELECT 1 FROM evt WHERE eid=f.turn AND seq<=?) OR EXISTS(
                 SELECT 1 FROM chat_revision r JOIN chat_fork_source c USING(source) WHERE r.turn_id=f.turn))
             ORDER BY f.number $order LIMIT ?""", bound, at, count).use { rows ->
             buildList { while (rows.moveToNext()) add(rows.getLong(0) to rows.getString(1)) }
         }
     }
-    val window = turns(before, limit).asReversed()
+    val window = when (move) {
+        is TurnWindow.Before -> turns(move.cursor, limit).asReversed()
+        is TurnWindow.After -> turns(move.cursor, limit, ascending = true)
+        is TurnWindow.Around -> {
+            val number = readConnection.query("SELECT number FROM chat_fork_turn WHERE turn=?", move.turnId)
+                .use { if (it.moveToFirst()) it.getLong(0) else null }
+            val preceding = number?.let { turns(it, limit, inclusive = true).asReversed() }.orEmpty()
+            if (number == null || preceding.lastOrNull()?.second != move.turnId) turns(Long.MAX_VALUE, limit).asReversed()
+            else around(preceding, turns(number, limit - 1, ascending = true), limit)
+        }
+    }
     val cards = window.map { (number, id) ->
         val observed = readConnection.query("SELECT * FROM evt WHERE eid=? AND seq<=?", id, at)
             .use { if (it.moveToFirst()) it.stored().head else null }
@@ -64,8 +96,16 @@ private fun ThreadTurnSnapshot.forkPage(before: Long, limit: Int, resources: Res
             elapsedMs = null, subject = null, outcome = null, endedAtMs = null)
         readConnection.projectChatTurn(header, at, resources, zone, copies)
     }
-    return RecordedPage(at, turns(Long.MAX_VALUE, 1, ascending = true).firstOrNull()?.second,
-        turns(Long.MAX_VALUE, 1).firstOrNull()?.second, cards, nextBefore = window.firstOrNull()?.first)
+    return RecordedPage(at, turns(0, 1, ascending = true).firstOrNull()?.second,
+        turns(Long.MAX_VALUE, 1).firstOrNull()?.second, cards, nextBefore = window.firstOrNull()?.first, nextAfter = window.lastOrNull()?.first)
+}
+
+private val spacing = Regex("""\s+""")
+
+internal fun stepSummary(text: String): String {
+    val sample = replyPlainText(text.take(512)).replace(spacing, " ").trim()
+    if (sample.length <= 72 && text.length <= 512) return sample
+    return sample.take(72).trimEnd().trimEnd { it.isHighSurrogate() } + "…"
 }
 
 private fun SQLiteDatabase.projectChatTurn(turn: EventHead, at: Long, resources: Resources, zone: ZoneId,
@@ -97,32 +137,49 @@ private fun SQLiteDatabase.projectChatTurn(turn: EventHead, at: Long, resources:
     val outcome = terminal?.outcome?.let(Outcome::valueOf)
     val lines = buildList {
         for ((id, copy) in copiedReplies) {
-            if (copy.text.isNotBlank()) add(CardLine("$id:copy", id, resources.getString(R.string.chat_fork_reply), copy.text, PhaseInk.TEXT))
+            if (copy.text.isNotBlank()) add(CardLine("$id:copy", id, resources.getString(R.string.chat_fork_reply), copy.text, PhaseInk.TEXT, summary = stepSummary(copy.text)))
         }
         for (event in events) {
             val head = event.head
             if (head.kind == FactKind.VERSION_DELETED || event.data.optBoolean("deleted")) {
                 add(CardLine(head.id, head.generation, resources.getString(if (head.kind == FactKind.VERSION_DELETED)
-                    R.string.chat_revision_deletion else R.string.chat_revision_deleted), head.id + " · " + head.startStamp(zone)))
+                    R.string.chat_revision_deletion else R.string.chat_revision_deleted), head.id + " · " + head.startStamp(zone), summary = head.startStamp(zone)))
                 continue
             }
             when (head.kind) {
-                FactKind.INPUT -> if (event != heading) add(CardLine(head.id, null, resources.getString(R.string.timeline_preview_input), body(event)?.text.orEmpty()))
+                FactKind.INPUT -> if (event != heading) {
+                    val text = body(event)?.text.orEmpty()
+                    add(CardLine(head.id, null, resources.getString(R.string.timeline_preview_input), text, summary = stepSummary(text)))
+                }
                 FactKind.GENERATION -> {
                     if (head.id in copiedReplies) continue
                     val row = body(event) ?: continue
                     val end = terminals[head.id]?.head
                     val final = end?.outcome?.let(Outcome::valueOf)
                     val calls = row.toolSlots()
-                    for ((n, block) in row.replyBlocks(calls).withIndex()) when (block) {
+                    val blocks = row.replyBlocks(calls)
+                    val timing = row.timing
+                    val first = timing?.firstBodyMs
+                    val total = timing?.elapsedMs
+                    // First visible text to terminal is attributable only to a single uninterrupted final body.
+                    val bodyMeasure = if (blocks.lastOrNull() is ReplyBlock.Body && blocks.count { it is ReplyBlock.Body } == 1 &&
+                        calls.isEmpty() && first != null && total != null && first in 0..total)
+                        StepMeasure.observed(total - first, total, first) else null
+                    for ((n, block) in blocks.withIndex()) when (block) {
                         is ReplyBlock.Body -> add(CardLine(head.id + ":text:" + n, head.id, resources.getString(R.string.timeline_reply),
-                            block.text, PhaseInk.TEXT, outcome = final, terminalOrigin = end?.origin))
+                            block.text, PhaseInk.TEXT, outcome = final, terminalOrigin = end?.origin,
+                            summary = stepSummary(block.text), measure = bodyMeasure))
                         is ReplyBlock.Chain -> for (step in block.steps) when (step) {
-                            is ReplyStep.Thought -> add(CardLine(head.id + ":reasoning:" + step.slot, head.id,
-                                resources.getString(R.string.turn_thinking), row.thought.substring(step.start, step.end), PhaseInk.REASONING))
+                            is ReplyStep.Thought -> {
+                                val thought = row.thought.substring(step.start, step.end)
+                                add(CardLine(head.id + ":reasoning:" + step.slot, head.id,
+                                    resources.getString(R.string.turn_thinking), thought, PhaseInk.REASONING,
+                                    summary = stepSummary(thought), measure = StepMeasure.observed(step.observedMs, total)))
+                            }
                             is ReplyStep.Tool -> calls[step.slot]?.let { call ->
                                 add(CardLine(head.id + ":tool:" + step.slot, head.id, resources.getString(R.string.timeline_preview_tool),
-                                    call.name, PhaseInk.TOOL, call = RecordedCall(resources.getString(when (call.state) {
+                                    call.name, PhaseInk.TOOL, summary = call.name, measure = StepMeasure.observed(step.observedMs, total),
+                                    call = RecordedCall(resources.getString(when (call.state) {
                                         ToolCallState.Completed -> R.string.recorded_tool_completed
                                         ToolCallState.Failed -> R.string.recorded_failed
                                         ToolCallState.Requested -> R.string.recorded_tool_proposed
@@ -134,16 +191,25 @@ private fun SQLiteDatabase.projectChatTurn(turn: EventHead, at: Long, resources:
                     }
                 }
                 FactKind.REQUEST -> {
+                    var deletedInputs = 0
                     val refs = query("""SELECT s.event,s.deleted FROM chat_input_ref r JOIN chat_source s ON s.source=r.source
                         WHERE r.request=? ORDER BY r.position""", head.id).use { rows ->
-                        buildList { while (rows.moveToNext()) add(if (rows.getInt(1) == 1)
-                            resources.getString(R.string.chat_deleted_reference, rows.getString(0)) else rows.getString(0)) }
+                        buildList {
+                            while (rows.moveToNext()) {
+                                val id = rows.getString(0)
+                                if (rows.getInt(1) == 1) {
+                                    deletedInputs++
+                                    add(resources.getString(R.string.chat_deleted_reference, id))
+                                } else add(id)
+                            }
+                        }
                     }
                     add(CardLine(head.id, head.generation, resources.getString(when (event.data.optString("delivery")) {
-                    "written" -> R.string.chat_request_written
-                    "local" -> R.string.chat_request_local
-                    else -> R.string.chat_request_unconfirmed
-                    }), refs.joinToString(", ")))
+                        "written" -> R.string.chat_request_written
+                        "local" -> R.string.chat_request_local
+                        else -> R.string.chat_request_unconfirmed
+                    }), refs.joinToString(", "), summary = if (deletedInputs == 0) "" else
+                        resources.getString(R.string.timeline_deleted_inputs, deletedInputs)))
                 }
                 else -> Unit
             }

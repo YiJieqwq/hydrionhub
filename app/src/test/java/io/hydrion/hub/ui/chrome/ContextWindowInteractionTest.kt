@@ -128,6 +128,20 @@ class ContextWindowFixture : Application() {
     }
 }
 
+/** The release pager opens thread SQLite; these gesture checks only need one conversation and its draft. */
+class SqliteNavigationFixture : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        val question = Message(role = Role.User, text = "A fixture question")
+        val answer = Message(role = Role.Assistant, text = "A fixture reply", replyTo = question.id)
+        val chat = Conversation(id = "Reading", title = "Reading", messages = listOf(question, answer))
+        val store = ThreadChatStore(AppRestoreStore.current(this).threads(filesDir))
+        store.stageFork(chat)
+        check(store.write(HistoryChanges().full(SavedWorkspace(history = listOf(chat),
+            drafts = mapOf(chat.id to Draft(text = "Existing draft"))))))
+    }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = ContextWindowFixture::class, qualifiers = "en-rUS-w407dp-h915dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -252,7 +266,7 @@ class ContextWindowInteractionTest {
     private fun back() = screen.runOnIdle { screen.activity.onBackPressedDispatcher.onBackPressed() }
     private fun model() = ViewModelProvider(fixtureOwner)[HubViewModel::class.java]
 
-    @Test @Config(qualifiers = "zh-rCN-w393dp-h851dp-mdpi")
+    @Test @Config(application = SqliteNavigationFixture::class, qualifiers = "zh-rCN-w393dp-h851dp-mdpi")
     fun timelineBackDismissesOnlyTheImeThenReturnsDirectlyHome() {
         openFixture("Reading")
         val field = tag("page-search-editor")
@@ -339,7 +353,7 @@ class ContextWindowInteractionTest {
         draft.assertIsNotFocused().assertTextContains("Existing draft")
     }
 
-    @Test @Config(qualifiers = "en-rUS-w407dp-h915dp-mdpi")
+    @Test @Config(application = SqliteNavigationFixture::class, qualifiers = "en-rUS-w407dp-h915dp-mdpi")
     fun aRightSwipeStartingOnTimelineNeverRevealsTheDrawer() {
         openFixture("Reading")
         val clock = screen.mainClock

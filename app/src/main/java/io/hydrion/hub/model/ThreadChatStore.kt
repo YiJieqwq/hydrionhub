@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal fun Message.chatTurnId(): String = "turn:" + id
+
 /** Only the index and an ID-only commit record live outside a thread. A multi-thread save
  * prepares a delta inside each participating directory before publishing the commit record.
  * Restart finishes a published transaction before reading. It never replays a chat or tool. */
@@ -240,7 +242,7 @@ internal class ThreadChatStore(val root: File, internal val processId: String = 
     private fun Conversation.slots(): Map<String, Slot> = buildMap {
         var turn = ""
         messages.forEachIndexed { position, row ->
-            if (position == 0 || row.role == Role.User) turn = "turn:" + row.id
+            if (position == 0 || row.role == Role.User) turn = row.chatTurnId()
             val revisions = versions[row.id]
             (revisions?.ordered(row) ?: listOf(row)).forEachIndexed { n, revision ->
                 check(put(revision.sourceId, Slot(revision, position, n, (revisions?.selected ?: 0) == n, turn)) == null)

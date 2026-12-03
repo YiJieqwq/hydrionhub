@@ -56,6 +56,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.hydrion.hub.ui.LocalConversationReading
+import io.hydrion.hub.ui.readingKey
 import io.hydrion.hub.model.*
 import io.hydrion.hub.R
 import io.hydrion.hub.provider.DEEPSEEK_PROVIDER_ID
@@ -121,6 +123,25 @@ fun MessageList(
         if (index >= 0) {
             followBottom = false
             list.requestScrollToItem(index)
+        }
+    }
+    val reading = LocalConversationReading.current
+    DisposableEffect(reading, list) {
+        if (reading != null) {
+            reading.chatTurn = {
+                val rows = latestMessages
+                val key = list.readingKey()
+                val index = rows.indexOfFirst { it.id == key }
+                if (index < 0) null else {
+                    val head = (index downTo 0).first { it == 0 || rows[it].role == Role.User }
+                    rows[head].chatTurnId()
+                }
+            }
+            reading.locateChat = { turn -> locate(turn.removePrefix("turn:")) }
+        }
+        onDispose {
+            reading?.chatTurn = { null }
+            reading?.locateChat = {}
         }
     }
     LaunchedEffect(match, needle, searchJump) { match?.let(::locate) }

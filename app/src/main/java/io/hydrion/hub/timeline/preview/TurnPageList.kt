@@ -17,32 +17,56 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.hydrion.hub.R
 import io.hydrion.hub.ui.LocalThreadPageSearch
+import io.hydrion.hub.ui.LocalConversationReading
+import io.hydrion.hub.ui.readingKey
 import io.hydrion.hub.ui.PageSearchItem
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 
 internal data class RecordedPage(val at: Long, val first: String?, val last: String?, val cards: List<StoredTurnCard>,
-    val nextBefore: Long? = cards.firstOrNull()?.turn?.seq)
+    val nextBefore: Long? = cards.firstOrNull()?.turn?.seq, val nextAfter: Long? = cards.lastOrNull()?.turn?.seq)
 
 @Composable
 internal fun TurnPageList(thread: String, read: suspend (Long?, Long, Resources, ZoneId) -> RecordedPage,
+    refresh: Long = 0, navigate: (suspend (Long?, TurnWindow, Resources, ZoneId) -> RecordedPage)? = null,
     live: @Composable (StoredTurnCard, Boolean, ZoneId) -> StoredTurnCard = { card, _, _ -> card },
 ) = key(thread, LocalConfiguration.current) {
     val resources = LocalContext.current.resources
     val zone = remember { ZoneId.systemDefault() }
     val list = rememberLazyListState()
     var window by remember { mutableStateOf<RecordedPage?>(null) }
-    var before by remember { mutableLongStateOf(Long.MAX_VALUE) }
+    val reading = LocalConversationReading.current.takeIf { navigate != null }
+    val entry = remember(reading) { reading?.enterTimeline() }
+    var cursor by remember(refresh) { mutableStateOf<TurnWindow?>(null) }
+    var loadedRevision by remember { mutableStateOf<Long?>(null) }
+    var aligned by remember { mutableStateOf(false) }
+    var lastVisible by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
-    LaunchedEffect(before, retry) {
+    LaunchedEffect(refresh, cursor, retry) {
         loading = true
         failed = false
-        val previous = window
+        val previous = window?.takeIf { loadedRevision == refresh }
+        val anchor = if (previous == null) lastVisible ?: entry else null
+        val move = cursor ?: anchor?.let { TurnWindow.Around(it) }
         try {
-            val page = read(previous?.at, before, resources, zone)
-            window = page.copy(cards = page.cards + previous?.cards.orEmpty())
+            val page = when (move) {
+                null -> read(null, Long.MAX_VALUE, resources, zone)
+                is TurnWindow.Before -> read(previous?.at, move.cursor, resources, zone)
+                else -> requireNotNull(navigate)(previous?.at, move, resources, zone)
+            }
+            window = when {
+                previous == null -> page
+                move is TurnWindow.After -> page.copy(cards = previous.cards + page.cards, nextBefore = previous.nextBefore)
+                else -> page.copy(cards = page.cards + previous.cards, nextAfter = previous.nextAfter)
+            }
+            loadedRevision = refresh
+            if (previous == null) {
+                val index = page.cards.indexOfFirst { it.turn.id == anchor }
+                if (index >= 0) list.requestScrollToItem(index)
+                aligned = true
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -52,8 +76,21 @@ internal fun TurnPageList(thread: String, read: suspend (Long?, Long, Resources,
         }
     }
 
-    val cards = window?.cards.orEmpty()
+    // A commit can redact a previously visible message. Hide the old projection while refreshing.
+    val cards = window?.takeIf { loadedRevision == refresh }?.cards.orEmpty()
     val hasEarlier = cards.isNotEmpty() && cards.first().turn.id != window?.first
+    val hasLater = navigate != null && cards.isNotEmpty() && cards.last().turn.id != window?.last
+    LaunchedEffect(reading, aligned) {
+        if (!aligned || reading == null) return@LaunchedEffect
+        snapshotFlow { if (reading.timelineAtRest()) list.readingKey() else null }.collect { key ->
+            if (key != null && key != lastVisible) {
+                // At the end of a short list, the last few cards may share one viewport.
+                // Keep the original chat message until the reader moves to a different turn.
+                reading.timelineTurn = if (lastVisible == null) entry else key
+                lastVisible = key
+            }
+        }
+    }
     val search = LocalThreadPageSearch.current
     val index = remember(cards) {
         buildList {
@@ -76,7 +113,7 @@ internal fun TurnPageList(thread: String, read: suspend (Long?, Long, Resources,
     Column(Modifier.fillMaxSize()) {
         if (hasEarlier && !failed) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { window?.nextBefore?.let { before = it } }, enabled = !loading) {
+                TextButton(onClick = { window?.nextBefore?.let { cursor = TurnWindow.Before(it) } }, enabled = !loading) {
                     Text(stringResource(R.string.timeline_preview_older))
                 }
                 Text(stringResource(R.string.recorded_search_scope), style = MaterialTheme.typography.bodySmall)
@@ -104,6 +141,11 @@ internal fun TurnPageList(thread: String, read: suspend (Long?, Long, Resources,
                 val current = live(card, expanded, zone)
                 RecordedTurnRow(current, expanded, version, first = id == window?.first, last = id == window?.last,
                     showRecordedStatus = true, onSelect = { version = card.generations[it] }, toggle = { expanded = !expanded })
+            }
+            if (hasLater && !failed) item {
+                TextButton(onClick = { window?.nextAfter?.let { cursor = TurnWindow.After(it) } }, enabled = !loading) {
+                    Text(stringResource(R.string.timeline_newer_turns))
+                }
             }
         }
     }

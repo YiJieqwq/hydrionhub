@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.material3.*
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -146,6 +148,24 @@ internal fun Modifier.chatPageSwipe(pager: PagerState, enabled: Boolean): Modifi
 
 @Composable
 internal fun ConversationPages(pager: PagerState, pagerSwipeEnabled: Boolean, bars: PaddingValues,
+    timeline: @Composable () -> Unit, chat: @Composable () -> Unit) {
+    val reading = remember(pager) {
+        ConversationReadingPosition { pager.settledPage == 1 && !pager.isScrollInProgress }
+    }
+    LaunchedEffect(pager) {
+        var previous = pager.settledPage
+        snapshotFlow { pager.settledPage }.collect { page ->
+            if (previous == 1 && page == 0) reading.returnToChat()
+            previous = page
+        }
+    }
+    CompositionLocalProvider(LocalConversationReading provides reading) {
+        PageContents(pager, pagerSwipeEnabled, bars, timeline, chat)
+    }
+}
+
+@Composable
+private fun PageContents(pager: PagerState, pagerSwipeEnabled: Boolean, bars: PaddingValues,
     timeline: @Composable () -> Unit, chat: @Composable () -> Unit) {
     HorizontalPager(state = pager, modifier = Modifier.fillMaxSize().testTag("conversation-pages"),
         beyondViewportPageCount = pager.pageCount - 1,

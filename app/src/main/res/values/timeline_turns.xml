@@ -47,4 +47,6 @@
     <string name="chat_timeline_save_failed">The timeline update could not be saved. Check available storage.</string>
     <string name="chat_fork_local_copy">Local copy</string>
     <string name="chat_fork_reply">Copied reply</string>
+    <string name="timeline_newer_turns">Later turns</string>
+    <string name="timeline_deleted_inputs">Deleted inputs: %1$d</string>
 </resources>
