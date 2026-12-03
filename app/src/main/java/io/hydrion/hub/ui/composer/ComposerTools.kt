@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -61,6 +62,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -83,6 +86,8 @@ import io.hydrion.hub.ui.messages.LocalMessageStyle
 import io.hydrion.hub.ui.messages.timelineScheme
 import io.hydrion.hub.model.CUSTOM_IMAGE_TOOL
 import io.hydrion.hub.model.Draft
+import io.hydrion.hub.provider.ModelSettingsFrame
+import io.hydrion.hub.ui.settings.MemorySettings
 import io.hydrion.hub.provider.DiscreteChoiceTrack
 import io.hydrion.hub.model.HubViewModel
 import io.hydrion.hub.ui.theme.HubShapes
@@ -124,7 +129,8 @@ internal fun toolControlScheme() = timelineScheme(LocalMessageStyle.current.tone
 @Composable
 internal fun ChatToolsPage(
     search: String, imageTool: String, onSearch: (String) -> Unit, onImageTool: (String) -> Unit,
-    vm: HubViewModel, modelToolsEnabled: Boolean, modifier: Modifier = Modifier, onBack: () -> Unit,
+    vm: HubViewModel, modelToolsEnabled: Boolean, memoryOwnerId: String?, onInteractionContext: (() -> Unit)?,
+    modifier: Modifier = Modifier, onBack: () -> Unit,
 ) {
     val browsing = rememberScrollState()
     val count = if (modelToolsEnabled) listOf(search, imageTool).count { it != Disabled } else 0
@@ -141,11 +147,48 @@ internal fun ChatToolsPage(
                         val rowWidth = maxWidth
                         Column(Modifier.fillMaxWidth().testTag("chat-tools-page").verticalScroll(browsing).padding(bottom = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            ChatToolGroups(search, imageTool, "", onSearch, onImageTool, vm, modelToolsEnabled, rowWidth)
+                            AgentPanelSection(stringResource(R.string.panel_agent_context)) {
+                                AgentContextRows(vm, memoryOwnerId, onInteractionContext)
+                            }
+                            AgentPanelSection(stringResource(R.string.panel_agent_permissions)) {
+                                ChatToolGroups(search, imageTool, "", onSearch, onImageTool, vm, modelToolsEnabled, rowWidth)
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AgentPanelSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().semantics { isTraversalGroup = true }) {
+        PanelStep {
+            Text(title, Modifier.padding(horizontal = GroupHeadingInset, vertical = 6.dp).semantics { heading() },
+                style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
+    }
+}
+
+@Composable
+private fun AgentContextRows(vm: HubViewModel, ownerId: String?, onInteractionContext: (() -> Unit)?) {
+    var memoryOpen by rememberSaveable(ownerId) { mutableStateOf(false) }
+    val memoryTitle = stringResource(R.string.panel_persistent_memory)
+    PanelStep {
+        Column {
+            PanelToolRow(memoryTitle, R.drawable.lucide_brain, stringResource(R.string.panel_persistent_memory_detail),
+                enabled = ownerId != null, id = "PersistentMemory") { memoryOpen = true }
+            PanelToolRow(stringResource(R.string.panel_interaction_context), R.drawable.ic_context_management,
+                stringResource(R.string.panel_interaction_context_detail), enabled = onInteractionContext != null,
+                id = "InteractionContext") { onInteractionContext?.invoke() }
+        }
+    }
+    if (memoryOpen && ownerId != null) {
+        val close = { memoryOpen = false }
+        PanelWindow(close) {
+            ModelSettingsFrame(memoryTitle, close) { MemorySettings(vm, close, ownerId = ownerId) }
         }
     }
 }

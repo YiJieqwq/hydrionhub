@@ -48,7 +48,7 @@ class ComposerToolsTest {
     private val editor get() = screen.onNode(hasContentDescription("消息输入框") and hasSetTextAction())
     private val field get() = screen.onNodeWithTag("tools-search-field")
     private val page get() = screen.onNodeWithTag("chat-tools-page")
-    private val tools get() = screen.onNodeWithContentDescription("打开工具箱")
+    private val tools get() = screen.onNodeWithContentDescription(screen.activity.getString(R.string.panel_open_toolbox))
     private fun action(name: String) = screen.onNodeWithTag("chat-tools-$name")
     private fun dismissTools() {
         val grip = action("grip").fetchSemanticsNode().boundsInRoot.center
@@ -85,7 +85,7 @@ class ComposerToolsTest {
 
     private fun assertToolbarSlots(mode: Mode) {
         val add = screen.onNodeWithContentDescription("添加附件").assertIsEnabled().assertHasClickAction()
-        val tools = screen.onNodeWithContentDescription("打开工具箱").assertIsEnabled().assertHasClickAction()
+        val tools = screen.onNodeWithContentDescription(screen.activity.getString(R.string.panel_open_toolbox)).assertIsEnabled().assertHasClickAction()
         val terminal = screen.onNodeWithContentDescription("工作区终端")
         val ordered = if (mode == Mode.Image) {
             listOf(add, tools, terminal.assertIsNotEnabled().assertHasNoClickAction())
@@ -208,7 +208,7 @@ class ComposerToolsTest {
             screen.waitForIdle()
             screen.runOnIdle { assertEquals(Mode.Image, vm.state.value.current.mode) }
             assertToolbarSlots(Mode.Image)
-            val tools = screen.onNodeWithContentDescription("打开工具箱")
+            val tools = screen.onNodeWithContentDescription(screen.activity.getString(R.string.panel_open_toolbox))
             tools.assertToolInk(enabled = true, mode = Mode.Image)
             editor.performTouchInput { click(center) }
             screen.waitUntil(15_000) { imeVisible() }

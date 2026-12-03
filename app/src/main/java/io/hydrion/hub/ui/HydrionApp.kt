@@ -152,6 +152,16 @@ private fun Workspace(vm: HubViewModel) {
     }
     val threadViewport = remember(pager) { ThreadChatViewport(pager) }
     var infoPage by key(current.id) { rememberSaveable { mutableStateOf(ConversationInfoPage.Summary) } }
+    val infoScroll = key(current.id) { rememberScrollState() }
+    fun openThreadPage(destination: Int, atContextSummary: Boolean = false) {
+        if (directHome) return
+        contextWindow.open = false
+        infoPage = ConversationInfoPage.Summary
+        drawerScope.launch {
+            pager.animateScrollToPage(destination)
+            if (atContextSummary) infoScroll.scrollTo(0)
+        }
+    }
     val infoSearch = key(current.id, "info") { rememberThreadPageSearch() }
     val timelineSearch = key(current.id, "timeline") { rememberThreadPageSearch() }
     var environmentSettings by key(current.id) { rememberSaveable { mutableStateOf(false) } }
@@ -368,6 +378,11 @@ private fun Workspace(vm: HubViewModel) {
                                         toolsPage != null && toolsActive && toolsPage.page == ComposerActionsPage.Tools -> ({
                                             ChatToolsPage(state.draft.search, state.draft.imageTool, vm::setSearch, vm::setImageTool, vm,
                                                 selectedEntry?.second?.chatProtocol() == null,
+                                                memoryOwnerId = assistant?.id?.takeIf { load == WorkspaceLoad.Ready },
+                                                onInteractionContext = if (load == WorkspaceLoad.Ready) ({
+                                                    toolsPage.close()
+                                                    openThreadPage(1, atContextSummary = true)
+                                                }) else null,
                                                 modifier = Modifier.testTag("chat-tools-surface"), onBack = toolsPage::close)
                                         })
                                         modelBrowse.active -> ({
@@ -429,13 +444,7 @@ private fun Workspace(vm: HubViewModel) {
                                     Header(
                                         mode = current.mode, locked = state.modeLocked, title = current.title, pinned = current.pinned,
                                         contextUsage = reading, contextWindow = contextWindow, page = pageAt(pager.currentPage),
-                                        onPage = { destination ->
-                                            if (!directHome) {
-                                                contextWindow.open = false
-                                                infoPage = ConversationInfoPage.Summary
-                                                drawerScope.launch { pager.animateScrollToPage(destination) }
-                                            }
-                                        },
+                                        onPage = { openThreadPage(it) },
                                         environmentName = environmentName,
                                         onMode = vm::setMode, onNew = ::newChat,
                                         onDrawer = { focus.clearFocus(); drawerScope.launch { drawer.open() } },
@@ -457,7 +466,6 @@ private fun Workspace(vm: HubViewModel) {
                         snackbarHost = { SnackbarHost(snackbar) }
                     ) { bars ->
                         ConversationPages(pager, allowSwipe, infoPage, bars, pageAt = pageAt, info = {
-                            val scroll = rememberScrollState()
                             when (infoPage) {
                                 ConversationInfoPage.Summary -> {
                                     val active = if (turnIndex != null && turn?.status?.isActive == true) current.messages[turnIndex] else null
@@ -465,7 +473,7 @@ private fun Workspace(vm: HubViewModel) {
                                         pager.settledPage == 1 && !pager.isScrollInProgress
                                     }) {
                                         ContextWindowPanel(reading, visibleHistoryEstimate(contextMessages, active), manageContext,
-                                            onUsage = { infoPage = ConversationInfoPage.Usage }, scroll = scroll) {
+                                            onUsage = { infoPage = ConversationInfoPage.Usage }, scroll = infoScroll) {
                                             HorizontalDivider(Modifier.padding(vertical = 12.dp))
                                             WorkspaceEnvironmentDetails(vm, management = true)
                                         }

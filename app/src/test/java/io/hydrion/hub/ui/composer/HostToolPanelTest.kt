@@ -26,6 +26,8 @@ import io.hydrion.hub.ui.openConversationInfo
 import io.hydrion.hub.ui.assertChatTextStyle
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.R
+import io.hydrion.hub.localtools.NoteType
+import io.hydrion.hub.localtools.memoryFile
 import io.hydrion.hub.localtools.McpDefinition
 import io.hydrion.hub.localtools.mcpFile
 import io.hydrion.hub.model.*
@@ -114,7 +116,7 @@ class HostToolPanelTest {
     }
     private fun waitForText(text: String) = awaitUi { screen.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
     private fun open() {
-        screen.onNodeWithContentDescription("打开工具箱").assertIsEnabled().performClick()
+        screen.onNodeWithContentDescription(label(R.string.panel_open_toolbox)).assertIsEnabled().performClick()
         screen.onNodeWithTag("chat-tools-page").assertIsDisplayed()
     }
 
@@ -163,6 +165,67 @@ class HostToolPanelTest {
         val blank = vm.state.value.copy(assistants = listOf(other.copy(name = "  ")))
         assertEquals(LocalAssistant.Default.name, blank.composerAssistantName)
         assertEquals(LocalAssistant.Default.name, blank.copy(assistants = emptyList()).composerAssistantName)
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w320dp-h640dp")
+    fun agentPanelOpensOnlyTheCurrentMemoryAndThreadContextAndPreservesTheDraft() {
+        val other = screen.runOnIdle {
+            assertTrue(vm.addAssistant("Other agent"))
+            vm.setDraft("Archived fixture ".repeat(28))
+            vm.send("Offline fixture")
+            vm.stop()
+            vm.newConversation()
+            vm.setDraft("Current fixture")
+            vm.send("Offline fixture")
+            vm.stop()
+            vm.setDraft("Panel draft")
+            vm.state.value.assistants.last().id
+        }
+        val initial = vm.state.value
+        val chat = initial.current
+        assertNotEquals(other, chat.assistantId)
+        val noteFiles = screen.activity.assistantFeatureDirectory()
+        runBlocking {
+            for ((owner, note) in listOf(chat.assistantId to "Visible fixture note", other to "Other fixture note")) {
+                memoryFile(noteFiles, owner).update { it.copy(enabled = true).save(null, note, NoteType.Workflow) }
+            }
+        }
+        // Leave Thread Info scrolled to the workspace; the gear shortcut targets its context section.
+        screen.openConversationInfo()
+        act("Permissions").performScrollTo().assertIsDisplayed()
+        screen.onNodeWithTag("context-usage-summary").assertIsNotDisplayed()
+        screen.onNodeWithTag("header-previous-page").performClick()
+        open()
+        val heading = SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
+        screen.onNode(heading and hasText("Agent Context")).assertIsDisplayed()
+        screen.onNode(heading and hasText("Agent Permissions")).performScrollTo().assertIsDisplayed()
+        act("PersistentMemory").performScrollTo().assertTextContains(label(R.string.panel_persistent_memory_detail))
+        tap("PersistentMemory")
+        waitForText("Visible fixture note")
+        screen.onNodeWithText("Visible fixture note").performScrollTo().assertIsDisplayed()
+        screen.onNodeWithText("Other fixture note").assertDoesNotExist()
+        screen.onNodeWithContentDescription(label(R.string.settings_back)).performClick()
+        val list = screen.onNodeWithTag("chat-tools-page")
+        act("Permissions").performScrollTo().assertIsDisplayed()
+        assertTrue(list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() > 0f)
+        act("InteractionContext").performScrollTo().assertTextContains(label(R.string.panel_interaction_context_detail))
+        tap("InteractionContext")
+        screen.onNodeWithTag("thread-info").assertIsDisplayed()
+        screen.onNodeWithTag("chat-tools-page").assertDoesNotExist()
+        screen.onNodeWithTag("context-usage-summary").assertIsDisplayed()
+        val expected = "≈" + chat.messages.sumOf { it.visibleTextTokens() }
+        val history = hasTestTag("context-visible-history") and hasText(expected)
+        awaitUi { screen.onAllNodes(history).fetchSemanticsNodes().isNotEmpty() }
+        screen.onNode(history).performScrollTo().assertIsDisplayed()
+        screen.onNode(hasText(label(R.string.context_management)) and hasClickAction()).performScrollTo().performClick()
+        screen.onNodeWithText(label(R.string.assistant_limit)).performScrollTo().assertIsDisplayed()
+        screen.onNode(hasContentDescription(label(R.string.settings_back)) and hasAnyAncestor(isDialog())).performClick()
+        screen.onNodeWithTag("header-previous-page").assertIsDisplayed().performClick()
+        screen.onNode(hasContentDescription("消息输入框") and hasSetTextAction()).assertTextContains("Panel draft")
+        assertEquals(chat.id, vm.state.value.current.id)
+        assertEquals(initial.draft, vm.state.value.draft)
+        assertEquals(chat.panelActionsDenied, vm.state.value.current.panelActionsDenied)
+        assertEquals(initial.assistants, vm.state.value.assistants)
     }
 
     @Test fun emptyEnvironmentCanBeBoundThenBrowsedFromTheSamePanelWithConsent() {
@@ -427,7 +490,8 @@ class HostToolPanelTest {
         awaitUi { screen.onAllNodes(hasTestTag("panel-action:" + server.id) and isOn()).fetchSemanticsNodes().isNotEmpty() }
         screen.onNodeWithTag("chat-tools-group:mcp").assertTextContains("1/1")
         near(0f, (bounds("chat-tools-title").left + bounds("chat-tools-title").right - title.left - title.right) / 2)
-        screen.onNodeWithTag("composer-panel-dismiss").performClick()
+        screen.onNodeWithTag("composer-panel-dismiss").performTouchInput { click(percentOffset(.5f, .05f)) }
+        screen.onNodeWithTag("chat-tools-page").assertDoesNotExist()
         assertEquals(Draft(text = "Panel draft"), vm.state.value.draft)
         println("Tool panel: density=$density, fontScale=" + screen.density.fontScale +
             ", viewport width=" + (page.right - page.left) + ", row pitch=" + (calendar.top - create.top) +
@@ -560,7 +624,8 @@ class HostToolPanelTest {
             }
             assertTrue("Painted time icon/background contrast: $iconContrast", iconContrast >= 3.0)
             println("Light message style, text contrast (plain/secondary/selected/unavailable)=$contrast; icon=$iconContrast")
-            screen.onNodeWithTag("composer-panel-dismiss").performClick()
+            screen.onNodeWithTag("composer-panel-dismiss").performTouchInput { click(percentOffset(.5f, .05f)) }
+            screen.onNodeWithTag("chat-tools-page").assertDoesNotExist()
             assertEquals("Light message tone uses the actual composer backing", composerFill(), lightFill)
         } finally {
             screen.runOnIdle { styles.update { original } }
@@ -594,7 +659,7 @@ class HostToolPanelTest {
         fun localSwitch() = screen.onNodeWithTag("panel-switch:AskUser")
         fun openFromComposer() {
             // With no software IME the empty composer is folded. A real draft reveals its toolbar.
-            if (screen.onAllNodesWithContentDescription("打开工具箱").fetchSemanticsNodes().isEmpty())
+            if (screen.onAllNodesWithContentDescription(label(R.string.panel_open_toolbox)).fetchSemanticsNodes().isEmpty())
                 screen.onNodeWithContentDescription("消息输入框").performTextReplacement("Unsent panel draft")
             open()
         }
@@ -846,7 +911,8 @@ class HostToolPanelTest {
         screen.onNodeWithText("Other assistant fixture").assertDoesNotExist()
         screen.onNodeWithContentDescription(label(R.string.settings_back)).performClick()
         act(server.id).performScrollTo().assertIsOn()
-        screen.onNodeWithTag("composer-panel-dismiss").performClick()
+        screen.onNodeWithTag("composer-panel-dismiss").performTouchInput { click(percentOffset(.5f, .05f)) }
+        screen.onNodeWithTag("chat-tools-page").assertDoesNotExist()
         assertEquals(Draft(text = "Panel draft"), vm.state.value.draft)
     }
 }

@@ -116,7 +116,7 @@ class ComposerModeSwitchTest {
     }
 
     private fun assertToolbar(mode: Mode) {
-        screen.onNodeWithContentDescription("打开工具箱").assertIsDisplayed()
+        screen.onNodeWithContentDescription(screen.activity.getString(R.string.panel_open_toolbox)).assertIsDisplayed()
         val dictate = screen.onNodeWithTag("chat-composer-dictate")
         val terminal = screen.onNodeWithContentDescription("工作区终端")
         if (mode == Mode.Chat) {

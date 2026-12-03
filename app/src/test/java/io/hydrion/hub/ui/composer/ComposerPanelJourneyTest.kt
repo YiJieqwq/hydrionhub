@@ -67,6 +67,8 @@ class ComposerPanelJourneyTest {
     }
     private val draft = "Which model should we try?"
     private val selection = TextRange(6, 11)
+    private val toolbox get() = ui.onNodeWithContentDescription(ui.activity.getString(R.string.panel_open_toolbox))
+
     private fun tag(id: String) = ui.onNodeWithTag(id, useUnmergedTree = true)
     private fun bounds(id: String) = tag(id).fetchSemanticsNode().boundsInRoot
     private fun drawn(id: String): Rect {
@@ -155,7 +157,7 @@ class ComposerPanelJourneyTest {
     }
 
     private fun openPanel(panel: String) {
-        if (panel == "tools") ui.onNodeWithContentDescription("打开工具箱").performClick()
+        if (panel == "tools") toolbox.performClick()
         else {
             tag("chat-model-trigger").performClick()
             if (!ui.mainClock.autoAdvance) ui.mainClock.advanceTimeBy(320)
@@ -780,7 +782,7 @@ class ComposerPanelJourneyTest {
         clock.autoAdvance = false
         try {
             capture("tools-00")
-            ui.onNodeWithContentDescription("打开工具箱").performClick()
+            toolbox.performClick()
             val path = mutableListOf<Pair<Float, Float>>()
             var sawOverlap = false
             val readings = mutableListOf<String>("frame,ime_dp,bottom_px,top_minus_bottom_px,row_minus_bottom_px")
@@ -1136,7 +1138,7 @@ class ComposerPanelJourneyTest {
             if (panel == "model") {
                 tag("chat-model-trigger").performClick()
                 tag("chat-model-select").performClick()
-            } else ui.onNodeWithContentDescription("打开工具箱").performClick()
+            } else toolbox.performClick()
             keyboard(0, navDp)
             ui.mainClock.advanceTimeBy(400)
             ui.waitForIdle()
@@ -1200,7 +1202,7 @@ class ComposerPanelJourneyTest {
                 if (panel == "model") {
                     tag("chat-model-trigger").performClick()
                     tag("chat-model-select").performClick()
-                } else ui.onNodeWithContentDescription("打开工具箱").performClick()
+                } else toolbox.performClick()
                 if (raised) keyboard(0)
                 ui.waitForIdle()
                 ui.mainClock.advanceTimeBy(400)
@@ -1386,7 +1388,7 @@ class ComposerPanelJourneyTest {
             try {
                 capture("parked-$id-00")
                 if (id == "model") tag("chat-model-select").performClick()
-                else ui.onNodeWithContentDescription("打开工具箱").performClick()
+                else toolbox.performClick()
                 assertEquals("First layout starts at the actual dock", parked, shell)
                 val path = frames("parked-$id", parked, true)
                 assertEquals(wide.width, path.last().width, 1f)
@@ -1428,7 +1430,7 @@ class ComposerPanelJourneyTest {
 
     @Test @Config(qualifiers = "zh-rCN-w393dp-h851dp-night-xxhdpi")
     fun composerToolGearRendersSixTeethAndOpensTheToolsPanel() {
-        val tools = ui.onNodeWithContentDescription("打开工具箱").assertIsEnabled().assertHasClickAction()
+        val tools = toolbox.assertIsEnabled().assertHasClickAction()
         val area = tools.fetchSemanticsNode().boundsInRoot
         val density = ui.density.density
         assertEquals(42f * density, area.width, 1f)
@@ -1523,7 +1525,7 @@ class ComposerPanelJourneyTest {
         assertEquals(root.left + inset, shell.left, 1f)
         assertEquals(root.right - inset, shell.right, 1f)
         val trigger = bounds("chat-model-trigger")
-        val gear = ui.onNodeWithContentDescription("打开工具箱").fetchSemanticsNode().boundsInRoot
+        val gear = toolbox.fetchSemanticsNode().boundsInRoot
         val titleBounds = title.fetchSemanticsNode().boundsInRoot
         val effortBounds = effort.fetchSemanticsNode().boundsInRoot
         assertEquals(1, titleLayout.lineCount)
@@ -1545,7 +1547,9 @@ class ComposerPanelJourneyTest {
             vm.setImageTool(CUSTOM_IMAGE_TOOL)
         }
         val original = vm.state.value.draft
-        ui.onNodeWithContentDescription("打开工具箱").performClick()
+        toolbox.performClick()
+        ui.onNodeWithText("智能体上下文").assertIsDisplayed()
+        ui.onNodeWithText("智能体权限").assertIsDisplayed()
         val order = listOf("web" to "联网搜索", "image" to "图像生成", "local" to "本地工具", "mcp" to "MCP", "environment" to "工作环境")
         fun group(id: String) = tag("chat-tools-group:$id")
         for ((id, title) in order) {
@@ -1612,7 +1616,7 @@ class ComposerPanelJourneyTest {
         group("web").performScrollTo()
         capture("tools-search-modes")
         back()
-        ui.onNodeWithContentDescription("打开工具箱").performClick()
+        toolbox.performClick()
         verify("自定义搜索")
         ui.runOnIdle { vm.setSearch("future-preference") }
         for (mode in listOf("禁用", "自定义搜索", "模型内置搜索")) tag("chat-tools-option:web:$mode").assertIsNotSelected()
@@ -1622,7 +1626,7 @@ class ComposerPanelJourneyTest {
 
     @Test @Config(qualifiers = "en-rUS-w320dp-h740dp-night-xhdpi", fontScale = 1.5f)
     fun longModeLabelsShareOnePaintedTrackAndMoveItsSelection() {
-        ui.onNodeWithContentDescription("打开工具箱").performClick()
+        toolbox.performClick()
         tag("chat-tools-group:image").performScrollTo().performClick()
         val rail = tag("chat-tools-track:image").performScrollTo()
         val area = bounds("chat-tools-track-fill:image")
@@ -1743,7 +1747,7 @@ class ComposerPanelJourneyTest {
 
     @Test @Config(qualifiers = "en-rUS-w1080dp-h720dp-night-mdpi")
     fun tapOutsideTheCenteredTabletColumnDismissesOnlyThePanel() {
-        ui.onNodeWithContentDescription("打开工具箱").performClick()
+        toolbox.performClick()
         tag("chat-tools-page").assertIsDisplayed()
         val root = ui.onRoot().fetchSemanticsNode().boundsInRoot
         val farLeft = Offset(root.left + 3f, root.center.y)
