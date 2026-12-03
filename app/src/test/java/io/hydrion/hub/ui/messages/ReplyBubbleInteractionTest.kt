@@ -321,14 +321,14 @@ class ReplyBubbleInteractionTest {
         userEditor.performTextReplacement("Edited prompt")
         confirm(R.string.settings_save)
         screen.onNodeWithText("Edited prompt").assertIsDisplayed()
-        assertChatTextStyle(textLayout("Edited prompt").layoutInput.style)
+        assertChatTextStyle(textLayout("Edited prompt").layoutInput.style, weight = 375)
         more()
         tap(R.string.turn_edit)
         val assistantEditor = screen.onNode(hasSetTextAction() and hasText(answer.text)).assertIsDisplayed()
         assertChatTextStyle(layoutOf(assistantEditor).layoutInput.style)
         assistantEditor.performTextReplacement("已编辑 Edited")
         confirm(R.string.settings_save)
-        assertChatTextStyle(textLayout("已编辑 Edited").layoutInput.style)
+        assertChatTextStyle(textLayout("已编辑 Edited").layoutInput.style, weight = 375)
     }
 
     private fun usageChat(reply: Message, vararg revisions: Message) = Conversation(title = "Usage fixture",
@@ -447,7 +447,7 @@ class ReplyBubbleInteractionTest {
                 val expectedGap = if (!user) 16.89f else if (chinese) 17.87f else 18.89f
                 near(expectedGap, baselineGap)
                 val layout = textLayout(msg.text)
-                assertChatTextStyle(layout.layoutInput.style)
+                assertChatTextStyle(layout.layoutInput.style, weight = 375)
                 assertEquals(if (user) 21.7.sp else 23.55.sp, layout.layoutInput.style.lineHeight)
                 if (user) {
                     val bubble = node(hasTestTag("message-user-bubble")).fetchSemanticsNode().boundsInWindow
@@ -1206,13 +1206,17 @@ class ReplyBubbleInteractionTest {
     fun largeTextChatKeepsSixHeadingLevelsAndTheRecordedSheetScale() {
         val headings = (1..6).map { "Heading $it" }
         val body = headings.mapIndexed { i, name -> "#".repeat(i + 1) + " " + name }.joinToString("\n\n") +
-            "\n\nParagraph body with `inline`\n\n```kotlin\nplain_sample\n```"
+            "\n\nParagraph **body** with `inline`\n\n```kotlin\nplain_sample\n```"
         val reply = answer.copy(text = body, toolCalls = listOf(ReplyToolCall("lookup", ToolCallState.Completed, 0,
             arguments = "{}", result = "A sample result.")))
         open(fontScale = 1.5f, initial = Conversation(messages = listOf(reply)))
         fun size(text: String) = textLayout(text).layoutInput.style.fontSize.value
         val paragraph = textLayout("Paragraph body with inline").layoutInput
-        assertChatTextStyle(paragraph.style)
+        assertChatTextStyle(paragraph.style, weight = 375)
+        assertTrue(paragraph.text.spanStyles.any {
+            it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold &&
+                paragraph.text.text.substring(it.start, it.end) == "body"
+        })
         val code = paragraph.text.spanStyles.single { it.item.fontFamily == androidx.compose.ui.text.font.FontFamily.Monospace }.item
         assertEquals(15.7f * .86f, code.fontSize.value, .001f)
         assertEquals(androidx.compose.ui.text.font.FontWeight.Normal, code.fontWeight)

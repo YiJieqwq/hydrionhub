@@ -45,7 +45,9 @@ object HubStyle {
 
 internal val ChatTextWeight = FontWeight(350)
 
-internal fun TextStyle.forChatText() = copy(fontSize = 16.sp, fontWeight = ChatTextWeight)
+internal val ChatMessageWeight = FontWeight(375)
+
+internal fun TextStyle.forChatText(weight: FontWeight = ChatTextWeight) = copy(fontSize = 16.sp, fontWeight = weight)
 
 private val HubTypography = Typography().let { defaults ->
     defaults.copy(

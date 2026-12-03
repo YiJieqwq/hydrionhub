@@ -1494,7 +1494,7 @@ class ComposerPanelJourneyTest {
         }
         val field = if (raised) ui.onNodeWithText("Message HydrionHub", useUnmergedTree = true) else editor
         val fieldLayout = layout(field.assertIsDisplayed())
-        assertChatTextStyle(fieldLayout.layoutInput.style)
+        assertChatTextStyle(fieldLayout.layoutInput.style, weight = 375)
         assertEquals(1, fieldLayout.lineCount)
         assertFalse(fieldLayout.isLineEllipsized(0))
         assertFalse(fieldLayout.didOverflowHeight)

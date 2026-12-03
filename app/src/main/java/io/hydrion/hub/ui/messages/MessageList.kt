@@ -64,6 +64,7 @@ import io.hydrion.hub.ui.sidebar.AssistantAvatar
 import io.hydrion.hub.ui.profile.ProfileAvatar
 import io.hydrion.hub.ui.theme.HubShapes
 import io.hydrion.hub.ui.theme.IonMark
+import io.hydrion.hub.ui.theme.ChatMessageWeight
 import io.hydrion.hub.ui.theme.forChatText
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.Flow
@@ -289,7 +290,7 @@ internal fun UserBubble(msg: Message, query: String, mode: Mode, modifier: Modif
 @Composable
 private fun ChatUserText(text: AnnotatedString) {
     // Preserve fractional advances across a row of full-width glyphs.
-    val type = MaterialTheme.typography.bodyLarge.forChatText().copy(
+    val type = MaterialTheme.typography.bodyLarge.forChatText(ChatMessageWeight).copy(
         lineHeight = 21.7.sp, textMotion = TextMotion.Animated,
         letterSpacing = if (LocalConfiguration.current.locales[0].language == "zh") 0.sp else .05.sp
     )

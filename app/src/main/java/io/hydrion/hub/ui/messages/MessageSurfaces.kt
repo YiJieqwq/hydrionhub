@@ -29,6 +29,8 @@ import io.hydrion.hub.model.Mode
 import io.hydrion.hub.model.Role
 import io.hydrion.hub.ui.theme.HubShapes
 import io.hydrion.hub.ui.theme.HubStyle
+import androidx.compose.ui.text.font.FontWeight
+import io.hydrion.hub.ui.theme.ChatMessageWeight
 import io.hydrion.hub.ui.theme.forChatText
 import java.util.Locale
 import kotlin.random.Random
@@ -162,13 +164,14 @@ internal fun ChatTintedSurface(target: ChatSurface, modifier: Modifier, content:
 
 @Composable
 internal fun AssistantBody(text: String, query: String, mode: Mode,
-    fragments: Map<Int, RichFragment> = emptyMap(), images: Map<Int, RichImage> = emptyMap(), pageItem: String? = null) {
+    fragments: Map<Int, RichFragment> = emptyMap(), images: Map<Int, RichImage> = emptyMap(), pageItem: String? = null,
+    proseWeight: FontWeight = ChatMessageWeight) {
     val style = LocalMessageStyle.current
     val colors = style.renderPalette.assistant
     val chat = mode == Mode.Chat
     val type = MaterialTheme.typography.bodyLarge
     val body = if (chat) type.copy(fontSize = 15.7.sp, lineHeight = 23.55.sp, letterSpacing = 0.sp) else type
-    val prose = if (chat) body.forChatText() else body
+    val prose = if (chat) body.forChatText(proseWeight) else body
     if (style.assistantBubble) {
         val shape = if (chat) chatTintedShape else HubShapes.Small
         MessageCard(colors, Modifier.testTag("message-assistant-body"), shape = shape) {

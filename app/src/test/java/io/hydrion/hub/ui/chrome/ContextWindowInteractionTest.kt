@@ -1132,6 +1132,7 @@ class ContextWindowInteractionTest {
         toggle(firstTag, "A fixture question")
         fun body(text: String) = screen.onNode(withinFirst and hasText(text, substring = true), useUnmergedTree = true)
         val tool = screen.onNode(withinFirst and hasText("read_file") and hasClickAction())
+        assertChatTextStyle(layoutStyle(body("First paragraph.")))
         assertTrue(body("First paragraph.").fetchSemanticsNode().boundsInWindow.bottom <= tool.fetchSemanticsNode().boundsInWindow.top)
         assertTrue(tool.fetchSemanticsNode().boundsInWindow.bottom <= body("Last paragraph.").fetchSemanticsNode().boundsInWindow.top)
         tool.performScrollTo().performTouchInput { click() }

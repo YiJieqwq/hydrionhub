@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.hydrion.hub.R
+import io.hydrion.hub.ui.theme.ChatTextWeight
 import io.hydrion.hub.model.AskUserInbox
 import io.hydrion.hub.model.Conversation
 import io.hydrion.hub.model.Generation
@@ -255,7 +256,7 @@ private fun TimelineCards(chat: Conversation, assistant: LocalAssistant?, inbox:
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 ReplyAvatar(reply, assistant, 20.dp)
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    ReplyTimeline(reply, "", chat.id, inbox,
+                                    ReplyTimeline(reply, "", chat.id, inbox, proseWeight = ChatTextWeight,
                                         separateUnordered = events[i].firstOrNull()?.label == R.string.timeline_unordered)
                                     if (events[i].singleOrNull()?.label == R.string.timeline_no_events)
                                         Text(stringResource(R.string.timeline_no_events), style = MaterialTheme.typography.bodySmall)

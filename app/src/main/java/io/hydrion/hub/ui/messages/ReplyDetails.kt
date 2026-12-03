@@ -65,6 +65,7 @@ import android.content.res.Resources
 import io.hydrion.hub.model.*
 import io.hydrion.hub.provider.chatProtocol
 import io.hydrion.hub.provider.route
+import io.hydrion.hub.ui.theme.ChatMessageWeight
 import io.hydrion.hub.ui.theme.HubShapes
 import kotlinx.coroutines.flow.filterNot
 import java.math.BigDecimal
@@ -188,7 +189,7 @@ private fun UsageRow(@DrawableRes icon: Int, label: Int, value: String) {
 
 @Composable
 internal fun ReplyTimeline(msg: Message, query: String, chatId: String? = null, inbox: AskUserInbox? = null,
-    separateUnordered: Boolean = false) {
+    separateUnordered: Boolean = false, proseWeight: FontWeight = ChatMessageWeight) {
     var selected by rememberSaveable(msg.id) { mutableStateOf<Int?>(null) }
     var expansions by rememberSaveable(msg.id, query) { mutableStateOf(mapOf<Int, Boolean>()) }
     val calls = remember(msg.toolCalls) { msg.toolSlots() }
@@ -205,7 +206,7 @@ internal fun ReplyTimeline(msg: Message, query: String, chatId: String? = null, 
     val liveThought = if (msg.remoteModel != null && msg.status.isActive)
         (blocks.lastOrNull() as? ReplyBlock.Chain)?.steps?.lastOrNull() as? ReplyStep.Thought else null
     if (separateUnordered) {
-        if (msg.text.isNotBlank()) AssistantBody(msg.text, query, Mode.Chat, pageItem = "${msg.id}:body:0")
+        if (msg.text.isNotBlank()) AssistantBody(msg.text, query, Mode.Chat, pageItem = "${msg.id}:body:0", proseWeight = proseWeight)
         Text(stringResource(R.string.timeline_unordered), style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -223,11 +224,11 @@ internal fun ReplyTimeline(msg: Message, query: String, chatId: String? = null, 
         is ReplyBlock.Body -> {
             val fragments = plan?.bodies?.get(index)
             val target = "${msg.id}:body:${block.start}"
-            if (plan == null || graphics == null || fragments == null) AssistantBody(block.text, query, Mode.Chat, pageItem = target)
+            if (plan == null || graphics == null || fragments == null) AssistantBody(block.text, query, Mode.Chat, pageItem = target, proseWeight = proseWeight)
             else if (plan.items.isNotEmpty() && index == plan.bodies.keys.first()) BoxWithConstraints {
-                AssistantBody(block.text, query, Mode.Chat, fragments, graphics.entries, target)
+                AssistantBody(block.text, query, Mode.Chat, fragments, graphics.entries, target, proseWeight)
                 RichRenderHost(plan, (maxWidth.value / LocalDensity.current.fontScale).toInt(), graphics)
-            } else AssistantBody(block.text, query, Mode.Chat, fragments, graphics.entries, target)
+            } else AssistantBody(block.text, query, Mode.Chat, fragments, graphics.entries, target, proseWeight)
         }
         is ReplyBlock.Chain -> key(msg.id, block.steps.first().slot, block.steps.first() is ReplyStep.Thought) {
             ReplyToolChain(msg.id, block, calls, query, msg.thought, forms.keys, answerCard = { call ->

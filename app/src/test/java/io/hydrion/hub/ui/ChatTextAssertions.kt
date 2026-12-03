@@ -5,7 +5,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import org.junit.Assert.assertEquals
 
-internal fun assertChatTextStyle(style: TextStyle) {
+internal fun assertChatTextStyle(style: TextStyle, weight: Int = 350) {
     assertEquals(16.sp, style.fontSize)
-    assertEquals(FontWeight(350), style.fontWeight)
+    assertEquals(FontWeight(weight), style.fontWeight)
 }
