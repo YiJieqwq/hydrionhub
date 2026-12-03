@@ -1,7 +1,9 @@
 package io.hydrion.hub.timeline
 
 import android.os.Looper
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
+import io.hydrion.hub.R
 import io.hydrion.hub.model.*
 import io.hydrion.hub.provider.ChatProtocol
 import io.hydrion.hub.provider.Provider
@@ -17,6 +19,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.robolectric.Shadows.shadowOf
@@ -60,6 +63,118 @@ class NormalThreadChatTest : PlainChatFixture() {
             assertEquals("delete:" + first.sourceId,facts[1].first)
         }
         screen.runOnIdle { owner.viewModelStore.clear() }
+    }
+
+    @Test fun chatForkOwnsItsCopyAfterTheSourceVersionAndThreadAreDeleted() {
+        val app = isolatedApp()
+        val requests = AtomicInteger()
+        val transport = ResponsesTransport { url ->
+            check(requests.incrementAndGet() == 1) { "Reading a fork issued another request" }
+            object : HttpURLConnection(url) {
+                override fun connect() = Unit
+                override fun disconnect() = Unit
+                override fun usingProxy() = false
+                override fun getOutputStream() = ByteArrayOutputStream()
+                override fun getResponseCode() = 200
+                override fun getContentType() = "text/event-stream"
+                override fun getInputStream() = frames("recorded response", true).byteInputStream()
+            }
+        }
+        var vm = attach(app, null, transport)
+        val original = vm.state.value.current.id
+        val text = "copied fixture passage"
+        val replacement = "replacement in original only"
+        fun await(condition: () -> Boolean) = screen.waitUntil(20_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            condition()
+        }
+        fun bubble(id: String, label: Int) {
+            screen.onNodeWithTag("message-timeline").performScrollToKey(id)
+            screen.onNode(hasContentDescription(app.getString(label)) and hasAnyAncestor(hasTestTag("message-turn-" + id)))
+                .performScrollTo().assertIsEnabled().performClick()
+        }
+        fun activate(label: Int) {
+            screen.onNode(hasText(app.getString(label)) and hasClickAction())
+                .performScrollTo().assertIsDisplayed().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        }
+        fun reopen() {
+            screen.runOnIdle { owner.viewModelStore.clear() }
+            vm = attach(app, null, transport)
+        }
+
+        try {
+            val route = ProviderModel("fixture-model", "Fixture text")
+            screen.runOnIdle {
+                vm.providers.save(Provider("fixture-provider", Mode.Chat, "Fixture", ChatProtocol.ResponsesHttp.label,
+                    "https://fixture.invalid/v1", listOf(route)), "fixture-key", route.id)
+            }
+            screen.onNodeWithContentDescription("消息输入框").performClick().performTextReplacement(text)
+            screen.onNodeWithContentDescription("发送消息").performClick()
+            await { vm.state.value.current.messages.lastOrNull()?.text == "recorded response" && !vm.state.value.isGenerating }
+            val (source, reply) = vm.state.value.current.messages
+            val store = requireNotNull(vm.threadStore)
+            val frozen = runBlocking { store.page(original, null, Long.MAX_VALUE, app.resources, ZoneOffset.UTC) }
+            assertEquals(text, frozen.cards.single().labels.heading)
+            bubble(reply.id, R.string.turn_more_reply)
+            activate(R.string.turn_fork)
+            val fork = screen.runOnIdle { vm.state.value.current }
+            assertNotEquals(original, fork.id)
+            val (copy, copiedReply) = fork.messages
+            assertEquals(text, copy.text)
+            assertNotEquals(source.sourceId, copy.sourceId)
+            assertNotEquals(reply.sourceId, copiedReply.sourceId)
+            assertEquals(copy.sourceId, copiedReply.promptSourceId)
+            assertEquals(text, copiedReply.prompt)
+
+            screen.runOnIdle {
+                vm.openConversation(original)
+                check(vm.editMessage(source.id, replacement))
+            }
+            bubble(source.id, R.string.turn_previous)
+            assertEquals(source.sourceId, screen.runOnIdle { vm.state.value.current.messages.first().sourceId })
+            bubble(source.id, R.string.turn_more)
+            activate(R.string.turn_delete_version)
+            screen.onNode(hasText(app.getString(R.string.drawer_delete)) and hasClickAction()).assertIsDisplayed().performClick()
+            await { store.load().history.single { it.id == original }.messages.first().text == replacement &&
+                vm.state.value.current.versions[source.id] == null }
+            reopen()
+            val disk = requireNotNull(vm.threadStore)
+            val after = runBlocking { disk.page(original, frozen.at, Long.MAX_VALUE, app.resources, ZoneOffset.UTC) }
+            assertFalse(after.toString().contains(text))
+            assertTrue(after.cards.single().labels.lines.any { "source:" + source.sourceId + " (deleted)" in it.body })
+            assertFalse(writeConversation(disk.load().history.single { it.id == original }).toString().contains(text))
+
+            val directory = File(app.cacheDir, "fork-backup-" + newId()).apply { check(mkdir()) }
+            val snapshot = screen.runOnIdle { vm.backupSnapshot() }
+            val archive = runBlocking { vm.backups.export(directory, snapshot) }
+            ZipFile(archive).use { zip ->
+                val payload = zip.getInputStream(zip.getEntry("workspace.json")).bufferedReader().use { it.readText() }
+                val history = JSONObject(payload).getJSONArray("history")
+                val byThread = (0 until history.length()).map(history::getJSONObject).associateBy { it.getString("id") }
+                assertFalse(byThread.getValue(original).toString().contains(text))
+                assertTrue(byThread.getValue(fork.id).toString().contains(text))
+            }
+
+            fun assertForkDisplayed() {
+                screen.runOnIdle { vm.openConversation(fork.id) }
+                val (savedCopy, savedReply) = vm.state.value.current.messages
+                assertEquals(copy.sourceId, savedCopy.sourceId)
+                assertEquals(copiedReply.sourceId, savedReply.sourceId)
+                assertEquals(copy.sourceId, savedReply.promptSourceId)
+                assertEquals(text, savedReply.prompt)
+                screen.onNodeWithTag("message-timeline").performScrollToKey(savedCopy.id)
+                screen.onNode(hasText(text) and hasAnyAncestor(hasTestTag("message-turn-" + savedCopy.id)),
+                    useUnmergedTree = true).assertIsDisplayed()
+            }
+            assertForkDisplayed()
+            screen.runOnIdle { vm.deleteConversation(original) }
+            await { disk.load().history.map { it.id } == listOf(fork.id) }
+            reopen()
+            assertForkDisplayed()
+            assertEquals(1, requests.get())
+        } finally {
+            screen.runOnIdle { owner.viewModelStore.clear() }
+        }
     }
 
     @Test fun normalComposerAndTimelineReadTheSameDurableRevisions() {
