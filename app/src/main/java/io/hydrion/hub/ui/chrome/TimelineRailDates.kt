@@ -77,8 +77,11 @@ internal fun RailDateOverlay(hold: RailHold?, count: Int, timeAt: (Int) -> Long?
     val stamp = remember(zone, locale) { DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss.SSS", locale).withZone(zone) }
     BoxWithConstraints(modifier) {
         val limit = (maxHeight / 64.dp).toInt().coerceIn(2, 5)
-        val marks = remember(count, timeAt, zone, locale, limit) { railDateMarks(count, timeAt, limit, zone, locale) }
+        val recordedMarks = remember(count, timeAt, zone, locale, limit) {
+            lazy(LazyThreadSafetyMode.NONE) { railDateMarks(count, timeAt, limit, zone, locale) }
+        }
         if (hold == null) return@BoxWithConstraints
+        val marks = recordedMarks.value
         val time = timeAt(hold.index)
         val bubble = remember(time, stamp) { time?.let { stamp.format(Instant.ofEpochMilli(it)) } }
             ?: stringResource(R.string.thread_not_recorded)

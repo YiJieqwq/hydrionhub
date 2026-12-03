@@ -923,30 +923,34 @@ class ContextWindowInteractionTest {
         screen.openConversationInfo()
         tag("header-next-page").performTouchInput { click() }
         val list = tag("thread-timeline-list")
-        val toggle = tag("timeline-rail-mode")
+        tag("timeline-rail-mode").assertDoesNotExist()
         val rail = tag("timeline-rail")
         val count = tag("page-search-count")
-        fun dragToTop() = rail.performTouchInput { swipe(Offset(centerX, height * .8f), Offset(centerX, 0f), 480) }
         fun card(n: Int) = tag("timeline-turn-find-q$n")
         count.assertTextEquals("54")
-        toggle.assert(hasStateDescription("Visible turns"))
-        list.performScrollToIndex(12)
+        tag("timeline-rail-dates").assertDoesNotExist()
+        val actions = rail.fetchSemanticsNode().config[SemanticsActions.CustomActions]
+        fun navigate(label: Int) {
+            val action = actions.single { it.label == screen.activity.getString(label) }
+            screen.runOnIdle { assertTrue(action.action()) }
+        }
+        navigate(io.hydrion.hub.R.string.timeline_rail_last)
+        card(22).assertIsDisplayed()
+        navigate(io.hydrion.hub.R.string.timeline_rail_first)
+        card(1).assertIsDisplayed()
+        rail.performSemanticsAction(SemanticsActions.SetProgress) { it(13f) }
         val y = card(13).fetchSemanticsNode().boundsInRoot.top
-        // Both glyphs belong to one button. Switching at either end preserves the viewport.
-        toggle.performTouchInput { click(percentOffset(.24f, .5f)) }
-        toggle.assert(hasStateDescription("Whole thread"))
+        // A down away from the visible turns previews its date immediately. Cancellation must not seek.
+        rail.performTouchInput { down(Offset(centerX, 0f)) }
+        tag("timeline-rail-dates").assertIsDisplayed()
         assertEquals(y, card(13).fetchSemanticsNode().boundsInRoot.top, 1f)
-        toggle.performTouchInput { click(percentOffset(.76f, .5f)) }
-        toggle.assert(hasStateDescription("Visible turns"))
-        dragToTop()
-        card(13).assertIsDisplayed()
+        rail.performTouchInput { cancel() }
+        tag("timeline-rail-time").assertDoesNotExist()
+        assertEquals(y, card(13).fetchSemanticsNode().boundsInRoot.top, 1f)
         card(1).assertDoesNotExist()
 
         val field = tag("page-search-editor")
         field.performClick().performTextReplacement("PETAL_LOOKUP")
-        count.assertTextEquals("1/2")
-        tag("page-match:find-a18:tool:0").assertIsDisplayed()
-        toggle.performTouchInput { click() }
         count.assertTextEquals("1/2")
         tag("page-match:find-a18:tool:0").assertIsDisplayed()
         screen.onNodeWithContentDescription("Next match").performTouchInput { click() }
@@ -984,8 +988,12 @@ class ContextWindowInteractionTest {
         count.assertTextEquals("2/2")
         val scroll = { list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() }
         assertEquals(0f, scroll(), 0f)
-        // A drag through the cards stays a normal content scroll, even beside the active whole-thread rail.
-        list.performTouchInput { swipe(Offset(54.dp.toPx(), height * .8f), Offset(54.dp.toPx(), height * .26f), 450) }
+        // A gesture that starts on the cards never activates the full rail.
+        list.performTouchInput { down(Offset(54.dp.toPx(), height * .8f)) }
+        tag("timeline-rail-dates").assertDoesNotExist()
+        list.performTouchInput { moveTo(Offset(54.dp.toPx(), height * .26f), 450) }
+        tag("timeline-rail-time").assertDoesNotExist()
+        list.performTouchInput { up() }
         assertTrue(scroll() > 0f)
         screen.onNodeWithContentDescription("Clear search").performTouchInput { click() }
         count.assertTextEquals("54")
@@ -999,7 +1007,7 @@ class ContextWindowInteractionTest {
         openFixture("Reading")
         screen.openConversationInfo()
         tag("header-next-page").performTouchInput { click() }
-        tag("timeline-rail-mode").performTouchInput { click() }
+        tag("timeline-rail-mode").assertDoesNotExist()
         val rail = tag("timeline-rail")
         rail.performTouchInput { down(center) }
         val singleTime = tag("timeline-rail-time").assertIsDisplayed().fetchSemanticsNode().config[SemanticsProperties.Text]
@@ -1014,7 +1022,7 @@ class ContextWindowInteractionTest {
         tag("header-next-page").performTouchInput { click() }
         screen.onNodeWithText("No replies yet").assertIsDisplayed()
         tag("timeline-rail").assertDoesNotExist()
-        tag("timeline-rail-mode").performTouchInput { click() }
+        tag("timeline-rail-mode").assertDoesNotExist()
         tag("page-search-count").assertTextEquals("0")
     }
 

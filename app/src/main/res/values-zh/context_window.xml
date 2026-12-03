@@ -90,7 +90,7 @@
     <string name="timeline_unordered">事件顺序未记录</string>
     <string name="timeline_no_events">事件未记录</string>
     <string name="thread_timeline_empty">暂无回复</string>
-    <string name="timeline_rail_mode">时间轴范围</string>
-    <string name="timeline_rail_local">局部轴</string>
-    <string name="timeline_rail_full">完整轴</string>
+    <string name="timeline_rail_navigation">时间轴定位</string>
+    <string name="timeline_rail_first">转到第一轮</string>
+    <string name="timeline_rail_last">转到最后一轮</string>
 </resources>
