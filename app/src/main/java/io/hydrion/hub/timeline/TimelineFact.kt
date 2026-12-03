@@ -29,7 +29,7 @@ internal data class Observation(
 internal data class InputSlice(val event: String, val text: String?)
 internal data class AppAsset(val hash: String, val size: Long)
 internal enum class ContextPart { SYSTEM, TOOL_DEFINITION }
-internal data class TimelineSettings(val assistant: String, val provider: String, val model: String)
+internal data class TimelineSettings(val assistant: String, val provider: String?, val model: String?)
 
 internal sealed interface TimelineFact {
     data object Turn : TimelineFact

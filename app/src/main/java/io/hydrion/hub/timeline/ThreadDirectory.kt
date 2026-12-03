@@ -35,7 +35,8 @@ internal class ThreadDirectory private constructor(val root: File, val id: Strin
     }
 
     fun register(settings: TimelineSettings): String {
-        listOf(settings.assistant, settings.provider, settings.model).forEach(::checkId)
+        require((settings.provider == null) == (settings.model == null))
+        listOfNotNull(settings.assistant, settings.provider, settings.model).forEach(::checkId)
         val bytes = JSONObject().put("assistant", settings.assistant).put("provider", settings.provider)
             .put("model", settings.model).toString().toByteArray()
         val rev = digest(bytes)
@@ -63,7 +64,9 @@ internal class ThreadDirectory private constructor(val root: File, val id: Strin
         val bytes = File(File(root, "settings"), "$revision.json").readBytes()
         check(digest(bytes) == revision) { "Corrupt settings revision" }
         val obj = JSONObject(bytes.toString(Charsets.UTF_8))
-        return TimelineSettings(obj.getString("assistant"), obj.getString("provider"), obj.getString("model"))
+        return TimelineSettings(obj.getString("assistant"), obj.optional("provider"), obj.optional("model")).also {
+            require((it.provider == null) == (it.model == null))
+        }
     }
 
     /** Only bytes explicitly supplied by the caller enter assets/. No workspace paths are accepted. */
@@ -107,9 +110,10 @@ internal class ThreadDirectory private constructor(val root: File, val id: Strin
     }
 
     companion object {
-        fun create(parent: File, id: String, settings: TimelineSettings): ThreadDirectory {
-            require(id.matches(Regex("[a-zA-Z0-9_-]{1,128}")) && parent.isDirectory)
-            val dest = File(parent, id)
+        fun create(parent: File, id: String, settings: TimelineSettings, directoryName: String = id): ThreadDirectory {
+            checkId(id)
+            require(directoryName.matches(Regex("[a-zA-Z0-9_-]{1,128}")) && parent.isDirectory)
+            val dest = File(parent, directoryName)
             require(!dest.exists()) { "Thread already exists" }
             val stage = Files.createTempDirectory(parent.toPath(), ".creating-").toFile()
             try {

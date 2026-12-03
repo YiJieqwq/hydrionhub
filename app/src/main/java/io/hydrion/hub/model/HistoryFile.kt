@@ -70,6 +70,10 @@ internal class HistoryFile(context: Context) {
         })
     }
 
+    /** Keep the base and its accepted active overlay fixed while checking a migration candidate. */
+    fun <T> withCommittedSnapshot(block: (SavedWorkspace) -> T): T =
+        synchronized(publication) { block(load()) }
+
     fun save(saved: SavedWorkspace) = synchronized(publication) {
         atomicWrite(file, encodeWorkspace(saved))
         publication.baseOrder = historyOrder.incrementAndGet()
@@ -156,7 +160,7 @@ internal fun encodeWorkspace(saved: SavedWorkspace): JSONObject {
         .put("otherUnsent", JSONArray(saved.otherUnsent.map(::writeConversation)))
 }
 
-private fun readConversation(item: JSONObject, parameters: (JSONObject) -> Map<String, String>) = Conversation(
+internal fun readConversation(item: JSONObject, parameters: (JSONObject) -> Map<String, String> = ::readParameters) = Conversation(
     id = item.getString("id"), title = item.getString("title"),
     mode = Mode.valueOf(item.getString("mode")), pinned = item.optBoolean("pinned"),
     updatedAt = item.getLong("updatedAt"), messages = item.optJSONArray("messages").objects().map { readMessage(it, parameters) },
@@ -174,7 +178,7 @@ private fun readConversation(item: JSONObject, parameters: (JSONObject) -> Map<S
         Mode.entries.mapNotNull { mode -> json.readRoute(mode.name)?.let { mode to it } }.toMap()
     })
 
-private fun writeConversation(c: Conversation) = JSONObject().put("id", c.id).put("title", c.title)
+internal fun writeConversation(c: Conversation) = JSONObject().put("id", c.id).put("title", c.title)
     .put("mode", c.mode.name).put("pinned", c.pinned).put("updatedAt", c.updatedAt)
     .put("messages", JSONArray(c.messages.map(::writeMessage))).put("environmentId", c.environmentId).put("assistantId", c.assistantId)
     .apply {
@@ -241,7 +245,7 @@ private fun RemoteModel.toJson() = JSONObject().put("providerId", providerId).pu
 private fun JSONObject.readRoute(key: String): RemoteModel? =
     if (isNull(key)) null else getJSONObject(key).let { RemoteModel(it.getString("providerId"), it.getString("modelId")) }
 
-private fun writeMessage(m: Message): JSONObject = JSONObject().put("id", m.id).put("role", m.role.name)
+internal fun writeMessage(m: Message): JSONObject = JSONObject().put("id", m.id).put("role", m.role.name)
     .put("text", m.text).put("status", m.status.name).put("createdAt", m.createdAt).put("model", m.model)
     .put("parameters", JSONObject(m.parameters)).put("attachments", writeAttachments(m.attachments)).put("prompt", m.prompt)
     .put("thought", m.thought).put("tool", m.tool).put("imageKeys", JSONArray(m.imageKeys))
@@ -267,7 +271,7 @@ private fun writeMessage(m: Message): JSONObject = JSONObject().put("id", m.id).
         JSONObject().put("model", it.model).put("parameters", JSONObject(it.parameters)).put("remoteModel", it.remoteModel?.toJson())
     })
 
-private fun readMessage(j: JSONObject, readParams: (JSONObject) -> Map<String, String> = ::readParameters): Message {
+internal fun readMessage(j: JSONObject, readParams: (JSONObject) -> Map<String, String> = ::readParameters): Message {
     val keys = j.optJSONArray("imageKeys") ?: JSONArray()
     val parameters = j.optJSONObject("parameters") ?: JSONObject()
     return Message(id = j.getString("id"), role = Role.valueOf(j.getString("role")), text = j.optString("text"),

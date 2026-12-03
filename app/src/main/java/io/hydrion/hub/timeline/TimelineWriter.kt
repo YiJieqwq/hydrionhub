@@ -81,6 +81,7 @@ internal class TimelineWriter(private val db: SQLiteDatabase, private val dir: T
         val req = event(f.request, REQUEST)
         require(event(f.attempt, ATTEMPT).head.generation == req.head.generation)
         val config = settings(f.settings)
+        require(config.provider != null && config.model != null) { "Dispatch requires a bound route" }
         val inputs = f.inputs.map { input ->
             val row = event(input.event, INPUT, ITEM_END, TOOL_RESULT, OPAQUE, COMPACTION_APPLIED, ASSET, REQUEST_CONTEXT)
             if (row.head.kind == TOOL_RESULT) require(row.data.getString("outcome") != ToolOutcome.UNKNOWN.name)
