@@ -9,7 +9,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "io.hydrion.hub.reconstructed"
+        applicationId = "io.hydrion.hub.timeline.dev"
         minSdk = 26
         targetSdk = 35
         versionCode = 24

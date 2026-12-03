@@ -1,6 +1,6 @@
 # HydrionHub · 氢离子
 
-HydrionHub 是用 Kotlin 和 Jetpack Compose 编写的 Android 多模型客户端。0.1.6 恢复版保留了 0.1.5 的 DeepSeek 对话功能，并恢复了悬浮顶栏和输入框。默认模型是本机 Hydrion。恢复版使用独立包名 `io.hydrion.hub.reconstructed`，可以与原应用并排安装，两者分别保存聊天记录。
+HydrionHub 是用 Kotlin 和 Jetpack Compose 编写的 Android 多模型客户端。0.1.6 恢复版保留了 0.1.5 的 DeepSeek 对话功能，并恢复了悬浮顶栏和输入框。默认模型是本机 Hydrion。Timeline 开发版使用独立包名 `io.hydrion.hub.timeline.dev`，可与先前的 `io.hydrion.hub.reconstructed` 并排安装。两个安装分别保存聊天记录。
 
 ## 使用 DeepSeek
 

@@ -63,7 +63,7 @@ history view.
 
 The QA builder can opt into the release-derived, minified variant with
 `-PhydrionTimelineQa=true :app:assembleTimelineQa` and use the approved signing identity for this separate QA package.
-Its default package is `io.hydrion.hub.reconstructed.timelineqa`, with its own data
+Its default package is `io.hydrion.hub.timeline.dev.timelineqa`, with its own data
 and the launcher **Hydrion Timeline QA**. Its manifest omits Internet permission.
 Responses come from an in-memory fixture. No provider setup, external files, real accounts
 or chat imports are needed.
@@ -87,7 +87,7 @@ Cancelling a new question should leave no confirmed result or delivery.
 ### Streaming tool: on-device force-stop check
 
 Use the launcher **Hydrion Timeline QA / Hydrion 时间轴测试** (package
-`io.hydrion.hub.reconstructed.timelineqa`). Both prompts below run the fixed
+`io.hydrion.hub.timeline.dev.timelineqa`). Both prompts below run the fixed
 `sample_progress` fixture locally from the chat composer. Keep the built-in Timeline
 fixture model selected. No account, tool toggle or network connection is needed.
 
