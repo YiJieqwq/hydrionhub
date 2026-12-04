@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -102,20 +101,19 @@ internal fun InlineToolFields(record: InlineToolRecord, query: String, openRecor
 @Composable
 private fun InlineField(label: Int?, value: AnnotatedString, monospace: Boolean = false,
     literalLabel: String? = null, openRecord: (() -> Unit)? = null, maxLines: Int = 8) {
-    val ink = LocalContentColor.current
+    val colors = chatStepColors(LocalMessageStyle.current.tone == MessageTone.Dark)
     val caption = label?.let { stringResource(it) } ?: literalLabel.orEmpty()
     val action = if (openRecord == null) Modifier else Modifier.clickable(interactionSource = null, indication = StepIndication,
         role = Role.Button, onClickLabel = stringResource(R.string.turn_tool_details), onClick = openRecord)
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(caption, style = MaterialTheme.typography.labelSmall, color = ink.copy(alpha = .72f))
+        Text(caption, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
         if (monospace) {
             Box(action.background(Color(0xFF1B2023), HubShapes.Small)
                 .semantics { stateDescription = caption }.padding(horizontal = 8.dp, vertical = 6.dp)) {
                 Text(value, color = Color(0xFFDCE2E5), fontFamily = FontFamily.Monospace, fontSize = 11.sp,
                     lineHeight = 14.sp, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
             }
-        } else Text(value, Modifier.fillMaxWidth().then(action), color = if (LocalMessageStyle.current.tone == MessageTone.Dark)
-            Color(0xFFBFE5F6) else ink.copy(alpha = .8f), fontSize = 12.sp, lineHeight = 16.8.sp,
-            letterSpacing = 0.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+        } else Text(value, Modifier.fillMaxWidth().then(action), style = MaterialTheme.typography.bodySmall,
+            maxLines = 4, overflow = TextOverflow.Ellipsis)
     }
 }

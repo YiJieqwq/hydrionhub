@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -69,6 +70,7 @@ internal fun ChatThoughtContent(text: String, query: String, slot: Int, full: Bo
             .verticalScroll(scroll, enabled = false, reverseScrolling = true)
     }
     Box(frame) {
-        MarkdownBody(text, query, width, body = MaterialTheme.typography.bodySmall, chat = true)
+        val body = MaterialTheme.typography.bodySmall.copy(fontFamily = LocalTextStyle.current.fontFamily)
+        MarkdownBody(text, query, width, body = body, chat = true)
     }
 }

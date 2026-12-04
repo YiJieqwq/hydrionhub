@@ -193,7 +193,8 @@ class ReplyBubbleInteractionTest {
             dark = MessagePalette(custom, defaultMessagePalette(MessageTone.Dark).user), assistantBubble = true)
         val dark = tone == MessageTone.Dark
         val fill = parseColor(if (dark) "#000000" else "#FAFAFB")
-        val ink = parseColor(if (dark) "#B5CAD7" else "#202124")
+        val bodyInk = parseColor(if (dark) "#DFE3E7" else "#171C1F")
+        val fieldLabelInk = parseColor(if (dark) "#C0C8CD" else "#40484C")
         val stepTitleInk = parseColor(if (dark) "#B4CAD6" else "#4D616C")
         val thought = label(R.string.turn_thinking)
         val thoughtHeader = hasTestTag("step-thought-header:0")
@@ -204,7 +205,7 @@ class ReplyBubbleInteractionTest {
         open(initial = usageChat(reply))
         setStyle(if (dark) MessageStyle(tone = MessageTone.Dark) else style)
         val warning = textInk("Offline warning")
-        assertNotEquals(ink, warning)
+        assertNotEquals(bodyInk, warning)
         fun checkCards() {
             assertReplyCardEdges("message-thought")
             assertReplyCardEdges("message-tool-chain")
@@ -252,27 +253,34 @@ class ReplyBubbleInteractionTest {
         toolDetailToggle(-1).performClick()
         checkCards()
         for ((tag, text) in listOf("message-thought" to reply.thought, "message-tool-chain" to "One public match.")) {
-            val detailInk = when {
-                tag == "message-thought" -> ink
-                dark -> parseColor("#BFE5F6")
-                else -> Color(ink).copy(alpha = .8f).toArgb()
-            }
             val detailNode = if (tag == "message-thought") thoughtBody else screen.onNodeWithText(text, useUnmergedTree = true)
-            assertEquals(detailInk, layoutOf(detailNode).layoutInput.style.color.toArgb())
+            val style = layoutOf(detailNode).layoutInput.style
+            assertEquals(bodyInk, style.color.toArgb())
+            assertEquals(12.sp, style.fontSize)
+            assertEquals(16.sp, style.lineHeight)
+            assertEquals(.4.sp, style.letterSpacing)
+            assertEquals(400, style.fontWeight?.weight)
             val card = screen.onNodeWithTag(tag).fetchSemanticsNode().boundsInWindow
             val detail = detailNode.fetchSemanticsNode().boundsInWindow
             val pixels = snapshot(tag)
+            val hasBodyInk = ((detail.top - card.top).roundToInt() until (detail.bottom - card.top).roundToInt()).any { y ->
+                ((detail.left - card.left).roundToInt() until (detail.right - card.left).roundToInt()).any { x -> pixels.getPixel(x, y) == bodyInk }
+            }
+            assertTrue("Expanded text draws its surface color in $tag", hasBodyInk)
             val detailRight = if (tag == "message-thought") screen.onNodeWithTag("step-thought-full:0", useUnmergedTree = true)
                 .fetchSemanticsNode().boundsInWindow.right else detail.right
             val right = (detailRight - card.left).roundToInt() - 1
             assertEquals("Expanded content edge", fill, pixels.getPixel(right, (detail.center.y - card.top).roundToInt()))
         }
+        val fieldLabel = screen.onNode(hasAnyAncestor(hasTestTag("step-inline-detail:tool:-1")) and
+            hasText(label(R.string.turn_tool_result)), useUnmergedTree = true)
+        assertEquals(fieldLabelInk, layoutOf(fieldLabel).layoutInput.style.color.toArgb())
         if (dark) {
             for (material in CardMaterial.entries) {
                 setStyle(style.copy(material = material))
                 checkCards()
-                assertEquals(ink, layoutOf(thoughtBody).layoutInput.style.color.toArgb())
-                assertEquals(parseColor("#BFE5F6"), textInk("One public match."))
+                assertEquals(bodyInk, layoutOf(thoughtBody).layoutInput.style.color.toArgb())
+                assertEquals(bodyInk, textInk("One public match."))
             }
         }
         screen.onNode(thoughtHeader).performClick()
@@ -284,7 +292,7 @@ class ReplyBubbleInteractionTest {
         val bodyCard = snapshot("message-assistant-body")
         assertEquals(parseColor(custom.border), bodyCard.getPixel(bodyCard.width / 2, 0))
         val link = textLayout("Guide").layoutInput.text
-        assertTrue(link.spanStyles.any { it.item.textDecoration == TextDecoration.Underline && it.item.color.toArgb() != ink })
+        assertTrue(link.spanStyles.any { it.item.textDecoration == TextDecoration.Underline && it.item.color.toArgb() != bodyInk })
         assertEquals(warning, textInk("Offline warning"))
     }
 
@@ -1532,7 +1540,7 @@ class ReplyBubbleInteractionTest {
         val headings = (1..6).map { "Heading $it" }
         val body = headings.mapIndexed { i, name -> "#".repeat(i + 1) + " " + name }.joinToString("\n\n") +
             "\n\nParagraph **body** with `inline`\n\n```kotlin\nplain_sample\n```"
-        val reply = answer.copy(text = body, toolCalls = listOf(ReplyToolCall("lookup", ToolCallState.Completed, 0,
+        val reply = answer.copy(text = body, thought = "Review **soil** with `sample`", toolCalls = listOf(ReplyToolCall("lookup", ToolCallState.Completed, 0,
             arguments = "{}", result = "A sample result.")))
         open(fontScale = 1.5f, initial = Conversation(messages = listOf(reply)))
         fun size(text: String) = textLayout(text).layoutInput.style.fontSize.value
@@ -1551,9 +1559,21 @@ class ReplyBubbleInteractionTest {
         }
         assertEquals(500, textLayout("lookup").layoutInput.style.fontWeight?.weight)
         assertEquals(13f, size("plain_sample"), .01f)
+        val thoughtHeader = screen.onNodeWithTag("step-thought-header:0")
+        thoughtHeader.performScrollTo().performClick()
+        val reading = layoutOf(thoughtDetailText(0, "Review soil with sample")).layoutInput
+        assertEquals(12.sp, reading.style.fontSize)
+        assertEquals(16.sp, reading.style.lineHeight)
+        assertEquals(1.5f, reading.density.fontScale, .01f)
+        assertTrue(reading.text.spanStyles.any { it.item.fontWeight?.weight == 600 && reading.text.substring(it.start, it.end) == "soil" })
+        assertTrue(reading.text.spanStyles.any { it.item.fontFamily == androidx.compose.ui.text.font.FontFamily.Monospace && reading.text.substring(it.start, it.end) == "sample" })
+        thoughtHeader.performClick()
         screen.onNodeWithText("A sample result.").assertDoesNotExist()
         toolDetailToggle(-1).performScrollTo().performClick()
-        assertEquals(12f, size("A sample result."), .01f)
+        val result = textLayout("A sample result.").layoutInput
+        assertEquals(12.sp, result.style.fontSize)
+        assertEquals(16.sp, result.style.lineHeight)
+        assertEquals(1.5f, result.density.fontScale, .01f)
         assertEquals(1.5f, paragraph.density.fontScale, .01f)
         screen.onNode(hasText("lookup") and hasClickAction()).performClick()
         val sheet = hasAnyAncestor(hasTestTag("turn-action-sheet"))

@@ -505,7 +505,8 @@ private fun InlineStepDetail(open: Boolean, tag: String, content: @Composable ()
         Column(Modifier.fillMaxWidth().testTag("step-inline-detail:$tag").padding(stepBodyPadding),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             StepDetailDivider()
-            content()
+            val colors = chatStepColors(LocalMessageStyle.current.tone == MessageTone.Dark)
+            CompositionLocalProvider(LocalContentColor provides colors.onSurface, content = content)
         }
     }
 }
@@ -593,8 +594,8 @@ private fun ExpandingCardBody(visible: Boolean, content: @Composable () -> Unit)
 
 private enum class ChatStepKind(val tag: String) { Thought("thought"), Tool("tool") }
 
-// Ocean role colors for chat step controls. The transcript and recorded detail keep their own ink.
-private data class ChatStepColors(val primary: Color, val secondary: Color, val error: Color,
+// Ocean role colors for the controls and inline detail inside chat Steps.
+internal data class ChatStepColors(val primary: Color, val secondary: Color, val error: Color,
     val onSurface: Color, val onSurfaceVariant: Color, val outlineVariant: Color)
 
 private val darkChatSteps = ChatStepColors(
@@ -605,7 +606,7 @@ private val lightChatSteps = ChatStepColors(
     primary = Color(0xFF116682), secondary = Color(0xFF4D616C), error = Color(0xFFBA1A1A),
     onSurface = Color(0xFF171C1F), onSurfaceVariant = Color(0xFF40484C), outlineVariant = Color(0xFFC0C8CD)
 )
-private fun chatStepColors(dark: Boolean) = if (dark) darkChatSteps else lightChatSteps
+internal fun chatStepColors(dark: Boolean) = if (dark) darkChatSteps else lightChatSteps
 private data class ChatStepPresentation(val kind: ChatStepKind, val slot: Int, val running: Boolean,
     val failed: Boolean = false, val incomplete: Boolean = false, val summary: String? = null)
 

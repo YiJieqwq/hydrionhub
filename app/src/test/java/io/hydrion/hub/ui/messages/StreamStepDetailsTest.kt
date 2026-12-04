@@ -2,8 +2,12 @@ package io.hydrion.hub.ui.messages
 
 import android.graphics.Bitmap
 import android.os.Looper
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.sp
 import androidx.core.view.drawToBitmap
 import androidx.test.platform.app.InstrumentationRegistry
 import io.hydrion.hub.R
@@ -159,6 +163,15 @@ class StreamStepDetailsTest : PlainChatFixture() {
         beginThought()
         preview.assertIsDisplayed()
         full.assertDoesNotExist()
+        fun readingStyle(value: String) = mutableListOf<TextLayoutResult>().let { layouts ->
+            field("thought:0", value).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            layouts.single().layoutInput.style
+        }
+        val previewStyle = readingStyle(firstReading)
+        val dark = MessageStyleStore.shared(screen.activity).style.value.tone == MessageTone.Dark
+        assertEquals(if (dark) Color(0xFFDFE3E7) else Color(0xFF171C1F), previewStyle.color)
+        assertEquals(12.sp, previewStyle.fontSize)
+        assertEquals(16.sp, previewStyle.lineHeight)
         assertTrue("Short text uses its natural height", heightDp(preview) in 1f..99f)
         appendThought(moreReadings)
         screen.waitForIdle()
@@ -180,6 +193,7 @@ class StreamStepDetailsTest : PlainChatFixture() {
         preview.assertDoesNotExist()
         assertTrue("Full mode reveals more than the preview", heightDp(full) > 100f)
         field("thought:0", firstReading + moreReadings + tail).assertIsDisplayed()
+        assertEquals(previewStyle, readingStyle(firstReading + moreReadings + tail))
         savePreview("thought-${width}-full")
         header.performClick()
         full.assertDoesNotExist()
