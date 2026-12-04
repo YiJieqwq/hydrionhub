@@ -8,6 +8,7 @@ import io.hydrion.hub.timeline.ThreadTimeline
 import io.hydrion.hub.timeline.TimelineFact as Fact
 import io.hydrion.hub.timeline.TimelineSettings
 import io.hydrion.hub.timeline.digest
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipFile
 import java.util.zip.ZipEntry
@@ -20,6 +21,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
 
@@ -90,22 +92,27 @@ class ThreadPackageTest {
         }
     }
 
+    private fun fixtureArchive(archive: File, change: (MutableMap<String, ByteArray>) -> Unit): File {
+        val broken = files.newFile()
+        val data = ZipFile(archive).use { z -> z.entries().asSequence().associate { entry ->
+            entry.name to z.getInputStream(entry).use { it.readBytes() }
+        }.toMutableMap() }
+        val header = JSONObject(data.remove("manifest.json")!!.decodeToString())
+        change(data)
+        val sums = JSONObject().also { m -> data.forEach { (k,v) -> m.put(k,digest(v)) } }
+        data["manifest.json"] = header.put("sha256",sums).toString().toByteArray()
+        ZipOutputStream(broken.outputStream()).use { output ->
+            data.forEach { (name,bytes) -> output.putNextEntry(ZipEntry(name)); output.write(bytes); output.closeEntry() }
+        }
+        return broken
+    }
+
     @Test fun untrustedRowsMustRebuildCleanlyEvenWhenTheSenderRecomputesChecksums() = runBlocking {
         fixture()
         val archive = File(files.root,"valid.zip")
         ThreadPackage.pack(stage, id, archive)
-        val broken = File(files.root,"bad.zip")
         fun mutate(change: (MutableMap<String,ByteArray>) -> Unit) {
-            val data = ZipFile(archive).use { z -> z.entries().asSequence().associate { entry ->
-                entry.name to z.getInputStream(entry).use { it.readBytes() }
-            }.toMutableMap() }
-            val header = JSONObject(data.remove("manifest.json")!!.decodeToString())
-            change(data)
-            val sums = JSONObject().also { m -> data.forEach { (k,v) -> m.put(k,digest(v)) } }
-            data["manifest.json"] = header.put("sha256",sums).toString().toByteArray()
-            ZipOutputStream(broken.outputStream()).use { output ->
-                data.forEach { (name,bytes) -> output.putNextEntry(ZipEntry(name)); output.write(bytes); output.closeEntry() }
-            }
+            val broken = fixtureArchive(archive, change)
             val privateStage = File(files.root,"never-published")
             assertThrows(Exception::class.java) { ThreadPackage.unpack(broken, privateStage) }
             assertFalse(privateStage.exists())
@@ -116,6 +123,65 @@ class ThreadPackageTest {
         mutate { rows -> rows.remove(rows.keys.single { it.startsWith("assets/") }) }
         mutate { rows -> rows["rows/provider_body"] = byteArrayOf(0) }
     }
+
+    @Test fun assetInputOwnershipIsCheckedBeforeImportPublishesTheThread() = runBlocking {
+        fixture()
+        ThreadTimeline.open(stage, id).use { timeline ->
+            timeline.append(listOf(event("other-version", Fact.Generation("turn"))))
+        }
+        val database = File(stage, "timeline.db")
+        openDb(database, false).use { db -> db.transaction {
+            // Ordinary Chat's input is source-backed and belongs directly to its turn.
+            db.execSQL("""INSERT INTO evt(eid,kind,turn,parent,subject,observed,origin,data) VALUES
+                ('source:user','INPUT','turn','turn','user',30,'CLIENT','{}'),
+                ('source:retired','INPUT','turn','turn','retired',31,'CLIENT','{"deleted":true}'),
+                ('delete:retired','VERSION_DELETED','turn','source:retired','retired',32,'CLIENT','{}')""")
+            db.execSQL("INSERT INTO chat_source VALUES('user','source:user',0),('retired','source:retired',1)")
+            db.execSQL("""INSERT INTO evt(eid,kind,turn,parent,observed,origin,data)
+                SELECT 'chat-asset','ASSET',turn,'source:user',33,'CLIENT',data FROM evt WHERE eid='asset'""")
+        } }
+        val valid = files.newFile("both-writer-shapes.zip")
+        ThreadPackage.pack(stage, id, valid)
+
+        val target = files.newFolder()
+        val existing = SavedWorkspace(history = listOf(Conversation(id = "existing", title = "Keep this thread")))
+        val store = ThreadChatStore(target)
+        assertTrue(store.write(HistoryChanges().full(existing)))
+        val beforeFiles = File(target, "shared-v1/files").list()!!.toSet()
+        var publications = 0
+        val transfer = ThreadTransfer(RuntimeEnvironment.getApplication(), ThreadChatStore(target,
+            beforeThreadImportCommit = { publications++ }))
+        val table = ThreadPackageTable("evt", threadRowColumns.getValue("evt"))
+        val inconsistencies = listOf(
+            "UPDATE evt SET parent='attempt' WHERE eid='input'",
+            "UPDATE evt SET gen='other-version' WHERE eid IN ('input','asset')",
+            "UPDATE evt SET gen=NULL WHERE eid IN ('input','asset')",
+            "UPDATE evt SET parent=NULL WHERE eid='generation'",
+            "UPDATE evt SET parent='turn' WHERE eid='chat-asset'",
+        )
+        for (statement in inconsistencies) {
+            val eventRows = openDb(database,false).use { db ->
+                db.beginTransaction()
+                try {
+                    db.execSQL(statement)
+                    ByteArrayOutputStream().also { ThreadPackageRows.write(db, table, id, it) }.toByteArray()
+                } finally { db.endTransaction() }
+            }
+            val sample = fixtureArchive(valid) { it[table.path] = eventRows }
+            assertThrows(IllegalArgumentException::class.java) { runBlocking { transfer.importThread(sample) } }
+            assertEquals(0, publications)
+            assertEquals(existing, ThreadChatStore(target).load())
+            assertEquals(beforeFiles, File(target, "shared-v1/files").list()!!.toSet())
+        }
+        assertEquals(id, transfer.importThread(valid).first.id)
+        assertEquals(1, publications)
+        ThreadChatStore(target).database(id).use { db ->
+            assertEquals(2L, db.compileStatement("SELECT count(*) FROM evt WHERE kind='ASSET'").use { it.simpleQueryForLong() })
+            assertEquals(1L, db.compileStatement("SELECT deleted FROM chat_source WHERE source='retired'").use { it.simpleQueryForLong() })
+            assertNull(db.readOptionalJson("body:retired"))
+        }
+    }
+
     @Test fun settingsAndNestedMetadataHaveExplicitFieldAndDuplicateChecks() = runBlocking {
         assertThrows(IllegalArgumentException::class.java) {
             packageJson("""{"outer":{"field":1,"field":2}}""".toByteArray())

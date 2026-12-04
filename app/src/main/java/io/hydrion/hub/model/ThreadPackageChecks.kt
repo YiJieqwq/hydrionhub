@@ -78,6 +78,16 @@ internal fun packageReferences(db: SQLiteDatabase, dir: ThreadDirectory): Packag
         (e.gen IS NOT NULL AND (g.kind IS NOT 'GENERATION' OR g.turn<>e.turn)) LIMIT 1""")
     db.none("""SELECT 1 FROM evt e JOIN evt p ON p.eid=e.parent WHERE
         e.turn<>p.turn OR e.seq<=p.seq LIMIT 1""")
+    // Asset ownership follows INPUT up to its generation or directly to a chat turn.
+    // Validate both writer shapes before using this ancestry to select portable bytes.
+    db.none("""SELECT 1 FROM evt WHERE
+        (kind='TURN' AND (turn IS NOT eid OR parent IS NOT NULL OR gen IS NOT NULL)) OR
+        (kind='GENERATION' AND (parent IS NOT turn OR gen IS NOT eid)) LIMIT 1""")
+    db.none("""SELECT 1 FROM evt i LEFT JOIN evt p ON p.eid=i.parent
+        LEFT JOIN chat_source s ON s.event=i.eid WHERE i.kind='INPUT' AND NOT (
+            (p.kind IS 'GENERATION' AND i.gen IS p.eid AND p.turn IS i.turn) OR
+            (p.kind IS 'TURN' AND i.parent IS i.turn AND i.gen IS NULL AND s.event IS NOT NULL)
+        ) LIMIT 1""")
     db.none("""SELECT 1 FROM chat_source s JOIN evt e ON e.eid=s.event LEFT JOIN chat_revision r ON r.source=s.source
         WHERE s.deleted NOT IN (0,1) OR e.kind NOT IN ('INPUT','GENERATION') OR e.subject IS NOT s.source OR
         (s.deleted=0 AND r.source IS NULL) OR (s.deleted=1 AND r.source IS NOT NULL) OR
