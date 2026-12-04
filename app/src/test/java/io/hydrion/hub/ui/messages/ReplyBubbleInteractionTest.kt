@@ -301,7 +301,7 @@ class ReplyBubbleInteractionTest {
                     val bounds = rows[i].getUnclippedBoundsInRoot()
                     assertEquals(44.dp, bounds.bottom - bounds.top)
                 }
-                assertEquals(475, textLayout(label(R.string.turn_copy_markdown_source)).layoutInput.style.fontWeight?.weight)
+                assertEquals(500, textLayout(label(R.string.turn_copy_markdown_source)).layoutInput.style.fontWeight?.weight)
                 val sheet = snapshot("turn-action-sheet", sheet = true)
                 val expected = if (tone == MessageTone.Dark) Color.Black else Color.White
                 assertEquals(expected.toArgb(), sheet.getPixel(4, sheet.height / 2))
@@ -320,14 +320,14 @@ class ReplyBubbleInteractionTest {
         userEditor.performTextReplacement("Edited prompt")
         confirm(R.string.settings_save)
         screen.onNodeWithText("Edited prompt").assertIsDisplayed()
-        assertChatTextStyle(textLayout("Edited prompt").layoutInput.style, weight = 375)
+        assertChatTextStyle(textLayout("Edited prompt").layoutInput.style, weight = 400)
         more()
         tap(R.string.turn_edit)
         val assistantEditor = screen.onNode(hasSetTextAction() and hasText(answer.text)).assertIsDisplayed()
         assertChatTextStyle(layoutOf(assistantEditor).layoutInput.style)
         assistantEditor.performTextReplacement("已编辑 Edited")
         confirm(R.string.settings_save)
-        assertChatTextStyle(textLayout("已编辑 Edited").layoutInput.style, weight = 375)
+        assertChatTextStyle(textLayout("已编辑 Edited").layoutInput.style, weight = 400)
     }
 
     private fun usageChat(reply: Message, vararg revisions: Message) = Conversation(title = "Usage fixture",
@@ -386,10 +386,16 @@ class ReplyBubbleInteractionTest {
     }
 
     @Test @Config(qualifiers = "en-rUS-w407dp-h915dp-xxhdpi")
-    fun englishMessagesOnPhone() = checkMessageGeometry(narrow = false, chinese = false)
+    fun englishMessagesOnPhone() = checkMessageGeometry(widthDp = 407, chinese = false)
 
     @Test @Config(qualifiers = "zh-rCN-w407dp-h915dp-xxhdpi")
-    fun chineseMessagesOnPhone() = checkMessageGeometry(narrow = false, chinese = true)
+    fun chineseMessagesOnPhone() = checkMessageGeometry(widthDp = 407, chinese = true)
+
+    @Test @Config(qualifiers = "en-rUS-w393dp-h851dp-xxhdpi")
+    fun englishMessagesOn393dp() = checkMessageGeometry(widthDp = 393, chinese = false)
+
+    @Test @Config(qualifiers = "zh-rCN-w393dp-h851dp-xxhdpi")
+    fun chineseMessagesOn393dp() = checkMessageGeometry(widthDp = 393, chinese = true)
 
     @Test fun savedSearchDetailsUseTheRecordedQuerySourcesAndLegacyFallback() {
         val nativeUrl = "https://catalog.example.invalid/palette"
@@ -446,19 +452,21 @@ class ReplyBubbleInteractionTest {
     }
 
     @Test @Config(qualifiers = "en-rUS-w320dp-h915dp-xxhdpi")
-    fun englishMessagesOnNarrowScreen() = checkMessageGeometry(narrow = true, chinese = false)
+    fun englishMessagesOnNarrowScreen() = checkMessageGeometry(widthDp = 320, chinese = false)
 
     @Test @Config(qualifiers = "zh-rCN-w320dp-h915dp-xxhdpi")
-    fun chineseMessagesOnNarrowScreen() = checkMessageGeometry(narrow = true, chinese = true)
+    fun chineseMessagesOnNarrowScreen() = checkMessageGeometry(widthDp = 320, chinese = true)
 
-    private fun checkMessageGeometry(narrow: Boolean, chinese: Boolean) {
-        assertEquals(if (narrow) 320 else 407, screen.activity.resources.configuration.screenWidthDp)
+    private fun checkMessageGeometry(widthDp: Int, chinese: Boolean) {
+        assertEquals(widthDp, screen.activity.resources.configuration.screenWidthDp)
         val short = if (chinese) "给我一份灯塔巡检清单。" else "Review the plan."
         val long = if (chinese) "请逐项核对交付清单，再确认下一步安排，并把变更告知团队。"
             else "Review the plan and confirm the next milestone with the team."
         val first = question.copy(text = short, createdAt = 1738555506000L)
         val second = question.copy(id = "long", sourceId = "long", text = long, createdAt = first.createdAt + 1000)
-        val last = answer.copy(model = "Beacon QA", text = if (chinese) "已核对。" else "Checked.", createdAt = first.createdAt + 2000)
+        val heading = if (chinese) "巡检结果" else "Inspection"
+        val response = if (chinese) "已核对。" else "Checked."
+        val last = answer.copy(model = "Beacon QA", text = "# $heading\n\n$response", createdAt = first.createdAt + 2000)
         open(initial = Conversation(messages = listOf(first, second, last)))
         val density = screen.activity.resources.displayMetrics.density
         val profile = LocalProfileStore.shared(screen.activity)
@@ -480,29 +488,35 @@ class ReplyBubbleInteractionTest {
                 val lastAction = node(hasClickAction() and hasAnyDescendant(moreIcon))
                     .fetchSemanticsNode().boundsInWindow
                 val bylineBox = byline.fetchSemanticsNode().boundsInWindow
-                assertEquals(475, layoutOf(byline).layoutInput.style.fontWeight?.weight)
+                assertEquals(500, layoutOf(byline).layoutInput.style.fontWeight?.weight)
                 val timeBox = time.fetchSemanticsNode().boundsInWindow
                 near(24f, avatar.width)
                 near(24f, avatar.height)
                 near(8f, if (user) avatar.left - bylineBox.right else bylineBox.left - avatar.right)
-                assertTrue("Time follows the body", timeBox.top >= node(hasText(msg.text)).fetchSemanticsNode().boundsInWindow.bottom)
+                val text = if (user) msg.text else response
+                assertTrue("Time follows the body", timeBox.top >= node(hasText(text)).fetchSemanticsNode().boundsInWindow.bottom)
                 near(6f, timeBox.left - lastAction.right)
                 near(0f, timeBox.center.y - lastAction.center.y)
-                val layout = textLayout(msg.text)
-                assertChatTextStyle(layout.layoutInput.style, weight = 375)
+                val layout = textLayout(text)
+                assertChatTextStyle(layout.layoutInput.style, weight = 400)
                 assertEquals(if (user) 21.7.sp else 23.55.sp, layout.layoutInput.style.lineHeight)
                 if (user) {
                     val bubble = node(hasTestTag("message-user-bubble")).fetchSemanticsNode().boundsInWindow
                     val lines = when {
                         msg == first -> 1
-                        narrow -> 3
+                        widthDp == 320 -> 3
                         else -> 2
                     }
-                    assertEquals(lines, textLayout(msg.text).lineCount)
+                    assertEquals(lines, layout.lineCount)
                     val inkWidth = (0 until lines).maxOf(layout::getLineRight) - (0 until lines).minOf(layout::getLineLeft)
                     assertEquals("12dp padding on both sides of the shaped text", inkWidth + 24 * density, bubble.width, 2f)
                     near(24f + 22f * lines, bubble.height)
                     near(0f, avatar.right - bubble.right)
+                } else {
+                    val headingLayout = layoutOf(node(hasText(heading)))
+                    assertEquals(600, headingLayout.layoutInput.style.fontWeight?.weight)
+                    assertEquals(1, headingLayout.lineCount)
+                    assertEquals(heading.length, headingLayout.getLineEnd(0, visibleEnd = true))
                 }
             }
         } finally {
@@ -548,7 +562,7 @@ class ReplyBubbleInteractionTest {
             val bounds = screen.onNodeWithTag("message-user-bubble").getUnclippedBoundsInRoot()
             val paragraph = textLayout(prompt.text)
             assertEquals(1, paragraph.lineCount)
-            assertChatTextStyle(paragraph.layoutInput.style, weight = 375)
+            assertChatTextStyle(paragraph.layoutInput.style, weight = 400)
             val density = screen.activity.resources.displayMetrics.density
             val textWidth = paragraph.getLineRight(0) - paragraph.getLineLeft(0)
             assertEquals("12dp on each side of the shaped Chinese text", textWidth + 24 * density,
@@ -1470,9 +1484,9 @@ class ReplyBubbleInteractionTest {
         open(fontScale = 1.5f, initial = Conversation(messages = listOf(reply)))
         fun size(text: String) = textLayout(text).layoutInput.style.fontSize.value
         val paragraph = textLayout("Paragraph body with inline").layoutInput
-        assertChatTextStyle(paragraph.style, weight = 375)
+        assertChatTextStyle(paragraph.style, weight = 400)
         assertTrue(paragraph.text.spanStyles.any {
-            it.item.fontWeight?.weight == 575 &&
+            it.item.fontWeight?.weight == 600 &&
                 paragraph.text.text.substring(it.start, it.end) == "body"
         })
         val code = paragraph.text.spanStyles.single { it.item.fontFamily == androidx.compose.ui.text.font.FontFamily.Monospace }.item
@@ -1480,9 +1494,9 @@ class ReplyBubbleInteractionTest {
         assertEquals(androidx.compose.ui.text.font.FontWeight.Normal, code.fontWeight)
         for ((name, reference) in headings.zip(listOf(22.765f, 19.939f, 17.741f, 15.7f, 14.758f, 13.816f))) {
             assertEquals(name, reference, size(name), .002f)
-            assertEquals(name, 575, textLayout(name).layoutInput.style.fontWeight?.weight)
+            assertEquals(name, 600, textLayout(name).layoutInput.style.fontWeight?.weight)
         }
-        assertEquals(475, textLayout("lookup").layoutInput.style.fontWeight?.weight)
+        assertEquals(500, textLayout("lookup").layoutInput.style.fontWeight?.weight)
         assertEquals(13f, size("plain_sample"), .01f)
         screen.onNodeWithText("A sample result.").assertDoesNotExist()
         toolDetailToggle(-1).performScrollTo().performClick()

@@ -1539,7 +1539,7 @@ class ComposerPanelJourneyTest {
         }
         val field = if (raised) ui.onNodeWithText("Message HydrionHub", useUnmergedTree = true) else editor
         val fieldLayout = layout(field.assertIsDisplayed())
-        assertChatTextStyle(fieldLayout.layoutInput.style, weight = 375)
+        assertChatTextStyle(fieldLayout.layoutInput.style, weight = 400)
         assertEquals(1, fieldLayout.lineCount)
         assertFalse(fieldLayout.isLineEllipsized(0))
         assertFalse(fieldLayout.didOverflowHeight)
@@ -1553,9 +1553,9 @@ class ComposerPanelJourneyTest {
         val titleLayout = layout(title)
         val effortLayout = layout(effort)
         assertEquals(14.sp, titleLayout.layoutInput.style.fontSize)
-        assertEquals(FontWeight(475), titleLayout.layoutInput.style.fontWeight)
+        assertEquals(FontWeight.Medium, titleLayout.layoutInput.style.fontWeight)
         assertEquals(14.sp, effortLayout.layoutInput.style.fontSize)
-        assertEquals(FontWeight(475), effortLayout.layoutInput.style.fontWeight)
+        assertEquals(FontWeight.Medium, effortLayout.layoutInput.style.fontWeight)
         val screenWidth = ui.activity.resources.configuration.screenWidthDp
         val density = ui.density.density
         val root = ui.onRoot().fetchSemanticsNode().boundsInRoot

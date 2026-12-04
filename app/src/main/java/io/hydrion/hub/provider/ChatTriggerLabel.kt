@@ -14,6 +14,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
+import androidx.compose.ui.unit.dp
 import io.hydrion.hub.ui.messages.LocalMessageStyle
 
 internal val PeakEffortLabelColor = Color(0xFF924FF7)
@@ -78,10 +79,14 @@ internal fun ChatTriggerText(label: ChatTriggerLabel, dark: Boolean, style: Text
     }) { children, limits ->
         val name = children.first()
         // Under severe truncation even a user-defined effort may be long. Keep room for both labels.
-        val nameReserve = minOf(name.maxIntrinsicWidth(Constraints.Infinity), limits.maxWidth / 3)
-        val gap = if (children.size > 1) gapPx.coerceAtMost(limits.maxWidth - nameReserve) else 0
+        val nameWidth = name.maxIntrinsicWidth(Constraints.Infinity)
+        val nameReserve = minOf(nameWidth, limits.maxWidth / 3)
+        val normalGap = if (children.size > 1) gapPx.coerceAtMost(limits.maxWidth - nameReserve) else 0
         // The button reserves the widest choice for a stable hit area. End-align only the visible pair.
-        val effort = children.getOrNull(1)?.measure(limits.copy(minWidth = 0, maxWidth = limits.maxWidth - nameReserve - gap))
+        val effort = children.getOrNull(1)?.measure(limits.copy(minWidth = 0, maxWidth = limits.maxWidth - nameReserve - normalGap))
+        // If only a fraction of the word space would clip the name, borrow at most 1dp from that space.
+        val roomForGap = limits.maxWidth - (effort?.width ?: 0) - nameWidth
+        val gap = if (roomForGap in maxOf(1, normalGap - 1.dp.roundToPx()) until normalGap) roomForGap else normalGap
         val used = (effort?.width ?: 0) + gap
         val nameBox = name.measure(limits.copy(minWidth = 0, maxWidth = limits.maxWidth - used))
         val width = limits.constrainWidth(nameBox.width + used)

@@ -145,7 +145,7 @@ class HostToolPanelTest {
             val layouts = mutableListOf<TextLayoutResult>()
             node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             val style = layouts.single().layoutInput.style
-            assertChatTextStyle(style, weight = 375)
+            assertChatTextStyle(style, weight = 400)
             assertEquals(24.sp, style.lineHeight)
         }
         assertEditorType(hint("Message HydrionHub").assertIsDisplayed())
