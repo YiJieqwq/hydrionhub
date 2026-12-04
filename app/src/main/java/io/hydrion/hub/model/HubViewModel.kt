@@ -81,8 +81,7 @@ class HubViewModel internal constructor(app: Application, internal val timeline:
         checkpoint = { chat, reply ->
             if (!loaded) changedDuringLoad = true
             else changes.checkpoint(chat, reply)?.let { writes.trySend(storageEpoch to it) }
-        }, commitAnswers = ::commitAnswerHistory, textTimeline = timeline, threadStore = threadStore,
-        onStorageFailure = { mutableNotice.value = app.getString(io.hydrion.hub.R.string.chat_timeline_save_failed) })
+        }, commitAnswers = ::commitAnswerHistory, textTimeline = timeline, threadStore = threadStore, recordTerminal = changes::recordTerminal)
     internal val translations = ReplyTranslations(viewModelScope, session, chatGeneration)
     internal val questions get() = session.questions
     val state = session.state
@@ -119,7 +118,8 @@ class HubViewModel internal constructor(app: Application, internal val timeline:
                 try {
                     historyLock.withLock { if (epoch == storageEpoch) writeHistory(snapshot) }
                 } catch (_: Exception) {
-                    mutableNotice.value = "本地历史保存失败，请检查设备存储空间。"
+                    mutableNotice.value = if (threadStore != null) app.getString(io.hydrion.hub.R.string.chat_timeline_save_failed)
+                        else "本地历史保存失败，请检查设备存储空间。"
                 }
             }
         }
@@ -128,7 +128,10 @@ class HubViewModel internal constructor(app: Application, internal val timeline:
                 val saved = withContext(Dispatchers.IO) { threadStore?.load() ?: requireNotNull(historyFile).load() }
                 val scoped = previousRoutes?.let(saved::withLegacyModelRoutes) ?: saved
                 session.restore(scoped)
-                val recovered = saved.history.any { chat -> chat.messages.any { it.status.isActive } }
+                val recovered = saved.history.any { chat ->
+                    val rows = if (threadStore != null) chat.allStoredMessages() else chat.messages.asSequence()
+                    rows.any { it.status.isActive }
+                }
                 if (changedDuringLoad || scoped != saved || recovered) writes.trySend(storageEpoch to changes.full(session.snapshot()))
                 load.value = WorkspaceLoad.Ready
                 val retained = saved.imageReferences() + session.snapshot().imageReferences() +
@@ -287,6 +290,13 @@ class HubViewModel internal constructor(app: Application, internal val timeline:
         historyLock.withLock {
             val store = threadStore
             if (store != null) {
+                if (changes.hasPendingTerminals()) {
+                    val pending = withContext(Dispatchers.Main.immediate) {
+                        check(backupSnapshot() == before)
+                        requireNotNull(changes.latest).also { check(it.terminals?.includedBy(it.baseOrder) == true) }
+                    }
+                    check(writeHistory(pending))
+                }
                 // Prepare on IO. Publish the small decision file in the same Main turn as
                 // the in-memory replacement, so intervening user edits cannot be overwritten.
                 val staged = store.prepareReplacement(after)

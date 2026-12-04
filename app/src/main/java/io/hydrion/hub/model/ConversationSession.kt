@@ -42,7 +42,7 @@ internal class ConversationSession(
     private val commitAnswers: suspend () -> Boolean = { true },
     private val textTimeline: PlainChatTimeline? = null,
     private val threadStore: ThreadChatStore? = null,
-    private val onStorageFailure: () -> Unit = {},
+    private val recordTerminal: (ChatTerminal) -> Unit = {},
 ) {
     private fun newChat(owner: String = LocalAssistant.Default.id) =
         Conversation(assistantId = owner, modelRoutes = newRoutes())
@@ -58,8 +58,13 @@ internal class ConversationSession(
     private val drafts = mutableMapOf<String, Draft>()
     // Present only while a dictated send is active and its cleared draft is still untouched.
     private val dictatedDrafts = mutableMapOf<String, Draft>()
-    private class GenerationAttempt(val job: Job, val startingMessages: List<Message>, val capture: PlainChatTurn?) {
+    private class GenerationAttempt(val job: Job, val startingMessages: List<Message>, val capture: PlainChatTurn?, val dispatch: ChatDispatch?) {
         var checkpointTimer: Job? = null
+        fun discard() {
+            dispatch?.close()
+            checkpointTimer?.cancel()
+            job.cancel()
+        }
     }
     private val attempts = mutableMapOf<String, GenerationAttempt>()
     private val inputMeters = mutableMapOf<String, RequestInputMeter>()
@@ -78,9 +83,13 @@ internal class ConversationSession(
 
     private var restoredUnsentId: String? = null
 
-    private fun stoppedHistory(item: Conversation) = item.copy(messages = item.messages.map { message ->
-        if (message.status.isActive) message.endUnanswered(Generation.Stopped) else message
-    })
+    private fun stoppedHistory(item: Conversation): Conversation {
+        fun stopActive(message: Message) = if (message.status.isActive) message.endUnanswered(Generation.Stopped) else message
+        val versions = if (threadStore == null) item.versions else item.versions.mapValues { (_, group) ->
+            if (group.others.any { it.status.isActive }) group.copy(others = group.others.map(::stopActive)) else group
+        }
+        return item.copy(messages = item.messages.map(::stopActive), versions = versions)
+    }
 
     fun restore(saved: SavedWorkspace) {
         // A fast first send can complete before disk I/O returns.
@@ -403,7 +412,7 @@ internal class ConversationSession(
         removable.forEach { id ->
             inputMeters.remove(id)
             observations.remove(id)
-            attempts.remove(id)?.job?.cancel()
+            attempts.remove(id)?.discard()
             dictatedDrafts.remove(id)
             drafts.remove(id)
         }
@@ -528,30 +537,25 @@ internal class ConversationSession(
                 if (attempts[id]?.job !== generation) return@launch
                 val partial = conversation(id)?.messages?.find { it.id == response.id } ?: return@launch
                 val detail = if (failure is AskUserFailure) describeAskFailure(failure) else failure.localizedMessage?.takeIf { it.isNotBlank() } ?: "生成中断，请重新生成。"
-                replaceReply(id, response.id, partial.endUnanswered(Generation.Error).copy(error = detail))
+                replaceReply(id, response.id, partial.endUnanswered(Generation.Error).copy(error = detail), outcome = Outcome.INTERRUPTED)
             } finally {
+                dispatch?.close()
                 capture?.finish(localOutcome)
-                try {
-                    dispatch?.finish(localOutcome)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (_: Exception) {
-                    onStorageFailure()
-                }
             }
         }
         // An observer of Sending can stop or retry synchronously, before transport startup.
         if (mode == Mode.Chat && response.remoteModel != null && response.imageInvocation == null)
             observations[id] = ReplyObservation(monotonicMs)
-        attempts[id] = GenerationAttempt(job, chat.messages, capture)
+        attempts[id] = GenerationAttempt(job, chat.messages, capture, dispatch)
         if (openBranch) choose(chat, listOf(chat) + screen.history) else touch(chat)
         save()
         job.start()
     }
 
-    private fun replaceReply(conversationId: String, messageId: String, snapshot: Message, fromStream: Boolean = false) {
+    private fun replaceReply(conversationId: String, messageId: String, snapshot: Message, fromStream: Boolean = false,
+        outcome: Outcome? = null) {
         val item = conversation(conversationId) ?: return
-        val index = item.messages.indexOfFirst { it.id == messageId && it.status.isActive }
+        val index = item.messages.indexOfFirst { it.id == messageId && it.sourceId == snapshot.sourceId && it.status.isActive }
         if (index < 0) return
         val observed = observations[conversationId]?.record(snapshot, fromStream) ?: snapshot
         val meter = inputMeters[conversationId]
@@ -567,10 +571,18 @@ internal class ConversationSession(
                 checkpointProgress(conversationId, attempt, previous, reply)
         } else {
             // Release this attempt before observers can start another one for the same reply.
-            attempts.remove(conversationId)?.checkpointTimer?.cancel()
+            val attempt = attempts.remove(conversationId)
+            attempt?.checkpointTimer?.cancel()
             inputMeters[conversationId]?.finished(reply)
             val restoredDraft = dictatedDrafts.remove(conversationId)?.takeIf { reply.status == Generation.Error }
             if (restoredDraft != null) drafts[conversationId] = restoredDraft
+            val observedOutcome = outcome ?: when (reply.status) {
+                Generation.Stopped -> Outcome.CANCELLED
+                Generation.Error -> Outcome.FAILED
+                Generation.Completed -> Outcome.COMPLETED
+                else -> error("Expected a terminal reply")
+            }
+            attempt?.dispatch?.observeTerminal(observedOutcome)?.let(recordTerminal)
             touch(updated, restoredDraft)
             save()
             if (reply.status == Generation.Error && conversation(conversationId)?.messages?.getOrNull(index) === reply)
@@ -613,8 +625,9 @@ internal class ConversationSession(
     fun stop() {
         val item = screen.current
         val response = item.messages.find { it.status.isActive } ?: return
-        attempts.remove(item.id)?.job?.cancel()
+        val job = attempts[item.id]?.job
         replaceReply(item.id, response.id, response.endUnanswered(Generation.Stopped))
+        job?.cancel()
     }
 
     fun preparePrompt(id: String) {
@@ -742,7 +755,7 @@ internal class ConversationSession(
         if (removed.isEmpty() || (item.mode == Mode.Chat && removed.any { it.id == item.contextStart })) return
         if (removed.any { it.status.isActive }) {
             observations.remove(item.id)
-            attempts.remove(item.id)?.job?.cancel()
+            attempts.remove(item.id)?.discard()
             dictatedDrafts.remove(item.id)
         }
         touch(item.copy(messages = item.messages.filterNot { it.id == id || it.replyTo == id }, versions = item.versions - removed.map { it.id }.toSet()).removeDeletedReferences(item))

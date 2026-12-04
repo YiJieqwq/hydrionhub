@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.test.core.app.ApplicationProvider
 import io.hydrion.hub.provider.*
+import io.hydrion.hub.timeline.PlainChatTimeline
 import java.io.File
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
@@ -39,6 +40,8 @@ class StreamingHistoryRecoveryTest {
         }
     }
     private val disk by lazy { HistoryFile(app) }
+    // This suite inspects the JSON checkpoint files used by the isolated recording variant.
+    private val recorder by lazy { PlainChatTimeline(File(temp.root, "recorder")) { throw it } }
     private val owners = mutableListOf<ViewModelStore>()
     private val route = RemoteModel("fixture", "model")
     private val looper = shadowOf(Looper.getMainLooper())
@@ -58,7 +61,7 @@ class StreamingHistoryRecoveryTest {
         owners.add(owner.viewModelStore)
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = HubViewModel(app, stream) as T
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = HubViewModel(app, recorder, stream) as T
         }
         return ViewModelProvider(owner, factory)[HubViewModel::class.java].also { vm ->
             until("Local workspace did not reach $expected") { vm.workspaceLoad.value == expected }

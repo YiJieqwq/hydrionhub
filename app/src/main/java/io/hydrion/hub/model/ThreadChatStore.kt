@@ -52,7 +52,8 @@ internal class ThreadChatStore(val root: File, internal val processId: String = 
         for (entry in index.getJSONArray("threads").rows()) {
             val id = entry.getString("id")
             val (chat, draft) = shared.database(id).use { db ->
-                db.readChat(id).also { db.reconcileInterrupted(it.first, processId) }
+                val saved = db.readChat(id)
+                if (db.reconcileInterrupted(saved.first, processId)) db.readChat(id) else saved
             }
             if (draft != null) drafts[id] = draft
             when (entry.getString("collection")) {
@@ -80,9 +81,11 @@ internal class ThreadChatStore(val root: File, internal val processId: String = 
         val changed = current.filter { it !== old[it.id] || before.drafts[it.id] != snapshot.drafts[it.id] }
         val removed = old.keys - current.map { it.id }.toSet()
         val index = snapshot.index()
-        if (changed.isNotEmpty() || removed.isNotEmpty() || index.toString() != before.index().toString()) {
-            applyChanges(index, changed.asSequence().map { delta(old[it.id],it,snapshot.drafts[it.id]) }, removed)
+        val terminals = batch.terminals?.through(batch.baseOrder).orEmpty()
+        if (terminals.isNotEmpty() || changed.isNotEmpty() || removed.isNotEmpty() || index.toString() != before.index().toString()) {
+            applyChanges(index, changed.asSequence().map { delta(old[it.id],it,snapshot.drafts[it.id]) }, removed, terminals = terminals)
         }
+        batch.terminals?.committed(batch.baseOrder)
         changed.forEach { pendingForks.remove(it.id) }
         publication.order = batch.order
         publication.saved = snapshot
@@ -90,9 +93,15 @@ internal class ThreadChatStore(val root: File, internal val processId: String = 
         true
     }
 
-    private fun applyChanges(index: JSONObject, deltas: Sequence<JSONObject>, removed: Collection<String>, replacement: String? = null) {
+    private fun applyChanges(index: JSONObject, deltas: Sequence<JSONObject>, removed: Collection<String>, replacement: String? = null,
+        terminals: List<ChatTerminal> = emptyList()) {
         shared.admin().use { db -> db.transaction {
             if (replacement != null && db.query("SELECT 1 FROM hub.replacement_decision WHERE id=?", replacement).use { it.moveToFirst() }) return@transaction
+            // A conflated edit may also retire the stopped revision. Record its observed end while it still owns its source.
+            for (end in terminals) if (shared.contains(db, end.thread)) {
+                shared.scope(db, end.thread)
+                end.write(db)
+            }
             for (delta in deltas) {
                 val chat = readConversation(delta.getJSONObject("thread"))
                 if (!shared.contains(db,chat.id)) storage.register(db,chat.id,storage.prepare(chat))
@@ -331,17 +340,44 @@ internal fun SQLiteDatabase.applyDelta(data: JSONObject) = transaction {
     }
 }
 
-private fun SQLiteDatabase.reconcileInterrupted(chat: Conversation, processId: String) {
-    val active = chat.messages.filter { it.status.isActive }
-    if (active.isEmpty()) return
-    transaction {
-        for (row in active) {
+private fun SQLiteDatabase.reconcileInterrupted(chat: Conversation, processId: String): Boolean {
+    val candidates = chat.allStoredMessages().filter {
+        it.role == Role.Assistant && (it.status.isActive || it.status == Generation.Stopped)
+    }.iterator()
+    if (!candidates.hasNext()) return false
+    return transaction {
+        var bodyChanged = false
+        for (row in candidates) {
             val gen = "source:" + row.sourceId
-            execSQL("""INSERT OR IGNORE INTO evt(eid,kind,turn,gen,parent,observed,origin,data)
-                SELECT ?, 'ENTITY_END', turn, gen, gen, ?, 'RECOVERY', ? FROM evt
-                WHERE kind='REQUEST' AND gen=? AND clock_run<>? LIMIT 1""",
-                arrayOf("end:" + row.sourceId, System.currentTimeMillis(), JSONObject().put("outcome","INTERRUPTED").toString(), gen, processId))
+            // Only ChatDispatch arms these requests. A generic timeline's generation or an old
+            // Stopped projection is insufficient evidence of either a dispatch or a user stop.
+            val orphan = query("""SELECT r.clock_run,r.data FROM evt g JOIN chat_source s ON s.event=g.eid
+                JOIN evt r ON r.gen=g.eid AND r.parent=g.eid AND r.turn=g.turn
+                WHERE g.eid=? AND g.kind='GENERATION' AND g.origin='CLIENT' AND g.gen=g.eid AND g.subject=s.source
+                AND s.source=? AND s.deleted=0 AND r.kind='REQUEST' AND r.origin='CLIENT'
+                AND r.clock_run IS NOT NULL AND r.clock_run<>''
+                AND NOT EXISTS (SELECT 1 FROM evt e WHERE e.kind='ENTITY_END' AND e.parent=g.eid)""",
+                gen, row.sourceId).use { requests ->
+                var previousProcess = false
+                while (requests.moveToNext()) {
+                    val delivery = try { JSONObject(requests.getString(1)).optString("delivery") }
+                        catch (_: org.json.JSONException) { continue }
+                    if (delivery != "local" && delivery != "written" && delivery != "unconfirmed") continue
+                    if (requests.getString(0) == processId) return@use false
+                    previousProcess = true
+                }
+                previousProcess
+            }
+            if (!orphan) continue
+            execSQL("""INSERT INTO evt(eid,kind,turn,gen,parent,observed,origin,data)
+                SELECT ?, 'ENTITY_END', turn, eid, eid, ?, 'RECOVERY', ? FROM evt WHERE eid=?""",
+                arrayOf("end:" + row.sourceId, System.currentTimeMillis(), JSONObject().put("outcome","INTERRUPTED").toString(), gen))
+            if (row.status.isActive) {
+                replaceRecord("body:" + row.sourceId, writeMessage(row.endUnanswered(Generation.Stopped)))
+                bodyChanged = true
+            }
         }
+        bodyChanged
     }
 }
 

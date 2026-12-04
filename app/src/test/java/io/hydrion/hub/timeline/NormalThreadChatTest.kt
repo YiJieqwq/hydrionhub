@@ -13,11 +13,16 @@ import io.hydrion.hub.ui.openConversationTimeline
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.io.SequenceInputStream
 import java.net.HttpURLConnection
 import java.time.ZoneOffset
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -26,6 +31,192 @@ import org.robolectric.Shadows.shadowOf
 import java.util.zip.ZipFile
 
 class NormalThreadChatTest : PlainChatFixture() {
+    @Test fun stoppedWhileReaderIsBlockedSurvivesColdOpensAndThreadTransfer() {
+        val app = isolatedApp()
+        val calls = AtomicInteger()
+        val writes = AtomicInteger()
+        val reading = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val lateBytes = CountDownLatch(1)
+        val generationFinished = CountDownLatch(1)
+        val kept = "partial fixture reply"
+        val late = "late fixture reply"
+        val transport = ResponsesTransport { url ->
+            check(calls.incrementAndGet() == 1) { "A stopped request was sent again" }
+            object : HttpURLConnection(url) {
+                override fun connect() = Unit
+                override fun disconnect() = Unit // The old socket read returns only when the test releases it.
+                override fun usingProxy() = false
+                override fun getOutputStream() = ByteArrayOutputStream().also { writes.incrementAndGet() }
+                override fun getResponseCode() = 200
+                override fun getContentType() = "text/event-stream"
+                override fun getInputStream(): InputStream {
+                    val call = """data: {"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","name":"fixture_lookup","status":"completed","arguments":"{}"}}"""
+                    val body = (call + "\n\n" + frames(late, true)).byteInputStream()
+                    val blocked = object : InputStream() {
+                        override fun read(): Int {
+                            val one = ByteArray(1)
+                            return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 255
+                        }
+                        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                            reading.countDown()
+                            check(release.await(60, TimeUnit.SECONDS)) { "Test did not release the fixture reader" }
+                            return body.read(buffer, offset, length).also { if (it > 0) lateBytes.countDown() }
+                        }
+                    }
+                    return SequenceInputStream(frames(kept, false).byteInputStream(), blocked)
+                }
+            }
+        }
+        val vm = attach(app, null) { protocol, prepared, reply ->
+            check(protocol == ChatProtocol.ResponsesHttp)
+            flow {
+                currentCoroutineContext().job.invokeOnCompletion { generationFinished.countDown() }
+                emitAll(transport.stream(prepared, reply))
+            }
+        }
+        val store = requireNotNull(vm.threadStore)
+        val thread = vm.state.value.current.id
+        fun await(condition: () -> Boolean) = screen.waitUntil(20_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            condition()
+        }
+        fun recorded(target: ThreadChatStore) = target.database(thread).use { it.readChat(thread).first.messages.last() }
+        fun verify(target: ThreadChatStore, source: String): Map<String, String?> {
+            val reply = recorded(target)
+            assertEquals(source, reply.sourceId)
+            assertEquals(Generation.Stopped, reply.status)
+            assertEquals(kept, reply.text)
+            assertTrue(reply.toolCalls.isEmpty())
+            return target.database(thread).use { db ->
+                db.query("SELECT gen,data FROM evt WHERE kind='REQUEST'").use { rows ->
+                    assertTrue(rows.moveToFirst())
+                    assertEquals("source:$source", rows.getString(0))
+                    assertEquals("written", JSONObject(rows.getString(1)).getString("delivery"))
+                    assertFalse(rows.moveToNext())
+                }
+                assertFalse(db.query("SELECT 1 FROM evt WHERE kind LIKE 'TOOL_%'").use { it.moveToFirst() })
+                db.query("SELECT * FROM evt WHERE kind='ENTITY_END'").use { rows ->
+                    assertTrue("The stopped reply must have a durable terminal fact", rows.moveToFirst())
+                    val event = rows.columnNames.mapIndexed { column, name ->
+                        name to if (rows.isNull(column)) null else rows.getString(column)
+                    }.toMap()
+                    assertEquals("source:$source", event["parent"])
+                    assertEquals("source:$source", event["gen"])
+                    assertEquals(Origin.CLIENT.name, event["origin"])
+                    assertEquals(Outcome.CANCELLED.name, JSONObject(requireNotNull(event["data"])).getString("outcome"))
+                    assertFalse(rows.moveToNext())
+                    event
+                }
+            }
+        }
+        try {
+            val model = ProviderModel("fixture-model", "Fixture text")
+            screen.runOnIdle {
+                vm.providers.save(Provider("fixture-provider", Mode.Chat, "Fixture", ChatProtocol.ResponsesHttp.label,
+                    "https://fixture.invalid/v1", listOf(model)), "fixture-key", model.id)
+            }
+            screen.onNodeWithContentDescription("消息输入框").performClick().performTextReplacement("synthetic stop request")
+            screen.onNodeWithContentDescription("发送消息").performClick()
+            await { reading.count == 0L && vm.state.value.current.messages.lastOrNull()?.text == kept }
+            val source = vm.state.value.current.messages.last().sourceId
+            val killed = File(app.cacheDir, "stopped-" + newId()).apply { check(mkdir()) }
+            val original = File(store.root, sharedStoreFolder)
+            val copy = File(killed, sharedStoreFolder).apply { check(mkdir()) }
+            check(File(original, "files").copyRecursively(File(copy, "files")))
+            android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(File(original, "threads.sqlite"), null).use { disk ->
+                screen.onNodeWithContentDescription("停止生成").performClick()
+                // A normal load could reconcile records. Observe the persisted message directly and freeze now.
+                await { recorded(store).status == Generation.Stopped }
+                disk.execSQL("VACUUM INTO ?", arrayOf(File(copy, "threads.sqlite").absolutePath))
+            }
+            assertEquals(1L, generationFinished.count)
+            val first = ThreadChatStore(killed, "stopped-cold-1")
+            // Inspect every terminal column before load can run cold-start reconciliation.
+            val terminal = verify(first, source)
+            first.load()
+            assertEquals(terminal, verify(first, source))
+            val second = ThreadChatStore(killed, "stopped-cold-2")
+            second.load()
+            assertEquals(terminal, verify(second, source))
+            val archive = File(app.cacheDir, "stopped-" + newId() + ".hydrion")
+            val restored = ThreadChatStore(File(app.cacheDir, "restored-" + newId()), "stopped-import")
+            runBlocking {
+                ThreadTransfer(app, second).export(thread, archive)
+                val (chat, _) = ThreadTransfer(app, restored).importThread(archive)
+                assertEquals(Generation.Stopped, chat.messages.last().status)
+            }
+            assertEquals(terminal, verify(restored, source)) // Inspect the package result before any recovery load.
+            assertEquals(1L, lateBytes.count)
+            release.countDown()
+            await { generationFinished.count == 0L && lateBytes.count == 0L }
+            val visible = vm.state.value.current.messages.last()
+            assertEquals(Generation.Stopped, visible.status)
+            assertEquals(kept, visible.text)
+            assertTrue(visible.toolCalls.isEmpty())
+            assertEquals(terminal, verify(store, source))
+            assertEquals(terminal, verify(second, source))
+            assertEquals(1, calls.get())
+            assertEquals(1, writes.get())
+        } finally {
+            release.countDown()
+            screen.runOnIdle { owner.viewModelStore.clear() }
+        }
+    }
+
+    @Test fun failedResponseAfterWriteKeepsItsLocalOutcomeOnReopen() {
+        val app = isolatedApp()
+        val calls = AtomicInteger()
+        val vm = attach(app, null, ResponsesTransport { url ->
+            calls.incrementAndGet()
+            object : HttpURLConnection(url) {
+                override fun connect() = Unit
+                override fun disconnect() = Unit
+                override fun usingProxy() = false
+                override fun getOutputStream() = ByteArrayOutputStream()
+                override fun getResponseCode() = 503
+            }
+        })
+        try {
+            val model = ProviderModel("fixture-model", "Fixture")
+            screen.runOnIdle {
+                vm.providers.save(Provider("fixture-provider", Mode.Chat, "Fixture", ChatProtocol.ResponsesHttp.label,
+                    "https://fixture.invalid/v1", listOf(model)), "fixture-key", model.id)
+            }
+            val store = requireNotNull(vm.threadStore)
+            val thread = vm.state.value.current.id
+            screen.onNodeWithContentDescription("消息输入框").performClick().performTextReplacement("unavailable fixture")
+            screen.onNodeWithContentDescription("发送消息").performClick()
+            screen.waitUntil(20_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                vm.state.value.current.messages.lastOrNull()?.status == Generation.Error &&
+                    store.database(thread).use { it.readChat(thread).first.messages.last().status == Generation.Error }
+            }
+            val source = vm.state.value.current.messages.last().sourceId
+            fun checkEvidence(target: ThreadChatStore) = target.database(thread).use { db ->
+                db.query("""SELECT r.data, e.eid, e.origin, e.observed, e.data FROM evt r
+                    JOIN evt e ON e.parent=r.gen AND e.kind='ENTITY_END'
+                    WHERE r.kind='REQUEST' AND r.gen=?""", "source:$source").use { rows ->
+                    assertTrue(rows.moveToFirst())
+                    assertEquals("written", JSONObject(rows.getString(0)).getString("delivery"))
+                    assertEquals(Origin.CLIENT.name, rows.getString(2))
+                    // The HTTP error interrupted local observation; there was no provider completion.
+                    assertEquals(Outcome.INTERRUPTED.name, JSONObject(rows.getString(4)).getString("outcome"))
+                    val evidence = rows.getString(1) to rows.getLong(3)
+                    assertFalse(rows.moveToNext())
+                    evidence
+                }
+            }
+            val persisted = checkEvidence(store)
+            val reopened = ThreadChatStore(store.root, "after-failed-response")
+            assertEquals(Generation.Error, reopened.load().history.single().messages.last().status)
+            assertEquals(persisted, checkEvidence(reopened))
+            assertEquals(1, calls.get())
+        } finally {
+            screen.runOnIdle { owner.viewModelStore.clear() }
+        }
+    }
+
     @Test fun deletingOnePublishedSourceKeepsIndependentlyTypedIdenticalInput() {
         val app = isolatedApp()
         val vm = attach(app, null, ResponsesTransport { error("Local generation opened a transport") })

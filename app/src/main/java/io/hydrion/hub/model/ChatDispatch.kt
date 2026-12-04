@@ -10,19 +10,60 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import org.json.JSONObject
 
+/** One locally observed generation outcome. The request IDs were reserved by this exact dispatch. */
+internal class ChatTerminal(val thread: String, private val source: String, private val process: String,
+    private val requests: List<String>, private val outcome: Outcome, private val observed: Long, private val elapsed: Long) {
+    fun write(db: SQLiteDatabase) {
+        val gen = "source:" + source
+        if (db.hasGenerationEnd(gen)) return
+        if (requests.none { id -> db.query("""SELECT 1 FROM evt r JOIN evt g ON r.parent=g.eid AND r.gen=g.eid
+            JOIN chat_source s ON s.event=g.eid WHERE r.eid=? AND r.kind='REQUEST' AND r.origin='CLIENT'
+            AND r.clock_run=? AND r.turn=g.turn AND g.eid=? AND g.kind='GENERATION' AND g.origin='CLIENT' AND g.gen=g.eid
+            AND g.subject=s.source AND s.source=? AND s.deleted=0""", id, process, gen, source).use { it.moveToFirst() } }) return
+        db.execSQL("""INSERT INTO evt(eid,kind,turn,gen,parent,observed,origin,data,clock_run,elapsed)
+            SELECT ?, 'ENTITY_END', turn, eid, eid, ?, 'CLIENT', ?, ?, ? FROM evt WHERE eid=?""",
+            arrayOf("end:" + source, observed, JSONObject().put("outcome",outcome.name).toString(), process, elapsed, gen))
+    }
+}
+
+internal fun SQLiteDatabase.hasGenerationEnd(gen: String) =
+    query("SELECT 1 FROM evt WHERE kind='ENTITY_END' AND parent=? LIMIT 1", gen).use { it.moveToFirst() }
+
 /** The transport holds references to app-owned revisions. No HTTP body or credential is copied.
  * A crash between arming and recording write success leaves explicit uncertainty. */
 internal class ChatDispatch(private val store: ThreadChatStore, private val thread: String,
     private val reply: Message, private val flush: suspend () -> Boolean) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ChatDispatch>
     var inputs: List<Message> = emptyList()
-    @Volatile private var published = false
+    private val requests = mutableListOf<String>()
+    private var closed = false
+    private var terminal: ChatTerminal? = null
+    private var historyOwnsTerminal: Boolean? = null
+
+    fun observeTerminal(outcome: Outcome): ChatTerminal? = seal(outcome, forHistory = true)
+
+    @Synchronized private fun seal(outcome: Outcome, forHistory: Boolean): ChatTerminal? {
+        if (historyOwnsTerminal == null && (!closed || forHistory)) {
+            closed = true
+            historyOwnsTerminal = forHistory
+            if (requests.isNotEmpty()) terminal = ChatTerminal(thread, reply.sourceId, store.processId,
+                requests.toList(), outcome, System.currentTimeMillis(), elapsed())
+        }
+        return terminal.takeIf { historyOwnsTerminal == forHistory }
+    }
+
+    @Synchronized fun close() { closed = true }
 
     suspend fun beforeWrite(local: Boolean = false): String {
         check(withContext(Dispatchers.Main.immediate) { flush() }) { "Chat could not be saved before dispatch" }
         val key = newId()
         withContext(Dispatchers.IO) {
             store.thread(thread) { db ->
+                check(!db.hasGenerationEnd("source:" + reply.sourceId)) { "Generation already ended" }
+                synchronized(this@ChatDispatch) {
+                    check(!closed) { "Generation already ended" }
+                    requests += key
+                }
                 val now = System.currentTimeMillis()
                 inputs.forEach { db.publishSource(it.sourceId) }
                 val gen = db.publishSource(reply.sourceId)
@@ -32,25 +73,20 @@ internal class ChatDispatch(private val store: ThreadChatStore, private val thre
                 inputs.forEachIndexed { n, message -> db.execSQL("INSERT INTO chat_input_ref VALUES(?,?,?)",
                     arrayOf(key, n, message.sourceId)) }
             }
-            published = true
         }
         return key
     }
 
     suspend fun written(request: String) = withContext(Dispatchers.IO + NonCancellable) {
-        store.thread(thread) { db -> db.execSQL("UPDATE evt SET data=? WHERE eid=? AND kind='REQUEST'",
-            arrayOf(JSONObject().put("delivery","written").toString(), request)) }
+        store.finishIfPresent(thread) { db -> db.execSQL("""UPDATE evt SET data=? WHERE eid=? AND kind='REQUEST'
+            AND parent=? AND gen=parent AND clock_run=?""",
+            arrayOf(JSONObject().put("delivery","written").toString(), request, "source:" + reply.sourceId, store.processId)) }
     }
 
     suspend fun finish(outcome: Outcome?) {
-        if (!published || outcome == null) return
+        val end = outcome?.let { seal(it, forHistory = false) } ?: return
         withContext(NonCancellable + Dispatchers.IO) {
-            store.finishIfPresent(thread) { db ->
-                val gen = "source:" + reply.sourceId
-                db.execSQL("""INSERT OR IGNORE INTO evt(eid,kind,turn,gen,parent,observed,origin,data,clock_run,elapsed)
-                    SELECT ?, 'ENTITY_END', turn, eid, eid, ?, 'CLIENT', ?, ?, ? FROM evt WHERE eid=?""",
-                    arrayOf("end:" + reply.sourceId, System.currentTimeMillis(), JSONObject().put("outcome",outcome.name).toString(), chatProcessClock, elapsed(), gen))
-            }
+            store.finishIfPresent(thread, end::write)
         }
     }
 }

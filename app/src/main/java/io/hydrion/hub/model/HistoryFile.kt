@@ -11,18 +11,33 @@ import org.json.JSONObject
 
 /** A conflated write always carries the last full snapshot plus all progress since that snapshot. */
 internal data class HistoryWrite(val order: Long, val baseId: String, val base: SavedWorkspace,
-    val replies: Map<String, Message> = emptyMap(), val baseOrder: Long = order)
+    val replies: Map<String, Message> = emptyMap(), val baseOrder: Long = order,
+    val terminals: HistoryTerminals? = null)
 
 private val historyOrder = AtomicLong()
+
+/** A checkpoint carries the terminal evidence of its full base. A later full save includes any
+ * uncommitted observations as well, even when the selected revision or thread has since changed. */
+internal class HistoryTerminals {
+    private val pending = linkedMapOf<ChatTerminal, Long>()
+    @Synchronized fun record(end: ChatTerminal) { pending.putIfAbsent(end, historyOrder.incrementAndGet()) }
+    @Synchronized fun hasPending(): Boolean = pending.isNotEmpty()
+    @Synchronized fun includedBy(baseOrder: Long): Boolean = pending.values.all { it <= baseOrder }
+    @Synchronized fun through(baseOrder: Long) = pending.entries.takeWhile { it.value <= baseOrder }.map { it.key }
+    @Synchronized fun committed(baseOrder: Long) { pending.entries.removeAll { it.value <= baseOrder } }
+}
 
 /** Owned by the session's main scope. A new base invalidates every previous overlay, including retries
  * that reuse a reply ID. Queuing a checkpoint does not traverse history or encode it on the UI thread. */
 internal class HistoryChanges {
     var latest: HistoryWrite? = null
         private set
+    private val terminals = HistoryTerminals()
+    fun recordTerminal(end: ChatTerminal) = terminals.record(end)
+    fun hasPendingTerminals() = terminals.hasPending()
 
     fun full(saved: SavedWorkspace): HistoryWrite =
-        HistoryWrite(historyOrder.incrementAndGet(), newId(), saved).also { latest = it }
+        HistoryWrite(historyOrder.incrementAndGet(), newId(), saved, terminals = terminals).also { latest = it }
 
     fun checkpoint(chat: String, reply: Message): HistoryWrite? {
         val base = latest ?: return null
