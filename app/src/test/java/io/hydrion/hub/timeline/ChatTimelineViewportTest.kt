@@ -576,8 +576,8 @@ class ChatTimelineViewportTest : PlainChatFixture() {
                 val x = r.center.x.roundToInt()
                 val y = r.top.roundToInt()
                 val home = 1f - timelineFraction
-                val fill = lerp(Color(0xFF303030), Color(0xFF262B2D), home)
-                val rim = lerp(Color(0xFF4F4F4F), Color(0xFFB1B570), home)
+                val fill = lerp(Color(0xFF303030), Color.Black, home)
+                val rim = lerp(Color(0xFF4F4F4F), Color(0xFF222222), home)
                 fun sample(expected: Color, row: Int) {
                     val pixel = bitmap.getPixel(x, row)
                     if (timelineFraction == 1f || timelineFraction == 0f) assertEquals(expected.toArgb(), pixel)

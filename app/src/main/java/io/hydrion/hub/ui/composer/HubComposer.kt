@@ -76,6 +76,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.luminance
@@ -167,7 +168,8 @@ private val OpenTextTop = 16.dp
 private val TextBottom = 4.dp
 
 private val ComposerSecondary = Color(0xFFAFAFAF)
-private val ChatEditorOutline = Color(0xFFB1B570)
+// Resolve the neutral outline against the black editor before interpolating panel faces.
+private val ChatEditorOutline = Color(0xFF444444).copy(alpha = .5f).compositeOver(Color.Black)
 private val ChatEditorHint = Color(0xFFA7AB64)
 private val ComposerGlyphSize = 18.dp
 private val ComposerGlyphStroke = 2.dp

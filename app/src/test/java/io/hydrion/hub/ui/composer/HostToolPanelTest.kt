@@ -635,7 +635,7 @@ class HostToolPanelTest {
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             return layouts.single().layoutInput.style.color.toArgb()
         }
-        assertEquals("Dark chat editor backing", 0xFF262B2D.toInt(), composerFill())
+        assertEquals("Dark chat editor backing", android.graphics.Color.BLACK, composerFill())
         open()
         val darkFill = composerFill()
         assertEquals("Tools panel backing", 0xFF303030.toInt(), darkFill)

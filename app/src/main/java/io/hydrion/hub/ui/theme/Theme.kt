@@ -36,7 +36,7 @@ object HubStyle {
     val Blue = Color(0xFF3566F0)
     val ComposerHint = Color(0xFFAFAFAF)
     val ComposerBorder = Color(0xFF4F4F4F)
-    private val DarkChatControl = Color(0xFF262B2D)
+    private val DarkChatControl = Color.Black
     private val DarkSelectedChatTab = Color(0xFF2B323A)
     internal fun chatControlFill(original: Color, homeFraction: Float, selected: Boolean = false): Color {
         if (homeFraction <= 0f) return original

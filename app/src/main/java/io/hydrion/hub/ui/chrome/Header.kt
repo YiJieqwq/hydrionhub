@@ -24,7 +24,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.boundsInRoot
@@ -62,7 +61,6 @@ internal object ChatHeaderLayout {
 
 private val DarkCapsuleFill = Color(0xFF303030)
 private val DarkCapsuleBorder = Color(0xFF4F4F4F)
-private val ChatHeaderIcon = Color(0xFF227478)
 private const val BorderWidthPx = 2f
 
 private val ColorScheme.darkHeader get() = surface.luminance() < onSurface.luminance()
@@ -146,7 +144,7 @@ private fun SwipeHeaderStart(width: Dp, f: Float, homeFraction: Float, page: Int
     val tag = if (page == 0) "header-drawer-capsule" else "header-previous-page"
     Surface(Modifier.size(width, ChatHeaderLayout.ActionSize).testTag(tag).headerEdge(colors, homeFraction),
         shape = CircleShape, color = colors.capsuleFill(colors.surfaceContainerHigh, homeFraction),
-        contentColor = lerpColor(headerInk(colors.onSurface), ChatHeaderIcon, homeFraction)) {
+        contentColor = headerInk(colors.onSurface)) {
         Box(Modifier.fillMaxSize().clickable(role = Role.Button, onClick = if (page == 0) onDrawer else onHome)
             .semantics { contentDescription = label }, contentAlignment = Alignment.CenterStart) {
             if (f > 0f) Box(Modifier.offset(x = lerp((-12).dp, 9.dp, f)).alpha(f)) { PageArrow(false) }
@@ -168,7 +166,7 @@ private fun SwipeHeaderEnd(width: Dp, f: Float, homeFraction: Float, page: Int, 
     val tag = if (page == 0) "header-actions-capsule" else "header-thread-data"
     Surface(Modifier.size(width, ChatHeaderLayout.ActionSize).testTag(tag).headerEdge(colors, homeFraction),
         shape = CircleShape, color = colors.capsuleFill(colors.surfaceContainerHigh, homeFraction),
-        contentColor = lerpColor(headerInk(colors.onSurface), ChatHeaderIcon, homeFraction)) {
+        contentColor = headerInk(colors.onSurface)) {
         Box(contentAlignment = Alignment.CenterStart) {
             if (locked && f < 1f) {
                 Row(Modifier.wrapContentWidth(Alignment.Start, unbounded = true).alpha((1f - f / .8f).coerceAtLeast(0f)),
@@ -176,7 +174,7 @@ private fun SwipeHeaderEnd(width: Dp, f: Float, homeFraction: Float, page: Int, 
                     IconButton(onClick = onNew, modifier = Modifier.size(ChatHeaderLayout.ActionSize)) {
                         Icon(painterResource(R.drawable.ic_compose), stringResource(R.string.drawer_new), Modifier.size(22.dp))
                     }
-                    Spacer(Modifier.size(1.dp, 16.dp).background(headerInk(colors.onSurface).copy(alpha = .36f)).testTag("header-action-divider"))
+                    Spacer(Modifier.size(1.dp, 16.dp).background(LocalContentColor.current.copy(alpha = .36f)).testTag("header-action-divider"))
                     TimelineAction(onTimeline)
                 }
             }
@@ -247,7 +245,7 @@ private fun ModePicker(mode: Mode, onMode: (Mode) -> Unit, modifier: Modifier = 
                 contentAlignment = Alignment.Center
             ) {
                 Text(option.name, maxLines = 1, style = MaterialTheme.typography.bodyMedium,
-                    color = lerpColor(colors.onSurface, Color.White, homeFraction), fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal)
+                    color = colors.onSurface, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal)
             }
         }
     }
@@ -266,8 +264,6 @@ private fun ConversationChip(
         titleColors.darkHeader -> Color(0xFFD6D6D6)
         else -> titleColors.onSurfaceVariant
     }
-    val subtitleInk = lerpColor(detailColor, Color.White, homeFraction)
-    val iconInk = lerpColor(detailColor, ChatHeaderIcon, homeFraction)
     val actionLabel = stringResource(if (!chat) R.string.header_rename_chat else if (window.open) R.string.context_close else R.string.context_open)
     val locked = stringResource(R.string.header_locked_mode)
     Column(
@@ -286,10 +282,10 @@ private fun ConversationChip(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             if (mode == Mode.Chat) {
-                Icon(painterResource(R.drawable.ic_header_environment), null, Modifier.size(14.dp), tint = iconInk)
+                Icon(painterResource(R.drawable.ic_header_environment), null, Modifier.size(14.dp), tint = detailColor)
                 Text(environmentName ?: stringResource(R.string.header_not_bound), Modifier.weight(1f, fill = false),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, lineHeight = 16.sp,
-                    fontWeight = ChatLabelWeight, color = subtitleInk)
+                    fontWeight = ChatLabelWeight, color = detailColor)
             } else {
                 Icon(Icons.Outlined.Lock, "已锁定", Modifier.size(11.dp), tint = detailColor)
                 Text(mode.name, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, color = detailColor)
@@ -299,7 +295,7 @@ private fun ConversationChip(
             val reading = stringResource(usage.sourceLabel) + " · " + ratio
             val indicator = Modifier.size(if (chat) 14.dp else 11.dp).testTag(if (chat) "context-usage-icon" else "context-usage-ring")
                 .semantics { stateDescription = reading }
-            if (chat) Icon(painterResource(R.drawable.ic_context_management), null, indicator, tint = iconInk)
+            if (chat) Icon(painterResource(R.drawable.ic_context_management), null, indicator, tint = detailColor)
             else if (usage.share(usage.tokens) == null) Spacer(indicator.border(1.6.dp, detailColor, CircleShape))
             else CircularProgressIndicator(
                 progress = { usage.fraction }, modifier = indicator,
@@ -308,7 +304,7 @@ private fun ConversationChip(
                 gapSize = 0.dp
             )
             usage.label?.let { Text(it, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1,
-                fontWeight = if (chat) ChatLabelWeight else null, color = subtitleInk) }
+                fontWeight = if (chat) ChatLabelWeight else null, color = detailColor) }
         }
     }
 }

@@ -154,9 +154,9 @@ class ComposerPanelJourneyTest {
     private fun backingPixel(box: Rect, frame: Bitmap = windowFrame()): Int = frame.getPixel(
         (box.left + 4 * ui.density.density).roundToInt(), box.center.y.roundToInt())
 
-    private val editorBacking = 0xFF262B2D.toInt()
+    private val editorBacking = Color.BLACK
     private val panelBacking = 0xFF303030.toInt()
-    private val editorRim = 0xFFB1B570.toInt()
+    private val editorRim = 0xFF222222.toInt()
     private val editorHint = 0xFFA7AB64.toInt()
     private val panelRim = 0xFF4F4F4F.toInt()
 
@@ -1471,7 +1471,7 @@ class ComposerPanelJourneyTest {
                 // The floating model controls cast a shadow above the editor. The bottom stroke stays unobscured.
                 val rim = sampled.getPixel(current.center.x.roundToInt(), current.bottom.roundToInt() - 1)
                 val change = Color.green(rim) - Color.green(previousRim)
-                assertTrue("$name rim reverses at frame $i", if (opening) change <= 0 else change >= 0)
+                assertTrue("$name rim reverses at frame $i", if (opening) change >= 0 else change <= 0)
                 previousRim = rim
                 if (i == 8 || i == 25) {
                     // With the keyboard parked, the toolbar scales on the same clock as the shell.

@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.roundToIntRect
 import androidx.core.graphics.Insets
@@ -1318,6 +1319,7 @@ class ContextWindowInteractionTest {
         openFixture("Reading")
         fun child(label: String) = screen.onNode(hasText(label) and hasAnyAncestor(hasTestTag("conversation-chip")), useUnmergedTree = true)
         fun ink(label: String) = textInk(child(label))
+        fun bounds(node: SemanticsNodeInteraction) = node.fetchSemanticsNode().boundsInWindow.roundToIntRect()
         fun checkPlate(fill: Int, rim: Int? = null, name: String = "conversation-chip") {
             val b = tag(name).fetchSemanticsNode().boundsInWindow.roundToIntRect()
             paintedFrame { pixels ->
@@ -1338,25 +1340,41 @@ class ContextWindowInteractionTest {
             tag("header-actions-capsule").assertIsDisplayed()
             tag("context-usage-icon").assert(hasStateDescription("This request’s input · Server reported · 200 / 1000"))
             child("200").assertIsDisplayed()
-            assertEquals(0xFFFFFFFF.toInt(), ink("Reading"))
-            assertEquals(0xFFFFFFFF.toInt(), ink("Not bound"))
-            assertEquals(0xFFFFFFFF.toInt(), ink("200"))
+            val detailInk = 0xFFD6D6D6.toInt()
+            assertEquals(Color.WHITE, ink("Reading"))
+            assertEquals(detailInk, ink("Not bound"))
+            assertEquals(detailInk, ink("200"))
             for (name in listOf("conversation-chip", "header-drawer-capsule", "header-actions-capsule")) {
-                checkPlate(0xFF262B2D.toInt(), 0xFF262B2D.toInt(), name)
+                checkPlate(Color.BLACK, Color.BLACK, name)
             }
-            val iconBounds = listOf("header-drawer-capsule", "context-usage-icon", "header-actions-capsule").map {
-                tag(it).fetchSemanticsNode().boundsInWindow.roundToIntRect()
-            }
-            val composer = tag("composer-capsule").fetchSemanticsNode().boundsInWindow.roundToIntRect()
+            fun actionBounds(label: Int) = bounds(screen.onNode(hasContentDescription(screen.activity.getString(label)) and
+                hasAnyAncestor(hasTestTag("header-actions-capsule")), useUnmergedTree = true))
+            val actionIcons = mapOf(
+                "Drawer" to bounds(tag("header-drawer-capsule")),
+                "New conversation" to actionBounds(R.string.drawer_new),
+                "Timeline" to actionBounds(R.string.conversation_timeline)
+            )
+            val contextIcon = bounds(tag("context-usage-icon"))
+            // The decorative environment icon starts under the title and precedes its own label.
+            val environmentIcon = IntRect(bounds(child("Reading")).left, contextIcon.top,
+                bounds(child("Not bound")).left, contextIcon.bottom)
+            val divider = bounds(tag("header-action-divider"))
+            val composer = bounds(tag("composer-capsule"))
             paintedFrame { pixels ->
-                for (icon in iconBounds) {
-                    assertTrue("Home icons use the chat accent", (icon.left until icon.right).any { x ->
-                        (icon.top until icon.bottom).any { y -> pixels.getPixel(x, y) == 0xFF227478.toInt() }
-                    })
+                fun checkInk(name: String, area: IntRect, expected: Int) {
+                    val brightest = (area.top until area.bottom).flatMap { y ->
+                        (area.left until area.right).map { x -> pixels.getPixel(x, y) }
+                    }.maxBy { Color.red(it) + Color.green(it) + Color.blue(it) }
+                    assertEquals("$name paints its role color", expected, brightest)
                 }
-                assertEquals(0xFFB1B570.toInt(), pixels.getPixel(composer.center.x, composer.top))
-                assertEquals(0xFFB1B570.toInt(), pixels.getPixel(composer.center.x, composer.top + 1))
-                assertEquals(0xFF262B2D.toInt(), pixels.getPixel(composer.center.x, composer.top + 2))
+                for ((name, area) in actionIcons) checkInk(name, area, Color.WHITE)
+                checkInk("Environment", environmentIcon, detailInk)
+                checkInk("Context", contextIcon, detailInk)
+                assertEquals("White divider at 36% over black", 0xFF5C5C5C.toInt(),
+                    pixels.getPixel(divider.center.x, divider.center.y))
+                assertEquals(0xFF222222.toInt(), pixels.getPixel(composer.center.x, composer.top))
+                assertEquals(0xFF222222.toInt(), pixels.getPixel(composer.center.x, composer.top + 1))
+                assertEquals(Color.BLACK, pixels.getPixel(composer.center.x, composer.top + 2))
             }
             screen.openConversationTimeline()
             val left = tag("header-previous-page")
@@ -1374,6 +1392,12 @@ class ContextWindowInteractionTest {
             tag("header-actions-capsule").assertDoesNotExist()
             left.performTouchInput { click() }
             tag("header-drawer-capsule").assertIsDisplayed()
+            screen.onNodeWithContentDescription(screen.activity.getString(R.string.drawer_new)).performClick()
+            for (option in Mode.entries) {
+                val label = screen.onNode(hasText(option.name) and hasAnyAncestor(hasTestTag("floating-header")), useUnmergedTree = true)
+                assertEquals("Mode tabs use theme onSurface", 0xFFF5F5F5.toInt(), textInk(label))
+            }
+            openFixture("Reading")
             screen.runOnIdle { style.update { it.copy(tone = MessageTone.Light) } }
             assertEquals(0xFF202124.toInt(), ink("Reading"))
             assertEquals(0xFF53565B.toInt(), ink("Not bound"))
