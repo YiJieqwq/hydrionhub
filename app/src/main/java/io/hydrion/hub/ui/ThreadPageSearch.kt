@@ -52,7 +52,7 @@ internal class ThreadPageSearch(value: TextFieldValue = TextFieldValue(), prefer
         if (selected != null) preferred = selected
     }
     fun edit(value: TextFieldValue) {
-        if (input.text != value.text) preferred = null
+        if (value.text.trim() != needle) preferred = null
         input = value
     }
     fun step(delta: Int) {

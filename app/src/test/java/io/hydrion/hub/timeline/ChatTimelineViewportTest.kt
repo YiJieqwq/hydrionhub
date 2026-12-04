@@ -81,14 +81,14 @@ class ChatTimelineViewportTest : PlainChatFixture() {
         animation
     }
 
-    private fun open(draft: String = "Original unsent draft", toolTurn: Int? = null): List<Message> {
+    private fun open(draft: String = "Original unsent draft", toolTurns: Set<Int> = emptySet()): List<Message> {
         val app = isolatedApp()
         val store = ThreadChatStore(AppRestoreStore.current(app).threads(app.filesDir))
         val messages = buildList {
             repeat(54) { n ->
                 val user = Message(role = Role.User, text = "Observation $n")
                 add(user)
-                val calls = if (n == toolTurn) List(16) { slot ->
+                val calls = if (n in toolTurns) List(16) { slot ->
                     ReplyToolCall("bed_${slot}_", ToolCallState.Completed, bodyOffset = 0, slot = slot)
                 } else emptyList()
                 add(Message(role = Role.Assistant, text = "An extended response for paragraph $n. ".repeat(45),
@@ -122,7 +122,7 @@ class ChatTimelineViewportTest : PlainChatFixture() {
 
     private fun offscreenToolHit(imeHeight: Int): ToolHit {
         val n = 35
-        val messages = open(toolTurn = n)
+        val messages = open(toolTurns = setOf(n))
         val prompt = messages[n * 2]
         val source = "source:" + messages[n * 2 + 1].sourceId + ":tool:"
         screen.openConversationTimeline()
@@ -235,6 +235,50 @@ class ChatTimelineViewportTest : PlainChatFixture() {
         tag(hit).assertIsNotDisplayed()
         screen.onNodeWithContentDescription(screen.activity.getString(R.string.page_search_next)).performClick()
         awaitHitInReadingArea(hit)
+    }
+
+    @Test fun whitespaceOnlyEditsKeepTheSecondSearchHitAndItsChatTurn() {
+        val messages = open(toolTurns = setOf(34, 39))
+        val firstPrompt = messages[34 * 2]
+        val secondPrompt = messages[39 * 2]
+        fun hit(prompt: Message) = "page-match:source:" + messages.single { it.replyTo == prompt.id }.sourceId + ":tool:0"
+        val first = hit(firstPrompt)
+        val second = hit(secondPrompt)
+        screen.openConversationTimeline()
+        rail()
+        val editor = tag("page-search-editor")
+        val count = tag("page-search-count")
+        val next = screen.onNodeWithContentDescription(screen.activity.getString(R.string.page_search_next))
+        editor.performClick()
+        ime(240)
+        editor.performTextReplacement("bed_0_")
+        count.assertTextEquals("1/2")
+        awaitHitInReadingArea(first)
+        next.performClick()
+        count.assertTextEquals("2/2")
+        awaitHitInReadingArea(second)
+
+        // The new effective query still matches both tools. A true edit starts from its first result.
+        editor.performTextReplacement("ed_0_")
+        count.assertTextEquals("1/2")
+        awaitHitInReadingArea(first)
+        next.performClick()
+        count.assertTextEquals("2/2")
+        awaitHitInReadingArea(second)
+
+        val oneLine = rect("composer-capsule")
+        val raw = "ed_0_" + "\n ".repeat(4)
+        editor.performTextReplacement(raw)
+        assertEquals(raw, editor.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        assertTrue("Trailing newlines should grow the editor", rect("composer-capsule").height > oneLine.height)
+        count.assertTextEquals("2/2")
+        awaitHitInReadingArea(second)
+        tag(second).assertIsSelected()
+        tag(first).assertDoesNotExist()
+        tag("header-previous-page").performClick()
+        tag("message-turn-" + secondPrompt.id).assertIsDisplayed()
+        tag("message-turn-" + firstPrompt.id).assertDoesNotExist()
+        screen.onNode(tagDraft).assertTextContains("Original unsent draft")
     }
 
     @Test fun swipingWithAnOpenKeyboardTransfersFocusAndRestoresTheDraftAndEditorDock() {
