@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.unit.DpRect
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -80,14 +81,18 @@ class ChatTimelineViewportTest : PlainChatFixture() {
         animation
     }
 
-    private fun open(draft: String = "Original unsent draft"): List<Message> {
+    private fun open(draft: String = "Original unsent draft", toolTurn: Int? = null): List<Message> {
         val app = isolatedApp()
         val store = ThreadChatStore(AppRestoreStore.current(app).threads(app.filesDir))
         val messages = buildList {
             repeat(54) { n ->
                 val user = Message(role = Role.User, text = "Observation $n")
                 add(user)
-                add(Message(role = Role.Assistant, text = "An extended response for paragraph $n. ".repeat(45), replyTo = user.id))
+                val calls = if (n == toolTurn) List(16) { slot ->
+                    ReplyToolCall("bed_${slot}_", ToolCallState.Completed, bodyOffset = 0, slot = slot)
+                } else emptyList()
+                add(Message(role = Role.Assistant, text = "An extended response for paragraph $n. ".repeat(45),
+                    replyTo = user.id, toolCalls = calls, replySteps = calls.indices.map { ReplyStep.Tool(it) }))
             }
         }
         val chat = Conversation(title = "Viewport", messages = messages)
@@ -111,6 +116,125 @@ class ChatTimelineViewportTest : PlainChatFixture() {
             shadowOf(Looper.getMainLooper()).idle()
             screen.onAllNodesWithTag("timeline-rail", true).fetchSemanticsNodes().isNotEmpty()
         }
+    }
+
+    private data class ToolHit(val prompt: Message, val id: String, val query: String)
+
+    private fun offscreenToolHit(imeHeight: Int): ToolHit {
+        val n = 35
+        val messages = open(toolTurn = n)
+        val prompt = messages[n * 2]
+        val source = "source:" + messages[n * 2 + 1].sourceId + ":tool:"
+        screen.openConversationTimeline()
+        rail()
+        tag("preview-card:" + prompt.chatTurnId()).assertDoesNotExist()
+        tag("page-search-editor").performClick()
+        if (imeHeight != 0) ime(imeHeight)
+        fun select(slot: Int): ToolHit {
+            val result = ToolHit(prompt, "page-match:$source$slot", "bed_${slot}_")
+            tag("page-search-editor").performTextReplacement(result.query)
+            awaitHitInReadingArea(result.id)
+            tag("page-search-count").assertTextEquals("1/1")
+            return result
+        }
+        select(0)
+        // Choose a readable row close to the single-line editor. Either kind of resize must cover its old position.
+        val rail = tag("timeline-rail").getUnclippedBoundsInRoot()
+        val slot = (1..15).last { index ->
+            val step = "preview-step:$source$index"
+            if (screen.onAllNodesWithTag(step, true).fetchSemanticsNodes().isEmpty()) false else {
+                val row = tag(step).getUnclippedBoundsInRoot()
+                row.top >= rail.top && row.bottom.value <= rail.bottom.value - 10f
+            }
+        }
+        return select(slot)
+    }
+
+    private fun matchBounds(hit: String) = if (screen.onAllNodesWithTag(hit, true).fetchSemanticsNodes().isEmpty())
+        null else tag(hit).getUnclippedBoundsInRoot()
+
+    private fun awaitHitInReadingArea(hit: String) {
+        val region = tag("timeline-rail").getUnclippedBoundsInRoot()
+        var row: DpRect? = null
+        try {
+            screen.waitUntil(12_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                row = matchBounds(hit)
+                row?.let { (it.bottom - it.top).value > 20f && it.top >= region.top && it.bottom <= region.bottom } == true
+            }
+        } catch (timeout: ComposeTimeoutException) {
+            throw AssertionError("Selected tool, row=$row, reading area=$region, composer=${rect("composer-capsule")}", timeout)
+        }
+    }
+
+    private fun assertHitInReadingArea(hit: String) {
+        // assertIsDisplayed alone accepts a row behind the floating search bar or a clipped sliver.
+        val region = tag("timeline-rail").getUnclippedBoundsInRoot()
+        val row = matchBounds(hit)
+        assertTrue("Match $row must fit within reading area $region", row != null && (row.bottom - row.top).value > 20f &&
+            row.top.value >= region.top.value - 1f && row.bottom.value <= region.bottom.value + 1f)
+        tag(hit).assertIsDisplayed()
+    }
+
+    @Test fun searchHitStaysReadableWhenOnlyTheImeChanges() {
+        val (prompt, hit) = offscreenToolHit(imeHeight = 0)
+        val before = rect(hit)
+        ime(300)
+        println("IME resize: match before=$before after=${matchBounds(hit)}, composer top=${rect("composer-capsule").top}")
+        assertTrue("The IME covers the hit's old position", before.bottom > rect("composer-capsule").top)
+        assertHitInReadingArea(hit)
+        val revealed = rect(hit)
+        ime(250)
+        assertEquals("Gaining space must leave the selected row in place", revealed.top, rect(hit).top, 1f)
+        ime(275)
+        assertHitInReadingArea(hit)
+        assertEquals("Still-visible hit should not move", revealed.top, rect(hit).top, 1f)
+        tag("header-previous-page").performClick()
+        tag("message-turn-" + prompt.id).assertIsDisplayed()
+        screen.onNode(tagDraft).assertTextContains("Original unsent draft")
+    }
+
+    @Test fun searchHitStaysReadableWhenOnlyTheComposerGrows() {
+        val (_, hit, typed) = offscreenToolHit(imeHeight = 240)
+        val editor = tag("page-search-editor")
+        val originalComposer = rect("composer-capsule")
+        val originalList = rect("thread-timeline-list")
+        val oldHit = rect(hit)
+        // Trailing whitespace wraps the editor while preserving the trimmed query and exact match.
+        editor.performTextReplacement(typed + "\n ".repeat(4))
+        println("Search wrap: match before=$oldHit after=${matchBounds(hit)}, composer top ${originalComposer.top} to ${rect("composer-capsule").top}")
+        assertEquals("IME viewport must stay put", originalList.bottom, rect("thread-timeline-list").bottom, 1f)
+        assertTrue("Search grew independently of IME", rect("composer-capsule").height > originalComposer.height + 40f)
+        assertTrue("The grown editor covers the hit's old position", oldHit.bottom > rect("composer-capsule").top)
+        tag("page-search-count").assertTextEquals("1/1")
+        assertHitInReadingArea(hit)
+
+        val list = tag("thread-timeline-list")
+        repeat(4) {
+            val region = rect("timeline-rail")
+            list.performTouchInput {
+                swipe(Offset(width * .7f, region.bottom - 24f), Offset(width * .7f, region.top + 32f), 400)
+            }
+        }
+        tag(hit).assertIsNotDisplayed()
+        editor.performTextReplacement(typed)
+        assertEquals("Collapsed back to one line", originalComposer.height, rect("composer-capsule").height, 1f)
+        editor.performTextReplacement(typed + "\n ".repeat(4))
+        tag("page-search-count").assertTextEquals("1/1")
+        tag(hit).assertIsNotDisplayed()
+    }
+
+    @Test fun searchHitReleasesAfterAccessibilityScrollAndNextCanReacquireIt() {
+        val (_, hit, query) = offscreenToolHit(imeHeight = 240)
+        val list = tag("thread-timeline-list")
+        val distance = rect("timeline-rail").height * 2
+        list.performSemanticsAction(SemanticsActions.ScrollBy) { scroll -> assertTrue(scroll(0f, distance)) }
+        tag(hit).assertIsNotDisplayed()
+        tag("page-search-editor").performTextReplacement(query + "\n ".repeat(4))
+        tag("page-search-count").assertTextEquals("1/1")
+        tag(hit).assertIsNotDisplayed()
+        screen.onNodeWithContentDescription(screen.activity.getString(R.string.page_search_next)).performClick()
+        awaitHitInReadingArea(hit)
     }
 
     @Test fun swipingWithAnOpenKeyboardTransfersFocusAndRestoresTheDraftAndEditorDock() {

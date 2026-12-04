@@ -10,6 +10,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
@@ -18,6 +19,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.flow.collectLatest
 
 internal data class PageSearchItem(val id: String, val text: String, val turn: String? = null)
 internal data class PageSearchResults(val items: List<PageSearchItem>, val issue: String? = null)
@@ -75,7 +77,33 @@ internal fun rememberThreadPageSearch(resolve: ((String) -> PageSearchResults)? 
 
 internal val LocalThreadPageSearch = compositionLocalOf<ThreadPageSearch?> { null }
 internal val LocalFollowPageSearch = compositionLocalOf { true }
-internal val LocalSearchHitBounds = compositionLocalOf<((Int) -> Rect)?> { null }
+internal data class SearchHitViewport(
+    val height: Int, val topCover: Int, val bottomCover: Int, val topSpacing: Int, val bottomSpacing: Int,
+) {
+    fun target(rowHeight: Int, firstVisit: Boolean): Rect {
+        val above = topCover + if (firstVisit) topSpacing else 0
+        val below = bottomCover + if (firstVisit) bottomSpacing else 0
+        val available = (height - above - below).coerceAtLeast(0)
+        return Rect(0f, -above.toFloat(), 1f, (rowHeight.coerceAtMost(available) + below).toFloat())
+    }
+}
+
+/** Scrolls requested by search share the same underlying nested-scroll source as user input. */
+internal class SearchHitReveal(val viewport: () -> SearchHitViewport) {
+    private var requests = 0
+    val isMoving get() = requests > 0
+
+    suspend fun move(block: suspend () -> Unit) {
+        requests++
+        try {
+            block()
+        } finally {
+            requests--
+        }
+    }
+}
+
+internal val LocalSearchHitReveal = compositionLocalOf<SearchHitReveal?> { null }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -86,11 +114,32 @@ internal fun Modifier.pageSearchTarget(id: String): Modifier {
     var height by remember(id) { mutableIntStateOf(0) }
     val topBand = with(LocalDensity.current) { 40.dp.toPx() }
     val follow = LocalFollowPageSearch.current
-    val hitBounds = LocalSearchHitBounds.current
-    LaunchedEffect(requester, height, follow, search.needle, search.visit, hitBounds) {
-        if (height > 0 && follow) requester.bringIntoView(hitBounds?.invoke(height) ?: Rect(0f, 0f, 1f, topBand))
+    val reveal = LocalSearchHitReveal.current
+    // Keep just the current lazy item placed while its viewport shrinks, even if it falls
+    // completely behind the IME before relocation runs. A manual scroll releases it.
+    val pinnable = if (reveal != null && follow) LocalPinnableContainer.current else null
+    DisposableEffect(pinnable) {
+        val handle = pinnable?.pin()
+        onDispose { handle?.release() }
     }
-    return this.bringIntoViewRequester(requester).onPlaced { height = if (hitBounds == null) 1 else it.size.height }
+    LaunchedEffect(requester, height, follow, search.needle, search.visit, reveal) {
+        if (height <= 0 || !follow) return@LaunchedEffect
+        if (reveal == null) {
+            requester.bringIntoView(Rect(0f, 0f, 1f, topBand))
+            return@LaunchedEffect
+        }
+        var firstVisit = true
+        snapshotFlow { reveal.viewport() }.collectLatest { viewport ->
+            // Keep the initial jump's reading margins. On resize, a hit still visible inside
+            // those margins can stay put; bringIntoView only moves a covered rectangle.
+            if (viewport.height > viewport.topCover + viewport.bottomCover) {
+                val target = viewport.target(height, firstVisit)
+                firstVisit = false
+                reveal.move { requester.bringIntoView(target) }
+            }
+        }
+    }
+    return this.bringIntoViewRequester(requester).onPlaced { height = if (reveal == null) 1 else it.size.height }
         .testTag("page-match:$id")
         .semantics { selected = true }.background(MaterialTheme.colorScheme.primary.copy(alpha = .16f))
 }

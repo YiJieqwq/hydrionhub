@@ -2,6 +2,7 @@ package io.hydrion.hub.timeline.preview
 
 import android.content.res.Resources
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -11,7 +12,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -22,11 +26,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import io.hydrion.hub.R
 import io.hydrion.hub.ui.LocalFollowPageSearch
-import io.hydrion.hub.ui.LocalSearchHitBounds
+import io.hydrion.hub.ui.LocalSearchHitReveal
+import io.hydrion.hub.ui.SearchHitReveal
 import io.hydrion.hub.ui.LocalConversationReading
 import io.hydrion.hub.ui.LocalThreadPageSearch
 import io.hydrion.hub.ui.LocalTimelineBars
 import io.hydrion.hub.ui.PageSearchItem
+import io.hydrion.hub.ui.SearchHitViewport
 import io.hydrion.hub.ui.messages.chatEdgeFades
 import io.hydrion.hub.ui.readingKey
 import java.time.ZoneId
@@ -40,6 +46,9 @@ private data class RailSearch(val needle: String, val visit: Int, val items: Lis
 private data class RailBookmark(val page: RecordedPage, val index: Int, val offset: Int, val pin: String?,
     val reading: String?, val search: RailSearch?)
 
+private val topReadingGap = 8.dp
+private val bottomReadingGap = 20.dp
+
 @Composable
 internal fun TurnPageList(thread: String, read: suspend (Long?, Long, Resources, ZoneId) -> RecordedPage,
     refresh: Long = 0, navigate: (suspend (Long?, TurnWindow, Resources, ZoneId) -> RecordedPage)? = null,
@@ -49,6 +58,18 @@ internal fun TurnPageList(thread: String, read: suspend (Long?, Long, Resources,
     val resources = LocalContext.current.resources
     val zone = remember { ZoneId.systemDefault() }
     val list = rememberLazyListState()
+    val density = LocalDensity.current
+    val reveal = remember(list, navigate != null, density) {
+        // Only the floating controls obscure rows. The extra list spacing is readable.
+        val topSpacing = with(density) { topReadingGap.roundToPx() }
+        val bottomSpacing = with(density) { bottomReadingGap.roundToPx() }
+        if (navigate == null) null else SearchHitReveal {
+            val layout = list.layoutInfo
+            SearchHitViewport(layout.viewportSize.height,
+                (layout.beforeContentPadding - topSpacing).coerceAtLeast(0),
+                (layout.afterContentPadding - bottomSpacing).coerceAtLeast(0), topSpacing, bottomSpacing)
+        }
+    }
     var window by remember { mutableStateOf<RecordedPage?>(null) }
     val reading = LocalConversationReading.current.takeIf { navigate != null }
     val entry = remember(reading) { reading?.enterTimeline() }
@@ -121,12 +142,35 @@ internal fun TurnPageList(thread: String, read: suspend (Long?, Long, Resources,
             previousViewport = viewport
         }
     }
-    LaunchedEffect(list) {
-        snapshotFlow { list.isScrollInProgress }.collect { moving ->
-            if (moving && bookmark == null) pin = null
+    val search = LocalThreadPageSearch.current
+    var followMatch by remember(search, search?.needle, search?.visit) { mutableStateOf(true) }
+    val releaseFollow by rememberUpdatedState {
+        if (bookmark == null) {
+            pin = null
+            followMatch = false
         }
     }
-    val search = LocalThreadPageSearch.current
+    LaunchedEffect(list, reveal) {
+        snapshotFlow { list.isScrollInProgress }.collect { moving ->
+            if (moving && bookmark == null && reveal?.isMoving != true) {
+                if (reveal == null) pin = null else releaseFollow()
+            }
+        }
+    }
+    if (reveal != null) LaunchedEffect(list) {
+        list.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) releaseFollow()
+        }
+    }
+    val trackManualScroll = remember(reveal) {
+        if (reveal == null) Modifier else Modifier.nestedScroll(object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                // Accessibility, wheel, and keyboard scrolling need not start a touch drag.
+                if (consumed.y != 0f && source == NestedScrollSource.UserInput && !reveal.isMoving) releaseFollow()
+                return Offset.Zero
+            }
+        })
+    }
     val index = remember(cards) {
         buildList {
             for (card in cards) {
@@ -151,18 +195,19 @@ internal fun TurnPageList(thread: String, read: suspend (Long?, Long, Resources,
     }
     val pauseMatch = bookmark != null || (preserved != null && preserved.visit == search?.visit)
     val match = search?.current.takeUnless { pauseMatch }
-    LaunchedEffect(match?.id, search?.visit, cards, pauseMatch, queryUnchanged) {
-        if (queryUnchanged) return@LaunchedEffect
+    LaunchedEffect(match?.id, search?.visit, cards, pauseMatch, queryUnchanged, followMatch) {
+        if (queryUnchanged || !followMatch) return@LaunchedEffect
         val target = match?.turn ?: return@LaunchedEffect
         val position = cards.indexOfFirst { it.turn.id == target }
         pin = target
         reading?.timelineTurn = target
         if (position < 0 && preserved != null && !loading && navigate != null) cursor = TurnWindow.Around(target)
-        else if (position >= 0 && list.layoutInfo.visibleItemsInfo.none { it.key == target }) list.scrollToItem(position)
+        else if (position >= 0 && list.layoutInfo.visibleItemsInfo.none { it.key == target }) {
+            if (reveal == null) list.scrollToItem(position) else reveal.move { list.scrollToItem(position) }
+        }
     }
     val bars = LocalTimelineBars.current
     var controlsHeight by remember { mutableIntStateOf(0) }
-    val density = LocalDensity.current
     val top = bars.calculateTopPadding()
     val bottom = bars.calculateBottomPadding()
     val readingTop = top + with(density) { controlsHeight.toDp() }
@@ -192,27 +237,16 @@ internal fun TurnPageList(thread: String, read: suspend (Long?, Long, Resources,
             }
         }
         Box(Modifier.fillMaxSize()) {
-            val hitBounds: ((Int) -> Rect)? = remember(list, navigate != null) {
-                if (navigate == null) null else { height ->
-                    // The list extends behind the floating header and composer. A search hit needs the
-                    // same clear space as the first and last rows, even when it is in the middle.
-                    val layout = list.layoutInfo
-                    val above = layout.beforeContentPadding
-                    val below = layout.afterContentPadding
-                    val visible = (layout.viewportSize.height - above - below).coerceAtLeast(0)
-                    Rect(0f, -above.toFloat(), 1f, (height.coerceAtMost(visible) + below).toFloat())
-                }
-            }
             CompositionLocalProvider(LocalThreadPageSearch provides search.takeUnless { pauseMatch },
-                LocalFollowPageSearch provides !queryUnchanged, LocalSearchHitBounds provides hitBounds) {
-                LazyColumn(Modifier.fillMaxSize().testTag("thread-timeline-list").chatEdgeFades(bars, list, background), state = list,
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = readingTop + 8.dp, bottom = bottom + 20.dp)) {
+                LocalFollowPageSearch provides (!queryUnchanged && followMatch), LocalSearchHitReveal provides reveal) {
+                LazyColumn(Modifier.fillMaxSize().then(trackManualScroll).testTag("thread-timeline-list").chatEdgeFades(bars, list, background), state = list,
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = readingTop + topReadingGap, bottom = bottom + bottomReadingGap)) {
                     items(cards, key = { it.turn.id }) { card ->
                         val id = card.turn.id
                         var expanded by rememberSaveable(id) { mutableStateOf(false) }
                         var version by rememberSaveable(id) { mutableStateOf(card.recordedGeneration) }
                         val hit = match?.takeIf { it.turn == id && it.id != id }
-                        if (hit != null && !queryUnchanged) LaunchedEffect(hit.id, search?.visit) {
+                        if (hit != null && !queryUnchanged && followMatch) LaunchedEffect(hit.id, search?.visit) {
                             version = card.generationForMatch(hit.id, version)
                             expanded = true
                         }
