@@ -315,7 +315,8 @@ class ChatRevisionFlowTest {
         screen.onNodeWithTag("usage-input-difference").assertDoesNotExist()
     }
 
-    @Test fun chartsPlotRealCoordinatesAndExportThroughTheChatActions() {
+    @Test @Config(shadows = [HeadlessMagnifier::class])
+    fun chartsPlotRealCoordinatesAndExportThroughTheChatActions() {
         val scatter = """{"style":"scatter","title":"Garden samples","series":[{"name":"Mint","color":"#ef2367","points":[{"x":1,"y":2},{"x":3,"y":6},{"x":10,"y":4}]},{"name":"Basil","color":"#167cbd","points":[{"x":2,"y":1},{"x":9,"y":3}]}]}"""
         val unknown = """{"style":"radar","series":[]}"""
         val unfinished = """{"style":"line","title":"Unfinished"}"""
@@ -377,8 +378,18 @@ class ChatRevisionFlowTest {
         awaitHost { output.size() > 0 && org.robolectric.shadows.ShadowToast.getTextOfLatestToast() == "CSV saved" }
         assertEquals("series,\"x\",\"y\"\r\n\"Mint\",1,2\r\n\"Mint\",3,6\r\n\"Mint\",10,4\r\n" +
             "\"Basil\",2,1\r\n\"Basil\",9,3\r\n", output.toString("UTF-8"))
-        screen.onNodeWithText("View chart").performScrollTo().performClick()
-        plot("Garden samples").assertExists()
+        val showChart = screen.onNode(hasText("View chart") and hasClickAction()).performScrollTo()
+        val viewport = screen.onNodeWithTag("message-timeline")
+        val visibleTop = screen.onNodeWithTag("floating-header", true).fetchSemanticsNode().boundsInWindow.bottom
+        val visibleBottom = screen.onNodeWithTag("composer-capsule", true).fetchSemanticsNode().boundsInWindow.top
+        val distance = showChart.fetchSemanticsNode().boundsInWindow.center.y - (visibleTop + visibleBottom) / 2
+        viewport.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, distance) }
+        val target = showChart.assertIsDisplayed().fetchSemanticsNode().boundsInWindow.center.y
+        assertTrue("Chart switch at $target must be clear of the overlays ($visibleTop .. $visibleBottom)",
+            target > visibleTop && target < visibleBottom)
+        showChart.performClick()
+        screen.onNodeWithTag("message-chart-table").assertDoesNotExist()
+        assertEquals("Returning from the CSV table repaints the three scatter markers", 3, colorRuns("Garden samples").size)
         assertEquals(1, requests.size)
 
         send("Trace the line")
@@ -935,7 +946,8 @@ class ChatRevisionFlowTest {
         assertEquals(branchAfterSending, vm.state.value.history.single { it.id == fork.id })
     }
 
-    @Test fun editedOlderAnswerContinuesInANewSlotAndEachRetryUsesTheSelectedPrefixAndModel() {
+    @Test @Config(shadows = [HeadlessMagnifier::class])
+    fun editedOlderAnswerContinuesInANewSlotAndEachRetryUsesTheSelectedPrefixAndModel() {
         open(ChatProtocol.ResponsesHttp)
         bubble("a", R.string.turn_previous)
         bubble("a", R.string.turn_more_reply)

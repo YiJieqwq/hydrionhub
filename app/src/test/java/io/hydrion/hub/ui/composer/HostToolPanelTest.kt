@@ -121,7 +121,10 @@ class HostToolPanelTest {
     private fun waitForText(text: String) = awaitUi { screen.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
     private fun open() {
         screen.onNodeWithContentDescription(label(R.string.panel_open_toolbox)).assertIsEnabled().performClick()
-        screen.onNodeWithTag("chat-tools-page").assertIsDisplayed()
+        // The scrolling body exposes its semantics only after the composer finishes opening.
+        val page = screen.onNodeWithTag("chat-tools-page")
+        awaitUi { page.isDisplayed() }
+        page.assertIsDisplayed()
     }
 
     private fun saveRuntimeName(name: String) {
@@ -791,6 +794,13 @@ class HostToolPanelTest {
         fun form() = screen.onNodeWithTag("ask-form")
         fun option(label: String) = screen.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(hasTestTag("ask-form")))
         fun submit() = screen.onNodeWithTag("ask-submit")
+        fun currentReadyTicket() = screen.runOnIdle {
+            val chat = vm.state.value.current
+            val reply = chat.messages.last()
+            vm.questions.pending.value.values.single {
+                it.ticket.turn.chatId == chat.id && it.ticket.turn.replyId == reply.id
+            }.also { assertTrue(it.ready) }.ticket
+        }
         fun expectQuestion(prompt: String) { waitForText("Choose for $prompt"); form().assertExists(); submit().assertIsNotEnabled() }
         fun checkCurrentInput(prompt: String, reported: Long? = null, total: Long? = null) {
             val rounds = peer.sent.filter { it.prompt == prompt }
@@ -867,9 +877,15 @@ class HostToolPanelTest {
         option("Green").performClick()
         visit("Chat A")
         option("Blue").assertIsSelected()
-        val stale = submit().fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        submit().assertIsEnabled()
+        val aTicket = currentReadyTicket()
         visit("Chat B")
-        screen.runOnIdle { stale() }
+        submit().assertIsEnabled()
+        val bTicket = currentReadyTicket()
+        assertNotEquals(aTicket.turn.chatId, bTicket.turn.chatId)
+        // Exercise the card's delayed action with its original ticket after its UI node detaches.
+        screen.runOnIdle { vm.questions.submit(aTicket) }
+        assertEquals(bTicket, currentReadyTicket())
         assertTrue(peer.sent.none { it.answer != null })
         option("Green").assertIsSelected()
         screen.onNodeWithTag("ask-cancel").performScrollTo().performClick()
@@ -879,7 +895,7 @@ class HostToolPanelTest {
         assertEquals(1, vm.questions.pending.value.size)
 
         visit("Chat A"); option("Blue").assertIsSelected(); submit().performScrollTo().performClick()
-        screen.runOnIdle { stale() }
+        screen.runOnIdle { vm.questions.submit(aTicket) }
         waitForText("Finished Chat A")
         val finishedA = vm.state.value.current
         assertEquals(aId, finishedA.id)
@@ -901,15 +917,20 @@ class HostToolPanelTest {
 
         visit("Chat B"); send("B stop"); expectQuestion("B stop")
         option("Blue").performClick()
-        val late = submit().fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        val stoppedTicket = currentReadyTicket()
         screen.onNodeWithContentDescription("停止生成").performClick()
         awaitUi { vm.state.value.current.messages.last().status == Generation.Stopped }
         send("B again"); expectQuestion("B again"); checkCurrentInput("B again", reported = 19, total = 25)
-        screen.runOnIdle { late() }
         submit().assertIsNotEnabled()
+        option("Green").performClick().assertIsSelected()
+        val nextTicket = currentReadyTicket()
+        assertEquals(stoppedTicket.turn.chatId, nextTicket.turn.chatId)
+        assertNotEquals(stoppedTicket.turn.replyId, nextTicket.turn.replyId)
+        screen.runOnIdle { vm.questions.submit(stoppedTicket) }
+        assertEquals(nextTicket, currentReadyTicket())
         assertEquals(1, peer.sent.count { it.prompt == "B stop" })
         assertEquals(1, peer.sent.count { it.prompt == "B again" })
-        option("Green").performClick(); submit().performScrollTo().performClick()
+        submit().assertIsEnabled().performScrollTo().performClick()
         waitForText("Finished B again")
         checkCurrentInput("B again", reported = 117, total = 129)
         checkExchange("B again", "questions-b.invalid", "Green", true)

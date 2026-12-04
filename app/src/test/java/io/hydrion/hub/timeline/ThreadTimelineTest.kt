@@ -253,7 +253,7 @@ class ThreadTimelineTest {
                 VALUES(?,?,'turn','gen',?,?,?,1250,?,?)"""
             db.execSQL(insert, arrayOf("old-delivery", "TOOL_DELIVERY", "result", null, null, "CLIENT",
                 """{"dispatch":"send-a"}"""))
-            db.execSQL(insert, arrayOf("old-begin", "ITEM_BEGIN", "response-a", "old", 1L, "PROVIDER",
+            db.execSQL(insert, arrayOf<Any>("old-begin", "ITEM_BEGIN", "response-a", "old", 1L, "PROVIDER",
                 """{"boundary":"user","type":"TEXT"}"""))
         }
         ThreadTimeline.open(root).use { s ->

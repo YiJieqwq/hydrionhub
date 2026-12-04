@@ -188,8 +188,17 @@ class ComposerPanelJourneyTest {
         if (panel == "tools") toolbox.performClick()
         else {
             tag("chat-model-trigger").performClick()
-            if (!ui.mainClock.autoAdvance) ui.mainClock.advanceTimeBy(320)
-            tag("chat-model-select").performClick()
+            if (!ui.mainClock.autoAdvance) {
+                // The effort popup draws and positions its hit area on Android layout frames.
+                val clock = ui.mainClock
+                clock.advanceTimeByFrame()
+                val finish = clock.currentTime + PickerBubbleMotionMillis
+                do {
+                    clock.advanceTimeByFrame()
+                    ui.waitForIdle()
+                } while (clock.currentTime < finish)
+            }
+            tag("chat-model-select").assertIsDisplayed().performClick()
         }
     }
 
@@ -198,13 +207,20 @@ class ComposerPanelJourneyTest {
     @Test fun retiringEffortPickerScalesItsPaintedControlsAndReopensAtMax() {
         val model = ProviderModel("motion-flash", "V4.1 Flash", listOf(Capability("effort", "Effort", listOf("Low", "High", "Max"))))
         val provider = deepSeekProvider.copy(id = "motion-fixture", models = listOf(model))
+        // The retiring popup is translucent. Isolate its painted controls from the seeded reply's version arrows.
+        ui.onNode(hasContentDescription(ui.activity.getString(R.string.drawer_new)) and
+            hasAnyAncestor(hasTestTag("header-actions-capsule"))).performClick()
+        ui.onNodeWithContentDescription(ui.activity.getString(R.string.turn_previous)).assertDoesNotExist()
         ui.runOnIdle {
+            assertTrue(vm.state.value.current.messages.isEmpty())
+            vm.setDraft(draft)
             vm.providers.save(provider, "", null)
             vm.providers.configure(Mode.Chat, RemoteModel(provider.id, model.id), emptyMap())
         }
         val trigger = tag("chat-model-trigger")
         val rail = tag("chat-model-effort")
         trigger.performTouchInput { click(center) }
+        tag("chat-model-name").assertTextEquals(model.name)
         rail.performTouchInput { click(Offset(width * .97f, centerY)) }
         tag("chat-model-effort-title").assertTextEquals("Max")
         val open = bounds("chat-picker-bubble")
@@ -237,7 +253,7 @@ class ComposerPanelJourneyTest {
             return Rect(found.left.toFloat(), found.top.toFloat(), found.right.toFloat(), found.bottom.toFloat())
         }
         val fullFrame = windowFrame()
-        capture("effort-max-open")
+        capture("effort-max-open", fullFrame)
         val original = areas.mapValues { (name, area) -> painted(area, fullFrame, name, open) }
         assertTrue("All controls have visible ink at rest: $original", original.values.none { it.isEmpty })
         assertEquals(30f * dp, original.getValue("thumb").width, 3f)
@@ -249,12 +265,13 @@ class ComposerPanelJourneyTest {
             tag("chat-model-card").assertDoesNotExist() // the outgoing drawing has no active controls
             for (step in listOf(80L, 48L)) {
                 clock.advanceTimeBy(step)
+                ui.waitForIdle() // PixelCopy samples Android's draw, separately scheduled from Compose's clock.
                 val shell = bounds("chat-picker-bubble")
                 val scale = minOf(shell.width / open.width, shell.height / open.height)
                 assertTrue("Mid-exit frame $shell", scale in 0.36f..0.94f)
                 fun project(point: Offset) = shell.center + (point - open.center) * scale
                 val frame = windowFrame()
-                capture("effort-max-close-$step")
+                capture("effort-max-close-$step", frame)
                 for ((name, area) in areas) {
                     val region = Rect(project(area.topLeft), project(area.bottomRight))
                     val ink = painted(region, frame, name, shell)
@@ -933,8 +950,15 @@ class ComposerPanelJourneyTest {
         fillTimeline()
         editor.performClick()
         keyboard(250)
-        tag("message-timeline").performTouchInput {
-            swipe(Offset(centerX, height * .2f), Offset(centerX, height * .46f), 500)
+        val view = tag("message-timeline")
+        // Leave enough messages below this reading position for the larger, keyboard-hidden viewport.
+        val rows = ui.runOnIdle { vm.state.value.current.messages.toList() }
+        view.performScrollToKey(rows[rows.size / 2].id)
+        view.performTouchInput {
+            down(Offset(centerX, height * .35f))
+            moveBy(Offset(0f, height * .08f), 160)
+            advanceEventTime(240)
+            up()
         }
         editor.performTextInputSelection(selection)
         val anchor = ui.onAllNodes(SemanticsMatcher("message row") {
@@ -943,14 +967,20 @@ class ComposerPanelJourneyTest {
             .first { it.boundsInRoot.top > bounds("floating-header").bottom && it.boundsInRoot.bottom < shell.top }
         val anchorTag = anchor.config[SemanticsProperties.TestTag]
         val originalY = drawn(anchorTag).top
+        val originalViewport = bounds("message-timeline")
+        val originalComposer = shell
         val originalChat = vm.state.value.current.id
         val hideAtEntry = hides
         ui.openConversationTimeline()
-        assertTrue(hides > hideAtEntry)
-        keyboard(0)
         val page = "thread-timeline"
         tag(page).assertIsDisplayed()
         val field = tag("page-search-editor")
+        field.assertIsFocused()
+        assertEquals("Opening Timeline keeps the existing IME", hideAtEntry, hides)
+        back()
+        keyboard(0)
+        tag(page).assertIsDisplayed()
+        field.assertIsNotFocused()
         val docked = shell
         tag("page-search-icon").performTouchInput { click() }
         field.assertIsFocused()
@@ -966,8 +996,9 @@ class ComposerPanelJourneyTest {
         val stacked = shell
         assertTrue("Wrap grows the composer upwards", stacked.height > single.height)
         assertEquals(single.bottom, stacked.bottom, 1f)
-        assertTrue("Text moves onto its own upper row", bounds("page-search-editor").left < compactEditor.left &&
-            bounds("page-search-editor").top < icon.top)
+        val wrappedEditor = bounds("page-search-editor")
+        assertEquals("Wrapping keeps the search text on its first-line inset", compactEditor.left, wrappedEditor.left, 1f)
+        assertTrue("Text moves above the controls", wrappedEditor.top < icon.top)
         assertEquals(icon, bounds("page-search-icon"))
         assertEquals(counter, bounds("page-search-count"))
         val longQuery = "petal ".repeat(180)
@@ -985,13 +1016,16 @@ class ComposerPanelJourneyTest {
         ui.runOnIdle { assertEquals(draft, vm.state.value.draft.text) }
         val beforeHome = shows
         tag("header-previous-page").performTouchInput { click() }
-        tag("thread-info").assertDoesNotExist()
+        tag(page).assertDoesNotExist()
         editor.assertIsNotFocused().assertTextContains(draft)
         assertEquals(beforeHome, shows)
         assertEquals(selection, editor.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+        val parkedY = drawn(anchorTag).top
         editor.performClick()
         keyboard(250)
-        assertEquals(originalY, drawn(anchorTag).top, 1.5f)
+        assertEquals("Home restores its raised viewport", originalViewport, bounds("message-timeline"))
+        assertEquals("Home restores its raised composer", originalComposer, shell)
+        assertEquals("Same visible message after returning (parked y=$parkedY)", originalY, drawn(anchorTag).top, 1.5f)
         assertEquals(originalChat, vm.state.value.current.id)
     }
 
@@ -1047,6 +1081,7 @@ class ComposerPanelJourneyTest {
                         if (imeHeight == 150) entering = y()
                     }
                     frame(24)
+                    tag("chat-$panel-grip").assertIsDisplayed()
                     val open = y()
                     val requests = shows
                     if (panel == "tools") tapOutside(bounds("conversation-chip").center) else back()
@@ -1061,7 +1096,7 @@ class ComposerPanelJourneyTest {
                         var remaining = 35
                         while (shows == requests && remaining-- > 0) frame()
                     }
-                    assertTrue("The draft requested its own IME", shows > requests)
+                    assertTrue("$panel returned to its draft IME (readingHistory=$readingHistory)", shows > requests)
                     frame(4)
                     val hidden = y()
                     var midway = hidden

@@ -1,5 +1,6 @@
 package io.hydrion.hub.provider
 
+import android.os.Looper
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -13,6 +14,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -32,7 +34,11 @@ class ChatModelFavoritesTest {
 
     @Test fun favoritesFromTheChatPickerSurviveReloadWithoutChoosingOrEditingTheModel() {
         val vm = screen.runOnIdle { ViewModelProvider(screen.activity)[HubViewModel::class.java] }
-        screen.waitUntil(10_000) { vm.workspaceLoad.value == WorkspaceLoad.Ready }
+        screen.waitUntil(10_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            vm.workspaceLoad.value != WorkspaceLoad.Reading
+        }
+        assertEquals(WorkspaceLoad.Ready, vm.workspaceLoad.value)
         val model = ProviderModel("atlas", "Atlas", profile = ModelProfile(externalId = "garden-fixture"))
         val north = Provider("north", Mode.Chat, "North", "local", "", listOf(model))
         val south = north.copy(id = "south", name = "South")

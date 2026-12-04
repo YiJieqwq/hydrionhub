@@ -22,7 +22,7 @@ internal class ChatTerminal(val thread: String, private val source: String, priv
             AND g.subject=s.source AND s.source=? AND s.deleted=0""", id, process, gen, source).use { it.moveToFirst() } }) return
         db.execSQL("""INSERT INTO evt(eid,kind,turn,gen,parent,observed,origin,data,clock_run,elapsed)
             SELECT ?, 'ENTITY_END', turn, eid, eid, ?, 'CLIENT', ?, ?, ? FROM evt WHERE eid=?""",
-            arrayOf("end:" + source, observed, JSONObject().put("outcome",outcome.name).toString(), process, elapsed, gen))
+            arrayOf<Any>("end:" + source, observed, JSONObject().put("outcome",outcome.name).toString(), process, elapsed, gen))
     }
 }
 
@@ -69,9 +69,9 @@ internal class ChatDispatch(private val store: ThreadChatStore, private val thre
                 val gen = db.publishSource(reply.sourceId)
                 db.execSQL("""INSERT INTO evt(eid,kind,turn,gen,parent,observed,origin,data,clock_run)
                     SELECT ?, 'REQUEST', turn, eid, eid, ?, 'CLIENT', ?, ? FROM evt WHERE eid=?""",
-                    arrayOf(key, now, JSONObject().put("delivery", if (local) "local" else "unconfirmed").toString(), store.processId, gen))
+                    arrayOf<Any>(key, now, JSONObject().put("delivery", if (local) "local" else "unconfirmed").toString(), store.processId, gen))
                 inputs.forEachIndexed { n, message -> db.execSQL("INSERT INTO chat_input_ref VALUES(?,?,?)",
-                    arrayOf(key, n, message.sourceId)) }
+                    arrayOf<Any>(key, n, message.sourceId)) }
             }
         }
         return key
@@ -121,11 +121,11 @@ private fun SQLiteDatabase.publishSource(source: String): String {
         val number = if (forkedThread) reserveForkTurn(turn) else null
         execSQL("""INSERT INTO evt(eid,kind,turn,ordinal,observed,origin,data)
             SELECT ?, 'TURN', ?, coalesce(?,max(ordinal)+1,1), ?, 'CLIENT','{}' FROM evt WHERE kind='TURN'""",
-            arrayOf(turn,turn,number,stamp))
+            arrayOf<Any?>(turn,turn,number,stamp))
     }
     val kind = if (msg.role == Role.User) "INPUT" else "GENERATION"
     execSQL("""INSERT INTO evt(eid,kind,turn,gen,parent,subject,observed,origin,data,clock_run,elapsed)
-        VALUES(?,?,?,?,?,?,?,'CLIENT',?,?,?)""", arrayOf(eid, kind, turn, if (msg.role == Role.Assistant) eid else null, turn,
+        VALUES(?,?,?,?,?,?,?,'CLIENT',?,?,?)""", arrayOf<Any?>(eid, kind, turn, if (msg.role == Role.Assistant) eid else null, turn,
         source, if (copied) System.currentTimeMillis() else msg.sourceCreatedAt,
         if (copied) JSONObject().put("localCopy", true).toString() else "{}",
         if (copied) null else chatProcessClock, if (copied) null else elapsed()))
@@ -140,5 +140,5 @@ internal fun SQLiteDatabase.retireSource(source: String, at: Long) {
     execSQL("UPDATE evt SET data=? WHERE eid=?", arrayOf(JSONObject().put("deleted",true).toString(),event))
     execSQL("""INSERT INTO evt(eid,kind,turn,gen,parent,subject,observed,origin,data)
         SELECT ?, 'VERSION_DELETED', turn, gen, eid, ?, ?, 'CLIENT','{}' FROM evt WHERE eid=?""",
-        arrayOf("delete:" + source, source, at, event))
+        arrayOf<Any>("delete:" + source, source, at, event))
 }

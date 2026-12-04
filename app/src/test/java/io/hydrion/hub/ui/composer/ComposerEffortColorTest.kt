@@ -1,5 +1,6 @@
 package io.hydrion.hub.ui.composer
 
+import android.content.Context
 import android.content.res.Configuration
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
@@ -20,6 +21,7 @@ import androidx.lifecycle.ViewModelProvider
 import io.hydrion.hub.ui.assertChatTextStyle
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.R
+import io.hydrion.hub.model.AppRestoreStore
 import io.hydrion.hub.model.HubViewModel
 import io.hydrion.hub.model.Mode
 import io.hydrion.hub.model.RemoteModel
@@ -36,6 +38,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.ExternalResource
+import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -44,7 +48,18 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "en-rUS-w393dp-h880dp-xhdpi")
 class ComposerEffortColorTest {
-    @get:Rule val screen = createAndroidComposeRule<MainActivity>()
+    private val screen = createAndroidComposeRule<MainActivity>()
+    // Robolectric can reuse a process for Applications with different preference directories.
+    // Let MainActivity acquire its store from this test's Application, then restore the prior process.
+    @get:Rule val rules: RuleChain = RuleChain.outerRule(object : ExternalResource() {
+        private val instance = MessageStyleStore::class.java.getDeclaredField("instance").apply { isAccessible = true }
+        private var previous: MessageStyleStore? = null
+        override fun before() {
+            previous = instance.get(null) as MessageStyleStore?
+            instance.set(null, null)
+        }
+        override fun after() { instance.set(null, previous) }
+    }).around(screen)
     private val levels = listOf("Default", "Low", "High")
     private val peak = Color(0xFF924FF7)
     private val gray = Color(0xFFAFAFAF)
@@ -83,8 +98,11 @@ class ComposerEffortColorTest {
         screen.onNodeWithText(screen.activity.getString(R.string.settings_style)).performScrollTo().performClick()
         val setting = screen.onNode(isToggleable() and hasText("Color-code reasoning effort levels")).performScrollTo()
         if (enable) setting.assertIsOff().performClick().assertIsOn() else setting.assertIsOn().performClick().assertIsOff()
-        // Construct a new reader for the actual preference file instead of consulting the live singleton.
-        assertEquals(enable, MessageStyleStore(screen.activity).style.value.colorCodeReasoningEffort)
+        val app = screen.activity.applicationContext
+        val name = AppRestoreStore.current(app).preference("message_style")
+        assertEquals(enable.toString(), app.getSharedPreferences(name, Context.MODE_PRIVATE)
+            .getString("colorCodeReasoningEffort", null))
+        assertEquals(enable, MessageStyleStore(app).style.value.colorCodeReasoningEffort)
         repeat(2) { screen.onNodeWithContentDescription(screen.activity.getString(R.string.settings_back)).performClick() }
     }
 

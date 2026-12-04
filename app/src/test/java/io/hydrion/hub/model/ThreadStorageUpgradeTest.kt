@@ -56,14 +56,14 @@ class ThreadStorageUpgradeTest {
                 db.writeJson("draft", draftRecord(id, Draft("v65 draft $id")))
                 for ((row, position, version) in listOf(Triple(original, 0, 0), Triple(chosen, 0, 1), Triple(reply, 1, 0))) {
                     db.execSQL("INSERT INTO chat_revision VALUES(?,?,?,?,?,?)",
-                        arrayOf(row.sourceId, row.id, position, version, if (row == original) 0 else 1, "turn:slot"))
+                        arrayOf<Any>(row.sourceId, row.id, position, version, if (row == original) 0 else 1, "turn:slot"))
                     db.writeJson("body:" + row.sourceId, writeMessage(row))
                 }
                 fun event(seq: Int, eid: String, kind: String, parent: String?, body: String = "{}",
                     source: String? = null, gen: String? = null) {
                     db.execSQL("""INSERT INTO evt(seq,eid,kind,turn,gen,parent,subject,ordinal,observed,origin,data)
                         VALUES(?,?,?,'turn:slot',?,?,?,?,?,'CLIENT',?)""",
-                        arrayOf(seq, eid, kind, gen, parent, source, if (kind == "TURN") 1 else null, 1000 + seq, body))
+                        arrayOf<Any?>(seq, eid, kind, gen, parent, source, if (kind == "TURN") 1 else null, 1000 + seq, body))
                 }
                 event(2, "turn:slot", "TURN", null)
                 event(4, "source:original", "INPUT", "turn:slot", source = "original")
@@ -84,7 +84,7 @@ class ThreadStorageUpgradeTest {
                 event(23, "delete:retired", "VERSION_DELETED", "source:retired", source = "retired")
                 event(29, "settings", "SETTINGS_CHANGED", "turn:slot", JSONObject().put("revision",revision).toString())
                 for (source in listOf("original", "chosen", "reply", "retired"))
-                    db.execSQL("INSERT INTO chat_source VALUES(?,?,?)", arrayOf(source, "source:$source", if (source == "retired") 1 else 0))
+                    db.execSQL("INSERT INTO chat_source VALUES(?,?,?)", arrayOf<Any>(source, "source:$source", if (source == "retired") 1 else 0))
                 db.execSQL("INSERT INTO chat_input_ref VALUES('request',0,'chosen')")
                 db.execSQL("INSERT INTO sent_ref(dispatch,pos,event_id,asset_hash) VALUES('dispatch',0,'media',?)", arrayOf(media.hash))
                 db.execSQL("INSERT INTO sent_ref(dispatch,pos,event_id,asset_hash) VALUES('dispatch',1,'retired-media',?)", arrayOf(deletedHash))

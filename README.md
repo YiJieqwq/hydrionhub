@@ -58,14 +58,14 @@ When working on an existing component, also check whether an official alternativ
 
 ## 运行
 
-需要 JDK 17、Android SDK Platform 35 和 Android SDK Build-Tools 34.0.0。安装目标为 Android 8.0（API 26）及以上。
+构建使用 JDK 17、Gradle Wrapper 9.8.1、Android Gradle Plugin 9.4.1 和 Kotlin / Compose Compiler 2.5.0。用 Android SDK Manager 安装 `platforms;android-37.2` 和 `build-tools;37.0.0`。应用支持 Android 8.0（API 26）及以上。
 
 ```sh
 ./gradlew assembleDebug testDebugUnitTest
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-接入设备后，可运行 `./gradlew :app:connectedDebugAndroidTest` 执行 Compose 界面冒烟测试和 PNG 导出测试。
+Windows PowerShell 使用同一 Wrapper，例如 `.\gradlew.bat :app:testDebugUnitTest`。接入设备后，可运行 `./gradlew :app:connectedDebugAndroidTest` 执行 Compose 界面冒烟测试和 PNG 导出测试。
 
 ## 试用
 

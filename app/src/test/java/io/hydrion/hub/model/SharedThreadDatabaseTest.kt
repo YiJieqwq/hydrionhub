@@ -24,7 +24,7 @@ class SharedThreadDatabaseTest {
     private fun workspace() = SharedThreadDatabase(File(files.root, "threads.sqlite")).apply { initialize() }
     private fun SQLiteDatabase.turn(id: String, n: Int) =
         execSQL("INSERT INTO evt(eid,kind,turn,ordinal,observed,origin,data) VALUES(?,'TURN',?,?,17,'CLIENT','{}')",
-            arrayOf(id, id, n))
+            arrayOf<Any>(id, id, n))
     private fun SQLiteDatabase.count(sql: String) = query(sql).use { check(it.moveToFirst()); it.getInt(0) }
 
     @Test fun identityForeignKeysBodiesAndDeletesAreScopedIncludingOldOpenHandles() {

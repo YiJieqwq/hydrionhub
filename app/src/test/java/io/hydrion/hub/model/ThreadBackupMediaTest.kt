@@ -42,7 +42,7 @@ class ThreadBackupMediaTest {
             db.writeJson("thread", writeConversation(chat))
             db.writeJson("draft", encodeWorkspace(SavedWorkspace(drafts = mapOf(id to draft))).getJSONObject("drafts"))
             for ((version, row) in listOfNotNull(visible, alternate).withIndex()) {
-                db.execSQL("INSERT INTO chat_revision VALUES(?,?,?,?,?,?)", arrayOf(row.sourceId, row.id, 0, version,
+                db.execSQL("INSERT INTO chat_revision VALUES(?,?,?,?,?,?)", arrayOf<Any>(row.sourceId, row.id, 0, version,
                     if (version == 0) 1 else 0, "turn"))
                 db.writeJson("body:" + row.sourceId, writeMessage(row))
             }

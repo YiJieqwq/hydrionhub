@@ -46,7 +46,7 @@ internal class TimelineHistoryImport private constructor(private val root: File)
                 db.writeJson("workspace", encodeWorkspace(saved.copy(history = emptyList(), drafts = emptyMap(),
                     unsent = null, otherUnsent = emptyList())))
                 entries.forEachIndexed { index, (collection, chat) ->
-                    db.execSQL("INSERT INTO thread VALUES(?,?,?)", arrayOf(index, chat.id, collection))
+                    db.execSQL("INSERT INTO thread VALUES(?,?,?)", arrayOf<Any>(index, chat.id, collection))
                     writeThread(chat, saved.drafts[chat.id])
                 }
                 db.version = 1
@@ -78,12 +78,12 @@ internal class TimelineHistoryImport private constructor(private val root: File)
                     if (index == 0 || visible.role == Role.User) turn++
                     val versions = chat.versions[visible.id]
                     db.execSQL("INSERT INTO saved_message VALUES(?,?,?,?)",
-                        arrayOf(index, visible.id, turn, versions?.selected ?: 0))
+                        arrayOf<Any>(index, visible.id, turn, versions?.selected ?: 0))
                     val rows = versions?.ordered(visible) ?: listOf(visible)
                     rows.forEachIndexed { version, message ->
                         // Allocated once in the staged transaction. Selecting another version never changes its identity.
                         val source = newId()
-                        db.execSQL("INSERT INTO saved_revision VALUES(?,?,?)", arrayOf(source, index, version))
+                        db.execSQL("INSERT INTO saved_revision VALUES(?,?,?)", arrayOf<Any>(source, index, version))
                         db.writeJson(source, writeMessage(message))
                     }
                 }

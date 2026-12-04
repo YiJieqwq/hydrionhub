@@ -364,7 +364,11 @@ class ChatTimelineViewportTest : PlainChatFixture() {
                 root.performTouchInput { up() }
                 val center = rect("conversation-chip").center
                 root.performTouchInput { click(center) }
-                clock.advanceTimeBy(800)
+                // Let the platform measure and draw each pager frame while the test clock advances.
+                repeat(50) {
+                    clock.advanceTimeByFrame()
+                    screen.waitForIdle()
+                }
                 tag("context-window").assertDoesNotExist()
                 tag("thread-timeline").assertDoesNotExist()
                 assertEquals(dock, rect("composer-capsule"))

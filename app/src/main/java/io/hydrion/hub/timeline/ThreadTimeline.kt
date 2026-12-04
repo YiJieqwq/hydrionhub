@@ -67,7 +67,7 @@ internal class ThreadTimeline private constructor(
         recoverDeadCaptures(directory, process)
         val writer = TimelineWriter(this, directory)
         facts.forEach(writer::append)
-        execSQL("INSERT INTO capture_owner VALUES(?,?,?)", arrayOf(turn, process.pid, process.incarnation))
+        execSQL("INSERT INTO capture_owner VALUES(?,?,?)", arrayOf<Any>(turn, process.pid, process.incarnation))
     }
 
     suspend fun checkpoint(turn: String, last: Map<String, String>, text: Map<String, String>) = captureTransaction {

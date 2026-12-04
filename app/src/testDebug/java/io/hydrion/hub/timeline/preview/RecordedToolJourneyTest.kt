@@ -2,7 +2,6 @@ package io.hydrion.hub.timeline.preview
 
 import android.database.sqlite.SQLiteDatabase
 import android.os.Looper
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import io.hydrion.hub.R
 import io.hydrion.hub.model.*
@@ -63,9 +62,13 @@ class RecordedToolJourneyTest : PlainChatFixture() {
         fun answer(value: String) {
             tag("ask-text:note").performScrollTo().performTextReplacement(value)
             val submit = tag("ask-submit").performScrollTo().assertIsEnabled()
-            val repeatedTap = submit.fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+            val ticket = screen.runOnIdle {
+                val chat = vm.state.value.current
+                vm.questions.pending.value.keys.single { it.turn.chatId == chat.id && it.turn.replyId == chat.messages.last().id }
+            }
             submit.performClick()
-            screen.runOnIdle { repeatedTap() }
+            // The first click can dispose the button. Deliver the duplicate for that same ticket.
+            screen.runOnIdle { vm.questions.submit(ticket) }
         }
         fun finished(thread: String, status: Generation) {
             until { HistoryFile(app).load().history.find { it.id == thread }?.messages?.lastOrNull()?.status == status }

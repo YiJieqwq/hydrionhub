@@ -371,7 +371,7 @@ private fun SQLiteDatabase.reconcileInterrupted(chat: Conversation, processId: S
             if (!orphan) continue
             execSQL("""INSERT INTO evt(eid,kind,turn,gen,parent,observed,origin,data)
                 SELECT ?, 'ENTITY_END', turn, eid, eid, ?, 'RECOVERY', ? FROM evt WHERE eid=?""",
-                arrayOf("end:" + row.sourceId, System.currentTimeMillis(), JSONObject().put("outcome","INTERRUPTED").toString(), gen))
+                arrayOf<Any>("end:" + row.sourceId, System.currentTimeMillis(), JSONObject().put("outcome","INTERRUPTED").toString(), gen))
             if (row.status.isActive) {
                 replaceRecord("body:" + row.sourceId, writeMessage(row.endUnanswered(Generation.Stopped)))
                 bodyChanged = true

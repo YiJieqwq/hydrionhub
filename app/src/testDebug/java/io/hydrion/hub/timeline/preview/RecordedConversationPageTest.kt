@@ -130,11 +130,14 @@ class RecordedConversationPageTest : PlainChatFixture() {
             tag("page-search-count").assertTextEquals("0")
 
             screen.runOnIdle { owner.viewModelStore.clear() }
-            attach(app, null, transport)
-            fromDrawer("Second meadow")
-            timeline()
-            awaitText("Recorded answer 2")
-            screen.onNode(within("No recorded turns"), true).assertDoesNotExist()
+            val normal = attach(app, null, transport)
+            assertTrue(normal.state.value.history.none { it.id == first || it.id == second })
+            screen.openConversationTimeline()
+            awaitText("No recorded turns")
+            tag("page-search-count").assertTextEquals("0")
+            for (label in listOf("First orchard", "Second meadow", "Recorded answer 1", "Recorded answer 2")) {
+                screen.onNode(within(label), true).assertDoesNotExist()
+            }
             assertEquals(2, attempts.get())
         } finally {
             screen.runOnIdle { owner.viewModelStore.clear() }

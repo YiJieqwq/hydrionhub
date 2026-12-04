@@ -331,12 +331,12 @@ internal class TimelineWriter(private val db: SQLiteDatabase, private val dir: T
             event(value.response, RESPONSE).head.id else null
         val persisted = if (binding == null) encoded else JSONObject(encoded).put(FIRST_RESPONSE, binding).toString()
         db.execSQL("""INSERT INTO evt(eid, kind, turn, gen, parent, subject, ordinal, observed, origin, clock_run,
-            elapsed, source_event, data) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", arrayOf(id, fact.kind.name, turn, gen,
+            elapsed, source_event, data) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", arrayOf<Any?>(id, fact.kind.name, turn, gen,
             owner?.id, fact.subject, number, observed, origin.name, run, elapsed, remote, persisted))
         val seq = db.query("SELECT seq FROM evt WHERE eid=?", id).use { check(it.moveToFirst()); it.getLong(0) }
         rememberDelivery(id)
         for ((pos, slice) in fact.slices.withIndex()) db.execSQL("INSERT INTO sent_ref VALUES(?,?,?,?,?,?)",
-            arrayOf(id, pos, slice.getString("event"), slice.optional("text"), slice.optional("opaque"), slice.optional("asset")))
+            arrayOf<Any?>(id, pos, slice.getString("event"), slice.optional("text"), slice.optional("opaque"), slice.optional("asset")))
         val head = EventHead(seq, id, fact.kind, turn, gen, owner?.id, number, observed, origin, run, elapsed, fact.subject,
             fact.data.optional("outcome"), fact.data.optional("ended")?.toLong(), binding)
         recent.put(id, Stored(head, fact.subject, fact.data))

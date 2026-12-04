@@ -32,7 +32,7 @@ class TimelinePagingScaleTest {
             for (seq in listOf(Long.MAX_VALUE - 1, Long.MAX_VALUE)) {
                 val id = "turn-$seq"
                 db.execSQL("""INSERT INTO evt(seq,eid,kind,turn,ordinal,observed,origin,data)
-                    VALUES(?,?,'TURN',?,?,0,'CLIENT','{}')""", arrayOf(seq, id, id, seq))
+                    VALUES(?,?,'TURN',?,?,0,'CLIENT','{}')""", arrayOf<Any>(seq, id, id, seq))
             }
         }
         ThreadTimeline.open(root).use { store ->
