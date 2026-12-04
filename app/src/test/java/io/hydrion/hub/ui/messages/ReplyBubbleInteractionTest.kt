@@ -125,6 +125,7 @@ class ReplyBubbleInteractionTest {
     }
 
     private fun label(id: Int) = screen.activity.getString(id)
+    private fun toolDetailToggle(slot: Int) = screen.onNodeWithTag("step-inline-toggle:tool:$slot", useUnmergedTree = true)
     private fun horizontalEdges(tag: String) = screen.onNodeWithTag(tag).getUnclippedBoundsInRoot().let { it.left to it.right }
 
     private fun assertReplyCardEdges(tag: String = "message-thought") {
@@ -214,7 +215,7 @@ class ReplyBubbleInteractionTest {
             val bitmap = snapshot("message-tool-chain")
             fun railAt(y: Int) = (lineX - 1..lineX + 1).any { bitmap.getPixel(it, y) != fill }
             val center = second.center.y - card.top
-            assertTrue("The two tool steps must stay connected", railAt(joinY))
+            assertTrue("The next summary starts its own rail", railAt(joinY))
             assertTrue(railAt((center - 11 * scale).roundToInt()))
             assertFalse(railAt((center - 9 * scale).roundToInt()))
         }
@@ -223,6 +224,8 @@ class ReplyBubbleInteractionTest {
         screen.onNodeWithText(tool).performClick()
         screen.onNodeWithText(position).assertIsDisplayed()
         screen.onNodeWithContentDescription(label(R.string.turn_close_details)).performClick()
+        screen.onNodeWithText("One public match.").assertDoesNotExist()
+        toolDetailToggle(-1).performClick()
         checkCards()
         for ((tag, text) in listOf("message-thought" to reply.thought, "message-tool-chain" to "One public match.")) {
             val detailInk = if (!dark) Color(ink).copy(alpha = .8f).toArgb()
@@ -334,7 +337,8 @@ class ReplyBubbleInteractionTest {
     private fun assertUsageRows(vararg expected: Pair<Int, String>) {
         screen.onNodeWithTag("turn-usage-panel").assertIsDisplayed()
         val row = hasAnyAncestor(hasTestTag("turn-usage-panel")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
-        screen.onAllNodes(row).assertCountEquals(11)
+        // The two cache legend rows form one accessible description of the same graphic.
+        screen.onAllNodes(row).assertCountEquals(10)
         screen.onNode(row and hasText(label(R.string.turn_first_body))).assertDoesNotExist()
         screen.onNode(row and hasText(label(R.string.turn_ttft))).assertDoesNotExist()
         expected.forEach { (labelId, value) ->
@@ -898,14 +902,21 @@ class ReplyBubbleInteractionTest {
     @Test fun noCacheHitsPaintOneUnbrokenMissSegment() = checkCacheTrackPixels(hits = 0)
     @Test fun allCacheHitsPaintOneUnbrokenHitSegment() = checkCacheTrackPixels(hits = 64)
     @Test fun oneCacheHitDoesNotGrowToTheWidthOfARoundCap() = checkCacheTrackPixels(hits = 1)
+    @Test fun subpixelCacheHitLeavesNoFullPixelSegmentOrFixedGap() = checkCacheTrackPixels(hits = 1, total = 1_000_000)
 
-    private fun checkCacheTrackPixels(hits: Int) {
-        open(initial = usageChat(answer.copy(usage = TokenUsage(inputTokens = 64, cachedInputTokens = hits.toLong()))))
+    private fun checkCacheTrackPixels(hits: Int, total: Int = 64) {
+        open(initial = usageChat(answer.copy(usage = TokenUsage(inputTokens = total.toLong(), cachedInputTokens = hits.toLong()))))
         screen.onNodeWithTag("turn-usage-button").performClick()
-        assertUsageRows(R.string.turn_input to "64", R.string.turn_cached to hits.toString(),
-            R.string.turn_uncached to (64 - hits).toString())
+        assertUsageRows(R.string.turn_input to total.toString(), R.string.turn_cached to hits.toString(),
+            R.string.turn_uncached to (total - hits).toString())
         val bar = screen.onNodeWithTag("usage-input-bar", useUnmergedTree = true).fetchSemanticsNode()
-        assertEquals(hits / 64f, bar.config[SemanticsProperties.ProgressBarRangeInfo].current, 0f)
+        val inPanel = hasAnyAncestor(hasTestTag("turn-usage-panel"))
+        screen.onAllNodes(inPanel and SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)).assertCountEquals(0)
+        val percentages = java.text.NumberFormat.getPercentInstance(screen.activity.resources.configuration.locales[0])
+            .apply { maximumFractionDigits = 1 }
+        screen.onNodeWithTag("usage-input-breakdown").assertTextEquals(label(R.string.turn_cached),
+            percentages.format(hits.toDouble() / total), hits.toString(), label(R.string.turn_uncached),
+            percentages.format((total - hits).toDouble() / total), (total - hits).toString())
         val row = screen.runOnIdle {
             val image = WindowInspector.getGlobalWindowViews().last().drawToBitmap()
             val bounds = bar.boundsInRoot
@@ -917,10 +928,15 @@ class ReplyBubbleInteractionTest {
         if (hits == 1) {
             val hitPixels = row.count { it in hitColors }
             assertTrue("A small recorded share stays proportional: $hitPixels of ${row.size}",
-                kotlin.math.abs(hitPixels - row.size / 64f) <= 2f)
+                kotlin.math.abs(hitPixels - row.size.toFloat() / total) <= 2f)
+            if (row.size.toDouble() / total < .01) {
+                assertEquals(0, hitPixels)
+                val miss = row[row.size / 2]
+                assertTrue("No gap inside the miss segment", (1 until row.lastIndex).all { row[it] == miss })
+            }
         } else {
             val fill = row[row.size / 2]
-            assertEquals(hits == 64, fill in hitColors)
+            assertEquals(hits == total, fill in hitColors)
             // Ignore only the antialiased outermost pixel at either end.
             assertTrue((1 until row.lastIndex).all { row[it] == fill })
         }
@@ -987,6 +1003,7 @@ class ReplyBubbleInteractionTest {
 
         for (tone in MessageTone.entries) {
             setStyle(MessageStyle(tone = tone))
+            summary.assertDoesNotExist()
             press(thought, "message-thought")
             screen.onNodeWithText(reply.thought).assertIsDisplayed()
             press(thought, "message-thought", release = false)
@@ -994,10 +1011,13 @@ class ReplyBubbleInteractionTest {
             press(tool, "message-tool-chain")
             screen.onNodeWithTag("turn-action-sheet").assertIsDisplayed()
             screen.onNodeWithContentDescription(label(R.string.turn_close_details)).performClick()
+            press(toolDetailToggle(-1), "message-tool-chain")
             press(summary, "message-tool-chain")
             screen.onNodeWithTag("turn-action-sheet").assertIsDisplayed()
             screen.onNodeWithContentDescription(label(R.string.turn_close_details)).performClick()
             summary.assertIsDisplayed()
+            press(toolDetailToggle(-1), "message-tool-chain")
+            summary.assertDoesNotExist()
             press(thought, "message-thought")
             screen.onNodeWithText(reply.thought).assertDoesNotExist()
         }
@@ -1022,6 +1042,8 @@ class ReplyBubbleInteractionTest {
         tool.performKeyInput { pressKey(Key.Enter) }
         screen.onNodeWithTag("turn-action-sheet").assertIsDisplayed()
         screen.onNodeWithContentDescription(label(R.string.turn_close_details)).performClick()
+        toolDetailToggle(-1).performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
+        toolDetailToggle(-1).performKeyInput { pressKey(Key.Enter) }
         summary.performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
         summary.performKeyInput { pressKey(Key.Enter) }
         screen.onNodeWithTag("turn-action-sheet").assertIsDisplayed()
@@ -1048,29 +1070,45 @@ class ReplyBubbleInteractionTest {
         screen.onNodeWithText("Show 1 more step").performClick()
         val original = card.fetchSemanticsNode().boundsInWindow
         assertReplyCardEdges()
-        fun checkBody(headerText: String, bodyText: String, next: String?) {
+        fun checkBody(tag: String, headerText: String, bodyText: String, next: String?) {
             val headerBox = header(headerText).fetchSemanticsNode().boundsInWindow
             val body = rect(bodyText)
             val bounds = card.fetchSemanticsNode().boundsInWindow
-            assertEquals(4 * density, body.top - headerBox.bottom, 1f)
-            assertEquals(rect(headerText).left, body.left, 1f)
-            assertEquals(32 * density, body.left - bounds.left, 1f)
+            val detail = hasTestTag("step-inline-detail:$tag")
+            val section = screen.onNode(detail, useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
+            val divider = screen.onNode(hasTestTag("step-detail-divider") and hasAnyAncestor(detail),
+                useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
+            assertEquals(headerBox.bottom, section.top, 1f)
+            assertEquals(4 * density, divider.top - section.top, 1f)
+            assertEquals(rect(headerText).left, divider.left, 1f)
+            assertEquals(32 * density, divider.left - bounds.left, 1f)
+            assertEquals(divider.left, body.left, 1f)
+            assertTrue("Detail content starts below the divider", body.top >= divider.bottom + 6 * density - 1)
             val bottom = if (next != null) header(next).fetchSemanticsNode().boundsInWindow.top else bounds.bottom - 4 * density
-            assertEquals(8 * density, bottom - body.bottom, 1f)
+            assertEquals(section.bottom, bottom, 1f)
+            assertEquals(8 * density, section.bottom - body.bottom, 1f)
             val bitmap = snapshot("message-thought")
             val x = (12 * density).roundToInt()
             val fill = parseColor("#000000")
-            for (y in headerBox.bottom.roundToInt() until bottom.roundToInt()) {
-                val row = y - bounds.top.roundToInt()
-                val hasRail = (x - 1..x + 1).any { bitmap.getPixel(it, row) != fill }
-                assertEquals("Connector at row $row", next != null, hasRail)
-            }
+            try {
+                for (y in section.top.roundToInt() until section.bottom.roundToInt()) {
+                    val row = y - bounds.top.roundToInt()
+                    assertTrue("The left rail crosses the expanded detail at row $row",
+                        (x - 1..x + 1).all { bitmap.getPixel(it, row) == fill })
+                }
+                assertNotEquals("The divider is painted inside the detail column", fill,
+                    bitmap.getPixel((divider.center.x - bounds.left).toInt(), (divider.center.y - bounds.top).toInt()))
+            } finally { bitmap.recycle() }
         }
+        screen.onNodeWithText(thought).assertDoesNotExist()
+        screen.onNodeWithText("Found a lamp.").assertDoesNotExist()
+        screen.onNodeWithText("Second result.").assertDoesNotExist()
         header(title).performClick()
         assertReplyCardEdges()
-        checkBody(title, thought, first)
+        checkBody("thought:0", title, thought, first)
         assertEquals(12f, textLayout(thought).layoutInput.style.fontSize.value)
-        checkBody(first, "Found a lamp.", last)
+        toolDetailToggle(-1).performClick()
+        checkBody("tool:-1", first, "Found a lamp.", last)
         assertEquals(12f, textLayout("Found a lamp.").layoutInput.style.fontSize.value)
         header(first).performClick()
         val sheet = hasAnyAncestor(hasTestTag("turn-action-sheet"))
@@ -1080,12 +1118,17 @@ class ReplyBubbleInteractionTest {
         screen.onNode(sheet and hasText("{}"), useUnmergedTree = true).assertIsDisplayed()
         screen.onNode(sheet and hasText("Found a lamp."), useUnmergedTree = true).assertIsDisplayed()
         screen.onNodeWithContentDescription("Close details").performClick()
+        toolDetailToggle(-1).performClick()
+        screen.onNodeWithText("Found a lamp.").assertDoesNotExist()
         header(title).performClick()
         screen.onNodeWithText(thought).assertDoesNotExist()
-        checkBody(last, "Second result.", null)
+        toolDetailToggle(-2).performClick()
+        checkBody("tool:-2", last, "Second result.", null)
         header(last).performClick()
         screen.onNode(sheet and hasText("Second result."), useUnmergedTree = true).assertIsDisplayed()
         screen.onNodeWithContentDescription("Close details").performClick()
+        toolDetailToggle(-2).performClick()
+        screen.onNodeWithText("Second result.").assertDoesNotExist()
         assertEquals(original, card.fetchSemanticsNode().boundsInWindow)
         screen.runOnIdle { assertEquals(saved, vm.state.value.current) }
     }
@@ -1108,18 +1151,21 @@ class ReplyBubbleInteractionTest {
         val turn = hasAnyAncestor(hasTestTag("message-turn-" + reply.id))
         val bars = screen.onAllNodes(turn and hasTestTag("step-duration-bar"), useUnmergedTree = true)
         bars.assertCountEquals(4)
-        fun barColor(index: Int, at: Float): Int {
+        fun barColors(index: Int, vararg at: Float): List<Int> {
             val bounds = bars[index].performScrollTo().fetchSemanticsNode().boundsInWindow
             return screen.runOnIdle {
-                screen.activity.window.decorView.drawToBitmap().getPixel(
-                    (bounds.left + bounds.width * at).roundToInt(), bounds.center.y.roundToInt())
+                val frame = screen.activity.window.decorView.drawToBitmap()
+                try { at.map { frame.getPixel((bounds.left + bounds.width * it).roundToInt(), bounds.center.y.roundToInt()) } }
+                finally { frame.recycle() }
             }
         }
-        // Zero is a recorded interval. The 750 ms bar covers 3/8 of the longest 2000 ms interval.
-        val track = barColor(0, .5f)
-        assertEquals(track, barColor(1, .4f))
-        assertNotEquals(track, barColor(1, .35f))
-        assertEquals(barColor(1, .35f), barColor(3, .95f))
+        // The four measured steps occupy 0, 750, 1250 and 2000 ms of the same 4000 ms scale.
+        val track = barColors(0, .5f).single()
+        val (ink, afterFirst) = barColors(1, .18f, .20f)
+        assertNotEquals(track, ink)
+        assertEquals(track, afterFirst)
+        assertEquals(listOf(track, ink, ink, track), barColors(2, .18f, .20f, .49f, .51f))
+        assertEquals(listOf(track, ink, ink), barColors(3, .49f, .51f, .95f))
         screen.onAllNodes(turn and hasTestTag("step-running-progress"), useUnmergedTree = true).assertCountEquals(0)
         fun row(name: String) = screen.onNode(turn and hasText(name) and hasClickAction())
         row("list_dir").assertTextEquals("list_dir", "0.8s")
@@ -1144,6 +1190,8 @@ class ReplyBubbleInteractionTest {
         open(initial = Conversation(messages = listOf(reply)))
         val chain = hasAnyAncestor(hasTestTag("message-tool-chain"))
         fun exitLabels() = screen.onAllNodes(chain and hasText("exit ", substring = true), useUnmergedTree = true)
+        screen.onNode(chain and hasText("仅有标准输出")).assertDoesNotExist()
+        toolDetailToggle(1).performClick()
         screen.onNode(chain and hasText("仅有标准输出")).assertIsDisplayed()
         exitLabels().assertCountEquals(1)
         screen.onNode(chain and hasText("exit 0")).assertIsDisplayed()
@@ -1161,7 +1209,16 @@ class ReplyBubbleInteractionTest {
         val reply = answer.copy(text = body, toolCalls = listOf(ReplyToolCall(name, ToolCallState.Completed, body.length, result = summary)))
         open(width = 174.dp, fontScale = 1.8f, initial = Conversation(messages = listOf(reply)))
         assertReplyCardEdges("message-tool-chain")
-        val inline = textLayout(summary)
+        screen.onNodeWithText(summary).assertDoesNotExist()
+        val toggle = toolDetailToggle(-1).performScrollTo().assertHasClickAction()
+        val hit = toggle.fetchSemanticsNode().boundsInWindow
+        assertTrue("The disclosure must have a physical tap target at large font scale: $hit", hit.width > 0 && hit.height > 0)
+        toggle.performTouchInput { click(center) }
+        screen.onNodeWithTag("turn-action-sheet").assertDoesNotExist()
+        toggle.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, label(R.string.turn_expanded)))
+        val detail = hasAnyAncestor(hasTestTag("step-inline-detail:tool:-1"))
+        val preview = screen.onNode(detail and hasText(summary), useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        val inline = layoutOf(preview)
         assertEquals(4, inline.lineCount)
         assertTrue(inline.isLineEllipsized(3))
         screen.onNode(hasText(summary) and hasClickAction()).performClick()
@@ -1313,6 +1370,8 @@ class ReplyBubbleInteractionTest {
         }
         assertEquals(475, textLayout("lookup").layoutInput.style.fontWeight?.weight)
         assertEquals(13f, size("plain_sample"), .01f)
+        screen.onNodeWithText("A sample result.").assertDoesNotExist()
+        toolDetailToggle(-1).performScrollTo().performClick()
         assertEquals(12f, size("A sample result."), .01f)
         assertEquals(1.5f, paragraph.density.fontScale, .01f)
         screen.onNode(hasText("lookup") and hasClickAction()).performClick()
@@ -1398,8 +1457,7 @@ class ReplyBubbleInteractionTest {
             // Check the other response really reached the session before asserting the open sheet stayed put.
             val calls = screen.runOnIdle { session.state.value.current.messages.last().toolCalls }
             assertEquals(listOf(0, 1), calls.map { it.slot })
-            val activeStrips = if (android.animation.ValueAnimator.areAnimatorsEnabled()) 2 - completed.size else 0
-            screen.onAllNodesWithTag("step-running-progress", useUnmergedTree = true).assertCountEquals(activeStrips)
+            screen.onAllNodesWithTag("step-running-progress", useUnmergedTree = true).assertCountEquals(0)
             assertEquals(originalSheet, sheet.assertIsDisplayed().fetchSemanticsNode().id)
             field("ping").assertIsDisplayed()
             for ((i, id) in ids.withIndex()) {

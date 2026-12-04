@@ -33,8 +33,10 @@ import io.hydrion.hub.provider.ModelProfile
 import io.hydrion.hub.provider.Provider
 import io.hydrion.hub.provider.ProviderModel
 import io.hydrion.hub.ui.HydrionApp
+import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CompletableDeferred
@@ -551,6 +553,131 @@ class ChatRevisionFlowTest {
 
     @Test
     @Config(qualifiers = "en-rUS-w393dp-h842dp-night-xhdpi")
+    fun sentStepsShareTheirRecordedScaleWhileTheSecondRuns() {
+        val clock = AtomicLong(1_000)
+        val finishStep = CompletableDeferred<Unit>()
+        val finishReply = CompletableDeferred<Unit>()
+        open(ChatProtocol.ResponsesHttp) { pending -> flow {
+            val turn = ResponsesEventAccumulator(pending, clockMs = clock::get)
+            suspend fun tool(slot: Int, name: String, done: Boolean) {
+                val type = if (done) "response.output_item.done" else "response.output_item.added"
+                val item = JSONObject().put("id", "fixture-$slot").put("type", "mcp_call").put("name", name)
+                    .put("status", if (done) "completed" else "in_progress")
+                turn.accept(JSONObject().put("output_index", slot).put("item", item), type).deliver { emit(it) }
+            }
+            emit(turn.message)
+            tool(0, "first_observed", false)
+            clock.set(11_000)
+            tool(0, "first_observed", true)
+            tool(1, "completion_only", true)
+            tool(2, "second_observed", false)
+            finishStep.await()
+            tool(2, "second_observed", true)
+            finishReply.await()
+            turn.accept(JSONObject().put("response", JSONObject().put("status", "completed")), "response.completed")
+                .deliver { emit(it) }
+        } }
+        try {
+            send("Measure the two observed steps")
+            fun reply() = vm.state.value.current.messages.last()
+            awaitHost { reply().toolCalls.size == 3 && reply().toolCalls.last().state == ToolCallState.Running }
+            assertEquals(listOf(10_000L, null, null), reply().replySteps.map { it.observedMs })
+            val scope = hasAnyAncestor(hasTestTag("message-turn-" + reply().id))
+            fun row(name: String) = screen.onNode(scope and hasText(name) and hasClickAction())
+            fun fold(label: String) = screen.onNode(scope and hasText(label) and hasClickAction()).performScrollTo().performClick()
+            row("completion_only").assertTextEquals("completion_only", "Completed")
+            fold("Show 1 more step")
+
+            fun tick(ms: Long) {
+                clock.set(ms)
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(200))
+                screen.mainClock.advanceTimeBy(200)
+                screen.waitForIdle()
+            }
+            fun sample(count: Int, preview: String? = null): List<List<Int>> {
+                val bars = screen.onAllNodes(scope and hasTestTag("step-duration-bar"), useUnmergedTree = true)
+                bars.assertCountEquals(count)
+                bars[count - 1].performScrollTo()
+                val boxes = (0 until count).map { bars[it].assertIsDisplayed().fetchSemanticsNode().boundsInWindow }
+                boxes.forEach {
+                    assertEquals("All steps share the same track", boxes.first().left, it.left, 0f)
+                    assertEquals(boxes.first().right, it.right, 0f)
+                }
+                val frame = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
+                try {
+                    val directory = System.getenv("HYDRION_CHAT_STEP_PREVIEW_DIR")
+                    if (preview != null && directory != null) {
+                        val group = screen.onNode(scope and hasTestTag("message-tool-chain")).fetchSemanticsNode().boundsInWindow
+                        val crop = Bitmap.createBitmap(frame, group.left.roundToInt(), group.top.roundToInt(),
+                            group.right.roundToInt() - group.left.roundToInt(), group.bottom.roundToInt() - group.top.roundToInt())
+                        try {
+                            val output = File(directory)
+                            check(output.isDirectory || output.mkdirs())
+                            File(output, "live-steps-10-plus-$preview.png").outputStream().use {
+                                check(crop.compress(Bitmap.CompressFormat.PNG, 100, it))
+                            }
+                        } finally { crop.recycle() }
+                    }
+                    return boxes.map { box ->
+                        (box.left.roundToInt() until box.right.roundToInt()).map { x -> frame.getPixel(x, box.center.y.toInt()) }
+                    }
+                } finally { frame.recycle() }
+            }
+            val zero = sample(2, "0")
+            val midpoint = zero.first().size / 2
+            val ink = Color.luminance(zero.first()[midpoint])
+            val track = Color.luminance(zero.last()[midpoint])
+            assertTrue("The 10s row has a fill and the 0s row shows the empty track", ink > track)
+            fun checkIntervals(rows: List<List<Int>>, secondMs: Int) {
+                val width = rows.first().size
+                val expectedEnd = width * 10_000f / (10_000 + secondMs)
+                val spans = rows.map { pixels -> pixels.indices.filter { Color.luminance(pixels[it]) > (ink + track) / 2 } }
+                val first = spans.first()
+                assertTrue("First step is painted", first.isNotEmpty())
+                assertEquals(0f, first.first().toFloat(), 1f)
+                assertEquals(first.last() - first.first() + 1, first.size)
+                val afterFirst = first.last() + 1f
+                assertEquals("End of the first 10s interval", expectedEnd, afterFirst, 1.5f)
+                val second = spans.last()
+                if (secondMs == 0) assertTrue("Zero live time paints no segment", second.isEmpty())
+                else {
+                    assertTrue("Second step is painted", second.isNotEmpty())
+                    assertEquals("The second interval begins where the first ends", afterFirst, second.first().toFloat(), 1f)
+                    assertEquals(width.toFloat(), second.last() + 1f, 1f)
+                    assertEquals(second.last() - second.first() + 1, second.size)
+                }
+            }
+            checkIntervals(zero, 0)
+            tick(13_000)
+            checkIntervals(sample(2, "2"), 2_000)
+            tick(16_000)
+            val five = sample(2, "5")
+            checkIntervals(five, 5_000)
+            fold("Collapse")
+            row("completion_only").assertTextEquals("completion_only", "Completed")
+            assertEquals("Hiding the first 10s must preserve the visible interval", five.last(), sample(1).single())
+            fold("Show 1 more step")
+            assertEquals(five, sample(2))
+
+            finishStep.complete(Unit)
+            awaitHost { reply().replySteps.lastOrNull()?.observedMs == 5_000L }
+            assertTrue("The tool has ended before its reply", reply().status.isActive)
+            tick(60_000)
+            assertEquals("Completed steps freeze even while the reply stays open", five, sample(2))
+            finishReply.complete(Unit)
+            awaitHost { reply().status == Generation.Completed }
+            tick(120_000)
+            assertEquals(five, sample(2))
+            assertEquals(listOf(10_000L, null, 5_000L), reply().replySteps.map { it.observedMs })
+            assertEquals(1, requests.size)
+        } finally {
+            finishStep.complete(Unit)
+            finishReply.complete(Unit)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w393dp-h842dp-night-xhdpi")
     fun sentShellStepsReserveTimeAndShowOnlyRecordedExitAndOutput() {
         open(ChatProtocol.ResponsesHttp) { pending -> flow { playPaletteSteps(pending) { emit(it) } } }
         send("Check the monthly swatches")
@@ -578,15 +705,20 @@ class ChatRevisionFlowTest {
         assertEquals(4.dp, foldLabel.top - fold.top)
         assertEquals(4.dp, fold.bottom - foldLabel.bottom)
         val title = screen.onNode(scope and hasText("Shell: printf", substring = true), useUnmergedTree = true)
+        val shellTitle = screen.onNode(scope and hasText("Shell: printf", substring = true) and hasClickAction())
+        val toggle = screen.onNode(scope and hasTestTag("step-inline-toggle:tool:3"), useUnmergedTree = true)
         val label = layout(title)
         assertEquals(2, label.lineCount)
         assertTrue(label.isLineEllipsized(1))
         val time = text("1.3s").getUnclippedBoundsInRoot()
         val titleBox = title.getUnclippedBoundsInRoot()
         assertEquals(foldLabel.left, titleBox.left)
-        assertEquals(8.dp, time.left - titleBox.right)
-        // Only the gap and disclosure icon follow the duration.
-        assertEquals(24.dp, card.right - time.right)
+        val compactExit = text("exit 0").getUnclippedBoundsInRoot()
+        val toggleBox = toggle.getUnclippedBoundsInRoot()
+        assertEquals(8.dp, compactExit.left - titleBox.right)
+        assertEquals(8.dp, time.left - compactExit.right)
+        assertEquals(8.dp, toggleBox.left - time.right)
+        assertEquals(24.dp, card.right - toggleBox.right)
         val timeLayout = layout(text("1.3s"))
         val lastGlyph = timeLayout.getBoundingBox(timeLayout.layoutInput.text.lastIndex)
         assertEquals(1, timeLayout.lineCount)
@@ -595,12 +727,15 @@ class ChatRevisionFlowTest {
             lastGlyph.right <= timeLayout.size.width && lastGlyph.bottom <= timeLayout.size.height)
         val stdoutField = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Standard output")
         val out = screen.onNode(scope and stdoutField, useUnmergedTree = true)
-        screen.onNode(scope and hasText("Shell: printf", substring = true) and hasClickAction())
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Completed, observed step duration 1.3s"))
+        shellTitle.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Completed, observed step duration 1.3s"))
         val stdout = "April: mint\nMay: amber\nJune: lilac\nJuly: blue\nAugust: pine\nSeptember: plum"
         val output = text(stdout)
+        out.assertDoesNotExist()
+        output.assertDoesNotExist()
+        toggle.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Collapsed")).performScrollTo().performClick()
+        toggle.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expanded"))
         assertEquals(FontFamily.Monospace, layout(output).layoutInput.style.fontFamily)
-        val header = screen.onNode(scope and hasText("Shell: printf", substring = true) and hasClickAction()).getUnclippedBoundsInRoot()
+        val header = shellTitle.getUnclippedBoundsInRoot()
         val exit = text("exit 0").getUnclippedBoundsInRoot()
         val box = out.getUnclippedBoundsInRoot()
         val lines = output.getUnclippedBoundsInRoot()
@@ -611,17 +746,31 @@ class ChatRevisionFlowTest {
         val shellBar = bars()[1].getUnclippedBoundsInRoot()
         assertEquals(titleBox.left, shellBar.left)
         assertEquals(header.bottom, shellBar.top)
-        assertEquals(2.dp, shellBar.bottom - shellBar.top)
-        assertEquals(8.dp, exit.top - shellBar.bottom)
-        assertEquals(4.dp, box.top - exit.bottom)
+        assertEquals(8.dp, shellBar.bottom - shellBar.top)
+        val divider = screen.onNode(hasTestTag("step-detail-divider") and hasAnyAncestor(hasTestTag("step-inline-detail:tool:3")),
+            useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertEquals(shellBar.left, divider.left)
+        assertEquals(8.dp, divider.top - shellBar.bottom)
+        val caption = text("Standard output").getUnclippedBoundsInRoot()
+        assertTrue(divider.bottom < exit.top && exit.bottom < caption.top)
+        assertEquals(3.dp, box.top - caption.bottom)
         assertTrue("Short stdout should leave room in the column", box.right < card.right)
         assertEquals(8.dp, box.right - lines.right)
         assertEquals(8.dp, lines.left - box.left)
         assertEquals(6.dp, lines.top - box.top)
         assertEquals(6.dp, box.bottom - lines.bottom)
-        val panel = out.performScrollTo().fetchSemanticsNode().boundsInWindow
+        val timeline = screen.onNodeWithTag("message-timeline")
+        val viewport = timeline.fetchSemanticsNode().boundsInWindow
+        val scroll = out.performScrollTo().fetchSemanticsNode().boundsInWindow.center.y - viewport.center.y
+        timeline.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, scroll) }
+        val panel = out.assertIsDisplayed().fetchSemanticsNode().boundsInWindow
         val window = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
-        assertEquals(Color.rgb(27, 32, 35), window.getPixel(panel.center.x.roundToInt(), panel.top.roundToInt() + 2))
+        try {
+            // The side padding at mid-height is clear of glyphs, rounded corners and the chat edge fades.
+            val x = (panel.left + 4 * screen.density.density).roundToInt()
+            assertEquals("Standard output panel at $panel in $viewport", Color.rgb(27, 32, 35),
+                window.getPixel(x, panel.center.y.roundToInt()))
+        } finally { window.recycle() }
         screen.onNode(scope and hasText(stdout) and hasClickAction()).performScrollTo().performClick()
         val sheet = hasAnyAncestor(hasTestTag("turn-action-sheet"))
         fun detail(label: String) = screen.onNode(sheet and hasText(label), useUnmergedTree = true)
@@ -648,6 +797,7 @@ class ChatRevisionFlowTest {
         text("0.3s").assertExists()
         text("0.8s").assertExists()
         text("exit 2").performScrollTo().assertIsDisplayed()
+        text("No autumn swatch in this fixture.").assertDoesNotExist()
         assertNotEquals(layout(text("exit 0")).layoutInput.style.color, layout(text("exit 2")).layoutInput.style.color)
         screen.onAllNodes(scope and stdoutField, useUnmergedTree = true).assertCountEquals(1)
         screen.onNode(scope and hasText("Shell: read-palette Autumn") and hasClickAction()).performScrollTo().performClick()
@@ -725,15 +875,34 @@ class ChatRevisionFlowTest {
     }
 
     @Test fun timelineUsesTheReplyVersionSelectedInTheChat() {
-        open(ChatProtocol.ChatCompletionsHttp)
-        bubble("a", R.string.turn_previous)
+        open(ChatProtocol.ResponsesHttp) { pending -> flow {
+            val dispatch = checkNotNull(kotlinx.coroutines.currentCoroutineContext()[ChatDispatch])
+            dispatch.written(dispatch.beforeWrite())
+            val text = if (requests.size == 1) older else newer
+            val thought = "Reading for $text"
+            emit(pending.copy(status = Generation.Completed, text = text, thought = thought,
+                replySteps = listOf(ReplyStep.Thought(0, 0, 0, thought.length, 1_000))))
+        } }
+        send("Compare the two recorded versions")
+        awaitHost { !vm.state.value.isGenerating && vm.state.value.current.messages.last().text == older }
+        val reply = vm.state.value.current.messages.last()
+        bubble(reply.id, R.string.turn_retry)
+        action(R.string.turn_retry).assertIsDisplayed().performClick()
+        awaitHost { !vm.state.value.isGenerating && vm.state.value.current.messages.last().text == newer }
+        bubble(reply.id, R.string.turn_previous)
+        val turn = hasAnyAncestor(hasTestTag("message-turn-" + reply.id))
+        screen.onNode(turn and hasText(screen.activity.getString(R.string.turn_thinking)) and hasClickAction())
+            .performScrollTo().performClick()
+        screen.onNode(turn and hasText("Reading for $older"), useUnmergedTree = true).assertIsDisplayed()
+        screen.onNode(turn and hasText("Reading for $newer"), useUnmergedTree = true).assertDoesNotExist()
         screen.openConversationTimeline()
-        val turn = hasAnyAncestor(hasTestTag("timeline-turn-q"))
-        screen.onNode(turn and hasText(older), useUnmergedTree = true).assertIsDisplayed()
-        screen.onNode(turn and hasText(question) and hasClickAction()).performClick()
-        screen.onNode(turn and hasText(older), useUnmergedTree = true).assertIsDisplayed()
-        screen.onNode(turn and hasText(newer), useUnmergedTree = true).assertDoesNotExist()
-        assertTrue(requests.isEmpty())
+        val key = "turn:" + checkNotNull(reply.replyTo)
+        awaitHost { screen.onAllNodesWithTag("preview-card:$key", true).fetchSemanticsNodes().size == 1 }
+        val card = hasAnyAncestor(hasTestTag("preview-card:$key"))
+        screen.onNodeWithTag("preview-toggle:$key", true).performScrollTo().performClick()
+        screen.onNode(card and hasText(older), true).performScrollTo().assertIsDisplayed()
+        screen.onNode(card and hasText(newer), true).assertDoesNotExist()
+        assertEquals("Viewing a version must not send it again", 2, requests.size)
     }
 
     @Test fun forkSelectedOlderReplyThenSendFromBranchAndFromOriginalUseDifferentSerializedPrefixes() {

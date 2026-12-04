@@ -156,7 +156,7 @@ private fun SourceRow(source: RecordedSource) {
 private val bashTokens = Regex("""(?m)(?:^|(?<=[;&|]))[ \t]*([\w./-]+)|(?<!\S)(#[^\r\n]*)|('[^']*+'|"(?:[^"\\]++|\\.)*+")|(\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\}))""")
 
 @Composable
-private fun bashText(command: String): AnnotatedString {
+internal fun bashText(command: String): AnnotatedString {
     val colors = MaterialTheme.colorScheme
     return remember(command, colors) {
         buildAnnotatedString {

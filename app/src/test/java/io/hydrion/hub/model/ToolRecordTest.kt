@@ -12,6 +12,37 @@ class ToolRecordTest {
     private val privacy = ToolRecordText(mapOf("Authorization" to "Bearer $marker"))
     private val request = Message(role = Role.Assistant)
 
+    @Test fun liveTimingKeepsItsFirstObservedStartAndOnlyFinishedIntervalsSurviveStorage() {
+        var now = 100L
+        val stream = ResponsesEventAccumulator(request, clockMs = { now })
+        fun item(slot: Int, phase: String, state: String) {
+            val call = JSONObject().put("id", "tool-$slot").put("type", "mcp_call").put("name", "lookup").put("status", state)
+            stream.accept(JSONObject().put("output_index", slot).put("item", call), "response.output_item.$phase")
+        }
+        item(0, "added", "in_progress")
+        now += 500
+        item(1, "added", "in_progress")
+        item(0, "added", "in_progress")
+        now += 2_000
+        assertEquals(listOf(2_500L, 2_000L), stream.message.replySteps.map { it.liveTime?.elapsedMs() })
+        item(0, "done", "completed")
+        val live = stream.message
+        assertEquals(listOf(2_500L, null), live.replySteps.map { it.observedMs })
+        assertNull(live.replySteps.first().liveTime)
+        val stored = writeMessage(live)
+        assertEquals(setOf("tool"), stored.getJSONArray("replySteps").getJSONObject(1).keys().asSequence().toSet())
+        val reopened = readMessage(stored).replySteps
+        assertEquals(listOf(2_500L, null), reopened.map { it.observedMs })
+        assertTrue(reopened.all { it.liveTime == null })
+
+        // A response can finish without a matching item end. There is no final interval for that item.
+        val terminal = requireNotNull(stream.accept(JSONObject().put("response", JSONObject().put("status", "completed")),
+            "response.completed").snapshot)
+        now += 30_000
+        assertEquals(listOf(2_500L, null), terminal.replySteps.map { it.observedMs })
+        assertTrue(terminal.replySteps.all { it.liveTime == null })
+    }
+
     @Test fun pairedLifecycleEventsPreserveMeasuredZeroAndNeverTimeACompletionOnlyOrReplayedStep() {
         var clock = 100L
         val turn = ResponsesEventAccumulator(request, clockMs = { clock })

@@ -19,15 +19,35 @@ data class ReplyToolCall(
 }
 data class ReplyTranslation(val language: String, val text: String)
 
+/** A process-local start observation. Only the measured, finished interval is serialized. */
+class LiveStepTime internal constructor(val startedMs: Long, private val clockMs: () -> Long) {
+    fun elapsedMs(): Long? {
+        val now = clockMs()
+        return if (now < startedMs) null else (now - startedMs).takeIf { it >= 0 }
+    }
+}
+
 /** Ordered references into this revision. Text offsets are UTF-16, end is exclusive.
  * Tool slots point at the existing record so later status/results never create another step. */
 sealed interface ReplyStep {
     val slot: Int
     /** Client-observed interval between two lifecycle events for this specific item. */
     val observedMs: Long?
+    val liveTime: LiveStepTime?
     data class Thought(override val slot: Int, val bodyOffset: Int, val start: Int, val end: Int,
-        override val observedMs: Long? = null) : ReplyStep
-    data class Tool(override val slot: Int, override val observedMs: Long? = null) : ReplyStep
+        override val observedMs: Long? = null, override val liveTime: LiveStepTime? = null) : ReplyStep
+    data class Tool(override val slot: Int, override val observedMs: Long? = null,
+        override val liveTime: LiveStepTime? = null) : ReplyStep
+}
+
+internal fun Message.withoutLiveStepTimes(): Message {
+    if (replySteps.none { it.liveTime != null }) return this
+    return copy(replySteps = replySteps.map { step ->
+        when (step) {
+            is ReplyStep.Thought -> step.copy(liveTime = null)
+            is ReplyStep.Tool -> step.copy(liveTime = null)
+        }
+    })
 }
 
 internal class ReplyObservation(private val clockMs: () -> Long) {

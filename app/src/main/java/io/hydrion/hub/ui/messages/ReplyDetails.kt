@@ -13,7 +13,6 @@ import androidx.compose.animation.core.EaseOutCubic
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.MotionDurationScale
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -52,6 +51,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
@@ -65,6 +67,7 @@ import io.hydrion.hub.provider.chatProtocol
 import io.hydrion.hub.provider.route
 import io.hydrion.hub.ui.theme.ChatMessageWeight
 import io.hydrion.hub.ui.theme.HubShapes
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNot
 import java.math.BigDecimal
 
@@ -150,8 +153,14 @@ internal fun ReplyTimeline(msg: Message, query: String, chatId: String? = null, 
                 .associateBy { it.ticket.slot }
         }
     } else emptyMap()
-    val liveThought = if (msg.remoteModel != null && msg.status.isActive)
-        (blocks.lastOrNull() as? ReplyBlock.Chain)?.steps?.lastOrNull() as? ReplyStep.Thought else null
+    val lastChain = blocks.lastOrNull() as? ReplyBlock.Chain
+    // Legacy aggregates can place several tools at the same offset without any recorded order.
+    val loneStep = calls.size + (if (msg.thought.isBlank()) 0 else 1) == 1
+    val currentStep = if (inlineSteps && msg.status == Generation.Generating && lastChain != null &&
+        (msg.replySteps.isNotEmpty() || loneStep) && (!lastChain.unplaced || loneStep && msg.text.isBlank()))
+        lastChain.steps.lastOrNull() else null
+    val liveThought = if (inlineSteps) currentStep as? ReplyStep.Thought else if (msg.remoteModel != null && msg.status.isActive)
+        lastChain?.steps?.lastOrNull() as? ReplyStep.Thought else null
     if (separateUnordered) {
         if (msg.text.isNotBlank()) AssistantBody(msg.text, query, Mode.Chat, pageItem = "${msg.id}:body:0", proseWeight = proseWeight)
         Text(stringResource(R.string.timeline_unordered), style = MaterialTheme.typography.labelSmall,
@@ -177,15 +186,21 @@ internal fun ReplyTimeline(msg: Message, query: String, chatId: String? = null, 
                 RichRenderHost(plan, (maxWidth.value / LocalDensity.current.fontScale).toInt(), graphics)
             } else AssistantBody(block.text, query, Mode.Chat, fragments, graphics.entries, target, proseWeight)
         }
-        is ReplyBlock.Chain -> key(msg.id, block.steps.first().slot, block.steps.first() is ReplyStep.Thought) {
-            ReplyToolChain(msg.id, block, calls, query, msg.thought, forms.keys, inlineSteps, msg.status.isActive, answerCard = { call ->
+        is ReplyBlock.Chain -> key(if (inlineSteps) msg.sourceId else msg.id, block.steps.first().slot, block.steps.first() is ReplyStep.Thought) {
+            ReplyToolChain(msg.id, block, calls, query, msg.thought, forms.keys, inlineSteps, msg.status.isActive, (currentStep as? ReplyStep.Tool)?.slot, answerCard = { call ->
                 if (inbox != null) AskUserCard(call, forms[call.slot], inbox)
-            }, openRecord = { selected = it }) { step, index, count, durationRatio ->
+            }, openRecord = { selected = it }) { step, index, count, reading ->
                 val detail = remember(msg.thought, step.start, step.end) { msg.thought.substring(step.start, step.end) }
-                val open = expansions[step.slot] ?: (step == liveThought || (query.isNotEmpty() && detail.contains(query, ignoreCase = true)))
+                val automatic = step == liveThought
+                var inlineOverride by rememberSaveable(query, automatic) { mutableStateOf<Boolean?>(null) }
+                val override = if (inlineSteps) inlineOverride else expansions[step.slot]
+                val open = override ?: (automatic || (query.isNotEmpty() && detail.contains(query, ignoreCase = true)))
                 TimelineStep(R.drawable.thinking_idea, stringResource(R.string.turn_thinking), query, index, count,
                     modifier = Modifier.pageSearchTarget(step.pageItemId(msg.id)),
-                    observedMs = step.observedMs, durationRatio = durationRatio, detail = detail, open = open, toggle = { expansions = expansions + (step.slot to !open) })
+                    reading = reading, detail = detail.takeUnless { inlineSteps }, open = open, toggle = {
+                        if (inlineSteps) inlineOverride = !open else expansions = expansions + (step.slot to !open)
+                    })
+                if (inlineSteps) InlineStepDetail(open, "thought:${step.slot}") { ThoughtDetail(detail, query) }
             }
         }
     }
@@ -223,14 +238,55 @@ private val replyCardWidth = Modifier.fillMaxWidth().layout { measurable, constr
     layout(card.width - inset, card.height) { card.place(-inset, 0) }
 }
 
+private data class StepInterval(val start: Float, val end: Float)
+private data class StepReading(val elapsedMs: Long?, val interval: StepInterval? = null)
+
+/** Each row uses the same ordered timeline, including the steps hidden by the fold control. */
+private fun measureSteps(steps: List<ReplyStep>, clocks: List<LiveStepTime?>): List<StepReading> {
+    val elapsed = steps.mapIndexed { index, step -> step.observedMs?.takeIf { it >= 0 } ?: clocks[index]?.elapsedMs() }
+    val total = elapsed.sumOf { it?.toDouble() ?: 0.0 }
+    var cursor = 0.0
+    return elapsed.map { ms ->
+        if (ms == null || total == 0.0) StepReading(ms) else {
+            val start = cursor
+            cursor += ms.toDouble()
+            StepReading(ms, StepInterval((start / total).toFloat(), (cursor / total).toFloat()))
+        }
+    }
+}
+
+@Composable
+private fun stepReadings(steps: List<ReplyStep>, calls: Map<Int, ReplyToolCall>, inline: Boolean,
+    active: Boolean): List<StepReading> {
+    if (!inline) return remember(steps) { steps.map { StepReading(it.observedMs) } }
+    val clocks = remember(steps, calls, active) {
+        steps.map { step ->
+            if (!active || step.observedMs != null) null else when (step) {
+                is ReplyStep.Thought -> step.liveTime
+                is ReplyStep.Tool -> step.liveTime.takeIf { calls[step.slot]?.state == ToolCallState.Running }
+            }
+        }
+    }
+    var readings by remember(steps, clocks) { mutableStateOf(measureSteps(steps, clocks)) }
+    if (clocks.any { it != null }) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(steps, clocks, lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    readings = measureSteps(steps, clocks)
+                    delay(100)
+                }
+            }
+        }
+    }
+    return readings
+}
+
 @Composable
 private fun ReplyToolChain(replyId: String, block: ReplyBlock.Chain, calls: Map<Int, ReplyToolCall>, query: String, thought: String, pendingSlots: Set<Int>,
-    inline: Boolean, activeReply: Boolean, answerCard: @Composable (ReplyToolCall) -> Unit, openRecord: (Int) -> Unit,
-    thoughtRow: @Composable (ReplyStep.Thought, Int, Int, Float?) -> Unit) {
-    // Scale against the full chain so that revealing earlier steps never changes the unit.
-    val longest = remember(block.steps, inline) {
-        if (inline) block.steps.mapNotNull { it.observedMs?.takeIf { ms -> ms >= 0 } }.maxOrNull() else null
-    }
+    inline: Boolean, activeReply: Boolean, currentTool: Int?, answerCard: @Composable (ReplyToolCall) -> Unit, openRecord: (Int) -> Unit,
+    thoughtRow: @Composable (ReplyStep.Thought, Int, Int, StepReading) -> Unit) {
+    val readings = stepReadings(block.steps, calls, inline, activeReply)
     val hasThought = block.steps.any { it is ReplyStep.Thought }
     var expanded by rememberSaveable { mutableStateOf(false) }
     val hidden = remember(block.steps, pendingSlots, calls, query, thought) {
@@ -265,17 +321,12 @@ private fun ReplyToolChain(replyId: String, block: ReplyBlock.Chain, calls: Map<
                     val step = block.steps[start + i]
                     val index = i + offset
                     val nodeCount = count + offset
-                    val ms = step.observedMs
-                    val durationRatio = when {
-                        ms == null || ms < 0 || longest == null -> null
-                        longest == 0L -> 0f
-                        else -> (ms.toDouble() / longest).toFloat()
-                    }
+                    val reading = readings[start + i]
                     key(step.slot, step is ReplyStep.Thought) {
                         when (step) {
-                            is ReplyStep.Thought -> thoughtRow(step, index, nodeCount, durationRatio)
-                            is ReplyStep.Tool -> RecordedToolStep(calls.getValue(step.slot), step.observedMs, query, index, nodeCount,
-                                inline = inline, activeReply = activeReply, durationRatio = durationRatio,
+                            is ReplyStep.Thought -> thoughtRow(step, index, nodeCount, reading)
+                            is ReplyStep.Tool -> RecordedToolStep(calls.getValue(step.slot), reading, query, index, nodeCount,
+                                slot = step.slot, inline = inline, isCurrent = step.slot == currentTool, pendingForm = step.slot in pendingSlots,
                                 modifier = Modifier.pageSearchTarget(step.pageItemId(replyId)),
                                 answerCard = answerCard, openRecord = { openRecord(step.slot) })
                         }
@@ -305,19 +356,67 @@ internal fun ReplyToolCall.stepTitle(resources: Resources): String {
 }
 
 @Composable
-private fun RecordedToolStep(call: ReplyToolCall, observedMs: Long?, query: String, index: Int, count: Int,
-    inline: Boolean, activeReply: Boolean, durationRatio: Float?, modifier: Modifier, answerCard: @Composable (ReplyToolCall) -> Unit, openRecord: () -> Unit) {
+private fun RecordedToolStep(call: ReplyToolCall, reading: StepReading, query: String, index: Int, count: Int,
+    slot: Int, inline: Boolean, isCurrent: Boolean, pendingForm: Boolean, modifier: Modifier,
+    answerCard: @Composable (ReplyToolCall) -> Unit, openRecord: () -> Unit) {
     val asking = call.name == ASK_USER
     val resources = androidx.compose.ui.platform.LocalContext.current.resources
     val label = remember(call.name, call.arguments, LocalConfiguration.current) { call.stepTitle(resources) }
     val icon = remember(call.name, call.arguments) { replyToolIcon(call.name, call.arguments) }
     val shell = remember(call.name, call.result) { call.shellPreview() }
-    TimelineStep(icon, label, query, index, count, modifier = modifier, status = stringResource(toolStatus(call.state)), observedMs = observedMs,
-        compactOutput = inline, running = inline && activeReply && call.state == ToolCallState.Running && !asking,
-        durationRatio = durationRatio.takeUnless { call.state == ToolCallState.Running || call.state == ToolCallState.Requested },
-        showStatusWithTime = call.state != ToolCallState.Completed, detail = call.result.takeUnless { asking }, shell = shell,
-        open = !asking && call.result != null, toggle = openRecord)
-    if (asking) Box(Modifier.stepContinuation(index + 1 < count)) { answerCard(call) }
+    // A late result can reach a completed call before the next step starts. An older,
+    // still-running parallel call never takes over the current inline detail.
+    var sawRunning by remember(isCurrent) { mutableStateOf(false) }
+    if (isCurrent && (call.state == ToolCallState.Running || pendingForm) && !sawRunning) SideEffect { sawRunning = true }
+    val automatic = isCurrent && (call.state == ToolCallState.Running || sawRunning || reading.elapsedMs != null)
+    var override by rememberSaveable(isCurrent, automatic) { mutableStateOf<Boolean?>(null) }
+    val detailOpen = override ?: automatic
+    val record = if (inline && !asking) remember(call.name, call.arguments, call.result) {
+        InlineToolRecord.from(call)
+    } else null
+    val receipt = inline && asking && !pendingForm && call.state == ToolCallState.Completed && call.result != null
+    val toggleDetail: (() -> Unit)? = if (record == null && !receipt) null else fun() { override = !detailOpen }
+    TimelineStep(icon, label, query, index, count, modifier = modifier, status = stringResource(toolStatus(call.state)), reading = reading,
+        showStatusWithTime = call.state != ToolCallState.Completed,
+        detail = call.result.takeUnless { asking || inline }, shell = shell, summaryExit = shell?.exitCode.takeIf { inline && !detailOpen },
+        inlineToggle = toggleDetail, inlineToggleTag = "step-inline-toggle:tool:$slot",
+        open = if (inline) detailOpen else !asking && call.result != null, toggle = openRecord)
+    if (record != null) InlineStepDetail(detailOpen, "tool:$slot") { InlineToolFields(record, query, openRecord) }
+    if (asking && (!inline || pendingForm)) {
+        if (inline) StepDetailDivider(Modifier.padding(start = stepIconColumn + stepColumnGap))
+        Box(if (inline) Modifier else Modifier.stepContinuation(index + 1 < count)) { answerCard(call) }
+    } else if (receipt) ExpandingCardBody(detailOpen) {
+        Column(Modifier.fillMaxWidth().testTag("step-inline-detail:tool:$slot")) {
+            StepDetailDivider(Modifier.padding(start = stepIconColumn + stepColumnGap))
+            answerCard(call)
+        }
+    }
+}
+
+@Composable
+private fun InlineStepDetail(open: Boolean, tag: String, content: @Composable () -> Unit) {
+    ExpandingCardBody(open) {
+        Column(Modifier.fillMaxWidth().testTag("step-inline-detail:$tag").padding(stepBodyPadding),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            StepDetailDivider()
+            content()
+        }
+    }
+}
+
+@Composable
+private fun StepDetailDivider(modifier: Modifier = Modifier) {
+    HorizontalDivider(modifier.testTag("step-detail-divider"), thickness = .5.dp,
+        color = LocalContentColor.current.copy(alpha = .18f))
+}
+
+@Composable
+private fun ThoughtDetail(value: String, query: String) {
+    val ink = LocalContentColor.current
+    SelectionContainer {
+        Text(highlighted(value, query), Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall,
+            color = if (LocalMessageStyle.current.tone == MessageTone.Dark) Color(0xFFDCE2E5) else ink.copy(alpha = .8f))
+    }
 }
 
 @Composable
@@ -360,7 +459,7 @@ private fun Modifier.stepContinuation(continues: Boolean): Modifier {
 }
 
 // Keep the Material focus and hover feedback on these rows while dropping only the press ripple.
-private data object StepIndication : IndicationNodeFactory {
+internal data object StepIndication : IndicationNodeFactory {
     override fun create(interactionSource: InteractionSource) = ripple().create(object : InteractionSource {
         override val interactions = interactionSource.interactions.filterNot { it is PressInteraction }
     })
@@ -384,13 +483,15 @@ private fun ExpandingCardBody(visible: Boolean, content: @Composable () -> Unit)
 
 @Composable
 private fun TimelineStep(@DrawableRes icon: Int, label: String, query: String, index: Int, count: Int,
-    status: String? = null, observedMs: Long? = null, showStatusWithTime: Boolean = false, running: Boolean = false, durationRatio: Float? = null, compactOutput: Boolean = false, detail: String? = null, shell: ShellPreview? = null,
+    reading: StepReading, status: String? = null, showStatusWithTime: Boolean = false,
+    detail: String? = null, shell: ShellPreview? = null, summaryExit: Int? = null,
+    inlineToggle: (() -> Unit)? = null, inlineToggleTag: String = "",
     modifier: Modifier = Modifier, open: Boolean = false, toggle: (() -> Unit)? = null) {
     val ink = LocalContentColor.current
     val dark = LocalMessageStyle.current.tone == MessageTone.Dark
     val line = ink.copy(alpha = .16f)
     val state = stringResource(if (open) R.string.turn_expanded else R.string.turn_collapsed)
-    val duration = observedMs?.takeIf { it >= 0 }?.let { stringResource(R.string.turn_step_seconds, BigDecimal.valueOf(it, 3)) }
+    val duration = reading.elapsedMs?.takeIf { it >= 0 }?.let { stringResource(R.string.turn_step_seconds, BigDecimal.valueOf(it, 3)) }
     val rowState = when {
         status == null -> state
         duration != null -> stringResource(R.string.turn_step_duration, status, duration)
@@ -411,54 +512,66 @@ private fun TimelineStep(@DrawableRes icon: Int, label: String, query: String, i
         Box(Modifier.size(width = stepIconColumn, height = stepNodeSize), contentAlignment = Alignment.Center) {
             Icon(painterResource(icon), null, Modifier.size(14.dp), tint = ink.copy(alpha = .78f))
         }
-        Text(highlighted(label, query), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
-            color = ink, overflow = TextOverflow.Ellipsis, maxLines = 2)
-        if (duration != null) {
-            Column(horizontalAlignment = Alignment.End) {
-                if (showStatusWithTime && status != null) Text(status, style = MaterialTheme.typography.labelSmall, color = ink)
-                Text(duration, softWrap = false, style = MaterialTheme.typography.labelSmall, color = ink)
+        val title: @Composable (Modifier) -> Unit = { textModifier ->
+            Text(highlighted(label, query), textModifier, style = MaterialTheme.typography.titleSmall,
+                color = ink, overflow = TextOverflow.Ellipsis, maxLines = 2)
+        }
+        val metadata: @Composable () -> Unit = {
+            summaryExit?.let { ShellExitLabel(it) }
+            if (duration != null) {
+                Column(horizontalAlignment = Alignment.End) {
+                    if (showStatusWithTime && status != null) Text(status, style = MaterialTheme.typography.labelSmall, color = ink)
+                    Text(duration, softWrap = false, style = MaterialTheme.typography.labelSmall, color = ink)
+                }
+            } else if (status != null) Text(status, style = MaterialTheme.typography.labelSmall,
+                color = if (dark) ink else ink.copy(alpha = .65f))
+        }
+        if (inlineToggle == null) {
+            title(Modifier.weight(1f))
+            metadata()
+        } else BoxWithConstraints(Modifier.weight(1f)) {
+            // Reserve both trailing actions first. Large text can wrap underneath the title.
+            if (maxWidth < 96.dp * LocalDensity.current.fontScale) {
+                Column(Modifier.fillMaxWidth()) {
+                    title(Modifier.fillMaxWidth())
+                    metadata()
+                }
+            } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(stepColumnGap),
+                verticalAlignment = Alignment.CenterVertically) {
+                title(Modifier.weight(1f))
+                metadata()
             }
-        } else if (status != null) Text(status, style = MaterialTheme.typography.labelSmall,
-            color = if (dark) ink else ink.copy(alpha = .65f))
+        }
+        if (inlineToggle != null) {
+            val action = stringResource(if (open) R.string.model_collapse_section else R.string.model_expand_section, label)
+            Box(Modifier.size(width = 32.dp, height = 24.dp).testTag(inlineToggleTag).clickable(interactionSource = null, indication = StepIndication,
+                role = UiRole.Button, onClickLabel = action, onClick = inlineToggle).semantics { stateDescription = state },
+                contentAlignment = Alignment.Center) {
+                Icon(painterResource(if (open) R.drawable.lucide_chevron_up else R.drawable.lucide_chevron_down),
+                    action, Modifier.size(16.dp), tint = ink.copy(alpha = .72f))
+            }
+        }
         if (toggle != null) Icon(painterResource(if (status != null) R.drawable.lucide_chevron_right
             else if (open) R.drawable.lucide_chevron_up else R.drawable.lucide_chevron_down),
             null, Modifier.size(16.dp), tint = ink.copy(alpha = .55f))
     }
-    if (durationRatio != null || (running && chatMotionEnabled())) {
-        // This strip has its own row. Its static length compares measured intervals; the
-        // elapsed label already conveys the value without announcing a fictitious % complete.
+    reading.interval?.let { interval ->
         Box(Modifier.fillMaxWidth().stepContinuation(index + 1 < count)
             .padding(start = stepIconColumn + stepColumnGap, end = 24.dp, bottom = 4.dp)) {
-            if (durationRatio != null) {
-                Canvas(Modifier.fillMaxWidth().height(2.dp).testTag("step-duration-bar")) {
-                    val y = size.height / 2
-                    val left = if (layoutDirection == LayoutDirection.Ltr) 0f else size.width
-                    val right = size.width - left
-                    drawLine(ink.copy(alpha = .16f), Offset(left, y), Offset(right, y), size.height)
-                    if (durationRatio > 0f) drawLine(ink.copy(alpha = .65f), Offset(left, y),
-                        Offset(left + (right - left) * durationRatio, y), size.height)
-                }
-            } else {
-                LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp).testTag("step-running-progress"),
-                    color = ink.copy(alpha = .7f), trackColor = ink.copy(alpha = .12f))
-            }
+            StepDurationBar(interval, ink)
         }
     }
     ExpandingCardBody(open && detail != null) {
         if (detail == null) return@ExpandingCardBody
         Box(Modifier.fillMaxWidth().stepContinuation(index + 1 < count).padding(stepBodyPadding)) {
-            val bodyInk = if (dark) Color(0xFFDCE2E5) else ink.copy(alpha = .8f)
             val previewAction = Modifier.fillMaxWidth().clickable(interactionSource = null, indication = StepIndication,
                 role = UiRole.Button, onClickLabel = stringResource(R.string.turn_tool_details), onClick = { toggle?.invoke() })
-            if (status == null) SelectionContainer {
-                Text(highlighted(detail, query), Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall, color = bodyInk)
-            } else if (shell != null) {
+            if (status == null) ThoughtDetail(detail, query) else if (shell != null) {
                 Column(previewAction, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     shell.exitCode?.let { ShellExitLabel(it) }
                     shell.stdout?.let { stdout ->
                         val desc = stringResource(R.string.turn_shell_stdout)
-                        val frame = if (compactOutput) Modifier else Modifier.fillMaxWidth()
-                        Box(frame.background(Color(0xFF1B2023), HubShapes.Small)
+                        Box(Modifier.fillMaxWidth().background(Color(0xFF1B2023), HubShapes.Small)
                             .semantics { stateDescription = desc }.padding(horizontal = 8.dp, vertical = 6.dp)) {
                             Text(highlighted(stdout, query), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace,
                                 fontSize = 11.sp, lineHeight = 14.sp, color = Color(0xFFDCE2E5), maxLines = 8, overflow = TextOverflow.Ellipsis)
@@ -467,9 +580,18 @@ private fun TimelineStep(@DrawableRes icon: Int, label: String, query: String, i
                 }
             } else {
                 Text(highlighted(detail, query), previewAction, fontSize = 12.sp, lineHeight = 16.8.sp, letterSpacing = 0.sp,
-                    color = if (dark) Color(0xFFBFE5F6) else bodyInk, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                    color = if (dark) Color(0xFFBFE5F6) else ink.copy(alpha = .8f), maxLines = 4, overflow = TextOverflow.Ellipsis)
             }
         }
+    }
+}
+
+@Composable
+private fun StepDurationBar(interval: StepInterval, ink: Color) {
+    Box(Modifier.fillMaxWidth().height(8.dp).testTag("step-duration-bar")) {
+        MeasuredBarSegment(ink.copy(alpha = .16f), Modifier.matchParentSize())
+        MeasuredBarSegment(ink.copy(alpha = .65f), Modifier.matchParentSize(),
+            startFraction = interval.start, lengthFraction = interval.end - interval.start)
     }
 }
 

@@ -76,6 +76,7 @@ internal class ResponsesEventAccumulator(request: Message, privacy: ToolRecordTe
                     val usage = response.optJSONObject("usage")?.tokenUsage()
                     message = parts.applyTo(message).copy(usage = usage, totalTokens = usage?.contextTokens)
                     if (failure == null) {
+                        message = message.withoutLiveStepTimes()
                         val asks = message.toolCalls.filter { it.name == ASK_USER }
                         if (asks.isNotEmpty()) {
                             val wire = questions ?: throw AskUserFailure(R.string.ask_disabled)
@@ -143,7 +144,8 @@ private class ResponseParts(private val privacy: ToolRecordText, private val clo
         val answer = sortedMapOf<Int, StringBuilder>()
         val reasoning = sortedMapOf<Int, StringBuilder>()
         val summary = sortedMapOf<Int, StringBuilder>()
-        private var startedMs: Long? = null
+        var liveTime: LiveStepTime? = null
+            private set
         private var ended = false
         var observedMs: Long? = null
             private set
@@ -152,10 +154,11 @@ private class ResponseParts(private val privacy: ToolRecordText, private val clo
         fun observe(running: Boolean, clock: () -> Long) {
             if (ended) return
             if (running) {
-                if (startedMs == null) startedMs = clock()
+                if (liveTime == null) liveTime = LiveStepTime(clock(), clock)
             } else {
                 ended = true
-                observedMs = startedMs?.let { (clock() - it).takeIf { elapsed -> elapsed >= 0 } }
+                observedMs = liveTime?.elapsedMs()
+                liveTime = null
             }
         }
 
@@ -193,10 +196,10 @@ private class ResponseParts(private val privacy: ToolRecordText, private val clo
                 if (thought.isNotEmpty()) thought.append("\n\n")
                 val start = thought.length
                 thought.append(detail)
-                steps += ReplyStep.Thought(index, body.length, start, thought.length, item.observedMs)
+                steps += ReplyStep.Thought(index, body.length, start, thought.length, item.observedMs, item.liveTime)
             }
             item.tool?.let {
-                steps += ReplyStep.Tool(index, item.observedMs)
+                steps += ReplyStep.Tool(index, item.observedMs, item.liveTime)
                 calls += it.copy(bodyOffset = body.length)
             }
             for (part in item.answer.values) body.append(part)

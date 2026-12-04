@@ -1,6 +1,7 @@
 package io.hydrion.hub.ui.messages
 
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.compose.ui.semantics.SemanticsActions
@@ -87,11 +88,15 @@ class ChatStepRenderTest : PlainChatFixture() {
         title.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         assertEquals(2, layouts.single().lineCount)
         assertTrue("Long titles must ellipsize at two lines", layouts.single().isLineEllipsized(1))
-        durations().assertCountEquals(2)
-        frame("$locale-collapsed").recycle()
+        val collapsedFrame = frame("$locale-collapsed")
+        val collapsedSegments = try {
+            measuredSegments(collapsedFrame, listOf(820, 2_140, 2_600))
+        } finally { collapsedFrame.recycle() }
 
         fold.performClick()
+        text(output).assertDoesNotExist()
         screen.onNode(hasText(thoughtLabel) and hasClickAction()).performClick()
+        screen.onNodeWithTag("step-inline-toggle:tool:2").performClick()
         text(thought).assertIsDisplayed()
         text(output).assertIsDisplayed()
         text(reply.text).assertIsDisplayed()
@@ -101,15 +106,18 @@ class ChatStepRenderTest : PlainChatFixture() {
             durations()[2].getUnclippedBoundsInRoot().bottom <= text(output).getUnclippedBoundsInRoot().top)
         val chatFrame = frame("$locale-expanded")
         try {
+            val expandedSegments = measuredSegments(chatFrame, listOf(0, 820, 2_140, 2_600))
+            assertEquals("Revealing the thought must not move the tool segments horizontally",
+                collapsedSegments, expandedSegments.drop(1))
             val usage = screen.onNodeWithTag("turn-usage-button").assertIsDisplayed()
             usage.performClick()
             screen.onNodeWithTag("turn-usage-panel").assertIsDisplayed()
             val insideUsage = hasAnyAncestor(hasTestTag("turn-usage-panel"))
-            val progress = screen.onNode(insideUsage and SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo),
-                useUnmergedTree = true).assertIsDisplayed().assert(hasTestTag("usage-input-bar"))
-            val range = progress.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo]
-            assertEquals(0f..1f, range.range)
-            assertEquals(32f / 176f, range.current, 0.00001f)
+            val composition = screen.onNodeWithTag("usage-input-bar", useUnmergedTree = true).assertIsDisplayed()
+            screen.onAllNodes(insideUsage and SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo))
+                .assertCountEquals(0)
+            screen.onNodeWithTag("usage-input-breakdown").assertTextEquals(resources.getString(R.string.turn_cached),
+                "18.2%", "32", resources.getString(R.string.turn_uncached), "81.8%", "144")
 
             fun usageRow(label: Int, vararg values: String) {
                 val row = screen.onNode(insideUsage and hasText(resources.getString(label))).assertIsDisplayed()
@@ -137,7 +145,7 @@ class ChatStepRenderTest : PlainChatFixture() {
                     android.graphics.Rect(params.x, params.y, params.x + popup.width, params.y + popup.height)
                 }
                 assertTrue("Usage popup is on screen", bounds.intersect(0, 0, popupFrame.width, popupFrame.height))
-                checkCacheBarPixels(progress, popupFrame, bounds)
+                checkCacheBarPixels(composition, popupFrame, bounds)
                 var changed = 0
                 for (y in bounds.top until bounds.bottom step 4) {
                     for (x in bounds.left until bounds.right step 4) {
@@ -147,6 +155,43 @@ class ChatStepRenderTest : PlainChatFixture() {
                 assertTrue("Usage popup must be painted over the chat", changed > bounds.width() * bounds.height() / 400)
             } finally { popupFrame.recycle() }
         } finally { chatFrame.recycle() }
+    }
+
+    private fun measuredSegments(frame: Bitmap, boundariesMs: List<Int>): List<IntRange> {
+        val bars = screen.onAllNodesWithTag("step-duration-bar", useUnmergedTree = true)
+        bars.assertCountEquals(boundariesMs.size - 1)
+        val track = bars[0].fetchSemanticsNode().boundsInWindow
+        return boundariesMs.zipWithNext().mapIndexed { index, (startMs, endMs) ->
+            val box = bars[index].assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+            assertEquals("Track start", track.left, box.left, 0f)
+            assertEquals("Track end", track.right, box.right, 0f)
+            val width = box.width.roundToInt()
+            val height = box.height.roundToInt()
+            assertEquals("Step track height", with(screen.density) { 8.dp.roundToPx() }, height)
+            val left = box.left.roundToInt()
+            val top = box.top.roundToInt()
+            val start = width * (startMs / 2_600f)
+            val end = width * (endMs / 2_600f)
+            val fill = frame.getPixel(left + ((start + end) / 2).toInt(), top + height / 2)
+            val trackX = if (startMs == 0) width - height else height
+            val trackColor = frame.getPixel(left + trackX, top + height / 2)
+            val background = frame.getPixel(left - 2, top + height / 2)
+            assertNotEquals("The full comparison track remains visible", background, trackColor)
+            assertTrue("Measured interval is brighter than its remaining track", Color.luminance(fill) > Color.luminance(trackColor))
+            fun solidPixels(y: Int) = (0 until width).filter { frame.getPixel(left + it, top + y) == fill }
+            val middle = solidPixels(height / 2)
+            assertEquals("Measured interval start", start, middle.first().toFloat(), 1.5f)
+            assertEquals("Measured interval end", end, middle.last() + 1f, 1.5f)
+            assertEquals("A step has one contiguous interval", middle.last() - middle.first() + 1, middle.size)
+            for (edge in listOf(0, height - 1)) {
+                val cap = solidPixels(edge)
+                assertTrue("The two ends curve back at the edge",
+                    cap.first() > middle.first() + 1 && cap.last() < middle.last() - 1)
+                assertEquals("Rounded track start", background, frame.getPixel(left, top + edge))
+                assertEquals("Rounded track end", background, frame.getPixel(left + width - 1, top + edge))
+            }
+            (left + middle.first())..(left + middle.last())
+        }
     }
 
     private fun checkCacheBarPixels(bar: SemanticsNodeInteraction, frame: Bitmap, popup: android.graphics.Rect) {

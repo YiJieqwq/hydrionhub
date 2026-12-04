@@ -886,7 +886,14 @@ class HostToolPanelTest {
         assertEquals(ToolCallState.Completed, finishedA.messages.last().toolCalls.single().state)
         assertEquals(listOf(ReplyStep.Tool(0), ReplyStep.Thought(1, 0, 0, 6), ReplyStep.Thought(2, 0, 8, 14),
             ReplyStep.Thought(3, 0, 14, 19)), finishedA.messages.last().replySteps)
-        screen.onNodeWithText("Show 2 more steps").assertExists()
+        screen.onNodeWithText("Show 2 more steps").performScrollTo().performClick()
+        val receipt = screen.onNodeWithTag("step-inline-detail:tool:0", useUnmergedTree = true)
+        receipt.assertDoesNotExist()
+        screen.onNodeWithTag("step-inline-toggle:tool:0").performScrollTo().performClick()
+        screen.onNode(hasText("Blue") and hasAnyAncestor(hasTestTag("step-inline-detail:tool:0")),
+            useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        screen.onNodeWithTag("step-inline-toggle:tool:0").performScrollTo().performClick()
+        receipt.assertDoesNotExist()
         checkCurrentInput("Chat A", total = 517)
         checkExchange("Chat A", "questions-a.invalid", "Blue", false)
 

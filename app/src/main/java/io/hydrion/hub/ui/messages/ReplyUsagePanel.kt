@@ -1,9 +1,7 @@
 package io.hydrion.hub.ui.messages
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -15,18 +13,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.hydrion.hub.R
@@ -67,8 +61,12 @@ internal fun ReplyUsagePanel(usage: ReplyUsageReading) {
             UsageValue(R.string.thread_context, context)
 
             UsageValue(R.string.turn_input, count(usage.input.total), strong = true)
-            usage.input.fraction?.let { InputCacheBar(it, inputColor, secondary) }
-            UsageBreakdown(usage.input, R.string.turn_cached, R.string.turn_uncached, inputColor, secondary)
+            // The two legend rows describe one static composition, including its exact counts.
+            Column(Modifier.fillMaxWidth().testTag("usage-input-breakdown").semantics(mergeDescendants = true) {},
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                usage.input.fraction?.let { fraction -> InputCacheBar(fraction, inputColor, secondary) }
+                UsageBreakdown(usage.input, R.string.turn_cached, R.string.turn_uncached, inputColor, secondary, mergeRows = false)
+            }
             UsageValue(R.string.turn_output, count(usage.output.total), strong = true)
             UsageBreakdown(usage.output, R.string.turn_reasoning,
                 if (usage.textOnly) R.string.turn_usage_reply_text else R.string.turn_usage_other_output,
@@ -87,35 +85,29 @@ private fun count(value: Long?) = value?.toString() ?: stringResource(R.string.c
 
 @Composable
 private fun UsageBreakdown(partition: UsagePartition, firstLabel: Int, secondLabel: Int,
-    color: Color, secondary: Color) {
-    UsageValue(firstLabel, count(partition.subset), dot = color, share = partition.fraction)
-    UsageValue(secondLabel, count(partition.remainder), dot = secondary, share = partition.fraction?.let { 1.0 - it })
+    color: Color, secondary: Color, mergeRows: Boolean = true) {
+    UsageValue(firstLabel, count(partition.subset), dot = color, share = partition.fraction, mergeRow = mergeRows)
+    UsageValue(secondLabel, count(partition.remainder), dot = secondary,
+        share = partition.fraction?.let { 1.0 - it }, mergeRow = mergeRows)
 }
 
 @Composable
 private fun InputCacheBar(hitFraction: Double, hitColor: Color, missColor: Color) {
-    val label = stringResource(R.string.turn_cached)
-    Canvas(Modifier.fillMaxWidth().height(8.dp).testTag("usage-input-bar")
-        .progressSemantics(hitFraction.toFloat()).semantics { contentDescription = label }) {
-        // Reserve the gap from the whole track so the two painted lengths keep their ratio.
-        val gap = minOf(2.dp.toPx(), (size.width * minOf(hitFraction, 1.0 - hitFraction)).toFloat())
-        val available = size.width - gap
-        fun segment(fraction: Double, color: Color, atStart: Boolean) {
-            val width = (available * fraction).toFloat()
-            if (width <= 0f) return
-            val left = if (atStart == (layoutDirection == LayoutDirection.Ltr)) 0f else size.width - width
-            drawRoundRect(color, topLeft = Offset(left, 0f), size = Size(width, size.height),
-                cornerRadius = CornerRadius(minOf(width, size.height) / 2f))
-        }
-        segment(hitFraction, hitColor, atStart = true)
-        segment(1.0 - hitFraction, missColor, atStart = false)
+    BoxWithConstraints(Modifier.fillMaxWidth().height(8.dp).testTag("usage-input-bar").clearAndSetSemantics {}) {
+        val missFraction = 1.0 - hitFraction
+        val gap = minOf(2.dp.value / maxWidth.value.toDouble(), hitFraction, missFraction)
+        val available = 1.0 - gap
+        val hitWidth = hitFraction * available
+        MeasuredBarSegment(hitColor, Modifier.matchParentSize(), lengthFraction = hitWidth.toFloat())
+        MeasuredBarSegment(missColor, Modifier.matchParentSize(), (hitWidth + gap).toFloat(), (missFraction * available).toFloat())
     }
 }
 
 @Composable
-private fun UsageValue(label: Int, value: String, strong: Boolean = false, dot: Color? = null, share: Double? = null) {
+private fun UsageValue(label: Int, value: String, strong: Boolean = false, dot: Color? = null,
+    share: Double? = null, mergeRow: Boolean = true) {
     val ink = MaterialTheme.colorScheme.onSurface
-    Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+    Row(Modifier.fillMaxWidth().semantics(mergeDescendants = mergeRow) {},
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         if (dot != null) Box(Modifier.size(6.dp).background(dot, CircleShape))
         Text(stringResource(label), Modifier.weight(1f), color = ink.copy(alpha = if (strong) 1f else .78f),

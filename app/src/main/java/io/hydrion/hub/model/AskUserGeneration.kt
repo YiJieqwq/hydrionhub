@@ -9,7 +9,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.flow
 import org.json.JSONObject
 
-internal fun Message.endUnanswered(final: Generation) = copy(status = final, toolCalls = toolCalls.map { call ->
+internal fun Message.endUnanswered(final: Generation) = withoutLiveStepTimes().copy(status = final, toolCalls = toolCalls.map { call ->
     if (call.state == ToolCallState.Requested || call.state == ToolCallState.Running)
         call.copy(state = ToolCallState.Incomplete)
     else call
@@ -56,7 +56,7 @@ internal fun questionRounds(protocol: ChatProtocol, initial: LocalModelRequest, 
                             start = accepted.thought.length + step.start, end = accepted.thought.length + step.end)
                     }
                 })
-            if (snapshot.status == Generation.Completed) terminal = snapshot else emit(snapshot)
+            if (snapshot.status == Generation.Completed) terminal = snapshot.withoutLiveStepTimes() else emit(snapshot)
         }
         var live = terminal ?: throw AskUserFailure(R.string.ask_invalid)
         if (wire.calls.isEmpty()) {
