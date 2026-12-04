@@ -102,6 +102,98 @@ class ChatStepRenderTest : PlainChatFixture() {
         screen.runOnIdle { vm.openConversation(chat.id) }
     }
 
+    private fun openShells(calls: List<ReplyToolCall>) {
+        val question = Message(role = Role.User, text = "Read the recorded greenhouse samples.")
+        val reply = Message(role = Role.Assistant, replyTo = question.id, text = "The sample record is ready.",
+            toolCalls = calls, replySteps = calls.map { ReplyStep.Tool(requireNotNull(it.slot), 800) })
+        openChat(Conversation(title = "Sample journal", messages = listOf(question, reply)))
+    }
+
+    private fun shell(slot: Int, title: String, command: String, output: String) =
+        ReplyToolCall("workspace_shell", ToolCallState.Completed, 0, slot = slot,
+            arguments = JSONObject().put("description", title).put("command", command).toString(), result = output)
+
+    private fun openShellRecord(title: String) {
+        screen.onNode(hasText(title) and hasClickAction()).performScrollTo().performClick()
+        screen.onNodeWithTag("turn-action-sheet").assertIsDisplayed()
+    }
+
+    private fun sheetText(tag: String, value: String) = screen.onNode(
+        hasAnyAncestor(hasTestTag(tag)) and hasText(value), useUnmergedTree = true)
+
+    private fun scrollSheetTo(tag: String) {
+        val list = screen.onNode(hasAnyAncestor(hasTestTag("turn-action-sheet")) and SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex),
+            useUnmergedTree = true)
+        list.performScrollToNode(hasTestTag(tag))
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w320dp-h851dp-night-xhdpi")
+    fun savedShellSeparatesFullInputFromTheSelectedOutputChannel() {
+        val title = "Read greenhouse samples"
+        val command = (1..6).joinToString("\n") { "fixture-command --sample $it" }
+        val out = (1..15).joinToString("\n") { "North reading $it" }
+        val err = "One probe was absent.\nRecorded warning ends here."
+        val result = JSONObject().put("exitCode", 2).put("stdout", out).put("stderr", err).toString()
+        openShells(listOf(shell(0, title, command, result)))
+        val toggle = screen.onNodeWithTag("step-inline-toggle:tool:0")
+        toggle.performScrollTo().performClick()
+        val inline = hasAnyAncestor(hasTestTag("step-inline-detail:tool:0"))
+        fun checkPreview(firstLine: String, maxLines: Int) {
+            val layout = mutableListOf<TextLayoutResult>()
+            screen.onNode(inline and hasText(firstLine, substring = true), useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+            assertTrue("Recorded preview has at most $maxLines lines", layout.single().lineCount in 1..maxLines)
+        }
+        checkPreview("fixture-command --sample 1", 3)
+        checkPreview("North reading 1", 8)
+        frame("shell-320-inline").recycle()
+
+        openShellRecord(title)
+        sheetText("shell-input", command).assertExists()
+        scrollSheetTo("shell-channel:stdout")
+        val stdout = screen.onNodeWithTag("shell-channel:stdout")
+        val stderr = screen.onNodeWithTag("shell-channel:stderr")
+        stdout.assertIsSelected()
+        stderr.assertIsNotSelected()
+        sheetText("shell-output", out).assertExists()
+        sheetText("shell-output", err).assertDoesNotExist()
+        frame("shell-320-stdout").recycle()
+        stderr.performScrollTo().performClick().assertIsSelected()
+        stdout.assertIsNotSelected()
+        sheetText("shell-output", err).assertIsDisplayed()
+        sheetText("shell-output", out).assertDoesNotExist()
+        frame("shell-320-stderr").recycle()
+        stdout.performScrollTo().performClick()
+        sheetText("shell-output", out).assertExists()
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w393dp-h851dp-night-xhdpi")
+    fun aPlainShellResultAndMissingOrExplicitlyEmptyStdoutKeepTheirRecordedMeaning() {
+        val warning = "Sample unavailable at this location."
+        val textOnly = "Recorded combined output."
+        val absent = JSONObject().put("stderr", warning).toString()
+        val empty = JSONObject().put("stdout", "").put("stderr", warning).toString()
+        openShells(listOf(shell(0, "Combined record", "fixture-combined", textOnly),
+            shell(1, "Missing stream", "fixture-missing", absent), shell(2, "Empty stream", "fixture-empty", empty)))
+        screen.onNodeWithTag("steps-fold-control").performScrollTo().performClick()
+        openShellRecord("Combined record")
+        val inSheet = hasAnyAncestor(hasTestTag("turn-action-sheet"))
+        screen.onNode(inSheet and hasText(textOnly), useUnmergedTree = true).assertIsDisplayed()
+        screen.onNodeWithTag("shell-channel:stdout").assertDoesNotExist()
+        screen.onNodeWithTag("shell-channel:stderr").assertDoesNotExist()
+        fun closeSheet() = screen.onNodeWithContentDescription(screen.activity.getString(R.string.turn_close_details)).performClick()
+        closeSheet()
+        for ((name, expected) in listOf("Missing stream" to "Not recorded", "Empty stream" to "No output")) {
+            openShellRecord(name)
+            scrollSheetTo("shell-channel:stdout")
+            screen.onNodeWithTag("shell-channel:stdout").assertIsSelected()
+            sheetText("shell-output", expected).assertIsDisplayed()
+            screen.onNodeWithTag("shell-channel:stderr").performClick().assertIsSelected()
+            sheetText("shell-output", warning).assertIsDisplayed()
+            closeSheet()
+        }
+    }
+
     private fun inspectChat(chinese: Boolean) {
         fun local(en: String, zh: String) = if (chinese) zh else en
         val question = Message(id = "greenhouse-question", role = Role.User, createdAt = 1_795_500_000_000L,
@@ -135,12 +227,12 @@ class ChatStepRenderTest : PlainChatFixture() {
         val locale = local("en-", "zh-") + resources.configuration.screenWidthDp
         fun text(value: String) = screen.onNodeWithText(value, useUnmergedTree = true)
         val hint = resources.getString(R.string.chat_message_hint, LocalAssistant.Default.name)
-        val thoughtLabel = resources.getString(R.string.turn_thinking)
+        val thoughtHeader = screen.onNodeWithTag("step-thought-header:0")
         val fold = screen.onNodeWithTag("steps-fold-control")
         fun durations() = screen.onAllNodesWithTag("step-duration-bar", useUnmergedTree = true)
         text(reply.text).assertIsDisplayed()
         text(hint).assertIsDisplayed()
-        text(thoughtLabel).assertDoesNotExist()
+        thoughtHeader.assertDoesNotExist()
         val title = text(search.stepTitle(resources)).assertIsDisplayed()
         val layouts = mutableListOf<TextLayoutResult>()
         title.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
@@ -153,7 +245,7 @@ class ChatStepRenderTest : PlainChatFixture() {
 
         fold.performClick()
         text(output).assertDoesNotExist()
-        screen.onNode(hasText(thoughtLabel) and hasClickAction()).performClick()
+        thoughtHeader.assertHasClickAction().performClick()
         screen.onNodeWithTag("step-inline-toggle:tool:2").performClick()
         text(thought).assertIsDisplayed()
         text(output).assertIsDisplayed()
@@ -167,8 +259,10 @@ class ChatStepRenderTest : PlainChatFixture() {
             val expandedSegments = measuredSegments(chatFrame, listOf(0, 820, 2_140, 2_600))
             assertEquals("Revealing the thought must not move the tool segments horizontally",
                 collapsedSegments, expandedSegments.drop(1))
-            val usage = screen.onNodeWithTag("turn-usage-button").assertIsDisplayed()
-            usage.performClick()
+            val list = screen.onNodeWithTag("message-timeline")
+            list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 240f) }
+            screen.waitForIdle()
+            screen.onNodeWithTag("turn-usage-button").assertIsDisplayed().performClick()
             screen.onNodeWithTag("turn-usage-panel").assertIsDisplayed()
             val insideUsage = hasAnyAncestor(hasTestTag("turn-usage-panel"))
             val composition = screen.onNodeWithTag("usage-context-bar", useUnmergedTree = true).assertIsDisplayed()

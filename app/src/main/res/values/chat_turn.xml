@@ -120,6 +120,9 @@
     <string name="turn_show_record">Show original record</string>
     <string name="turn_hide_record">Hide original record</string>
     <string name="turn_shell_stdout">Standard output</string>
+    <string name="turn_shell_stderr">Standard error</string>
+    <string name="turn_shell_no_output">No output</string>
+    <string name="turn_shell_copy_output">Copy output</string>
     <string name="turn_tool_details">Tool call details</string>
     <string name="turn_close_details">Close details</string>
     <string name="turn_tool_status">Status</string>

@@ -35,16 +35,18 @@ sealed interface ReplyStep {
     val observedMs: Long?
     val liveTime: LiveStepTime?
     data class Thought(override val slot: Int, val bodyOffset: Int, val start: Int, val end: Int,
-        override val observedMs: Long? = null, override val liveTime: LiveStepTime? = null) : ReplyStep
+        override val observedMs: Long? = null, override val liveTime: LiveStepTime? = null,
+        /** Process-local Responses item end, including completion with no measured start. */
+        val endObserved: Boolean = false) : ReplyStep
     data class Tool(override val slot: Int, override val observedMs: Long? = null,
         override val liveTime: LiveStepTime? = null) : ReplyStep
 }
 
 internal fun Message.withoutLiveStepTimes(): Message {
-    if (replySteps.none { it.liveTime != null }) return this
+    if (replySteps.none { it.liveTime != null || it is ReplyStep.Thought && it.endObserved }) return this
     return copy(replySteps = replySteps.map { step ->
         when (step) {
-            is ReplyStep.Thought -> step.copy(liveTime = null)
+            is ReplyStep.Thought -> step.copy(liveTime = null, endObserved = false)
             is ReplyStep.Tool -> step.copy(liveTime = null)
         }
     })

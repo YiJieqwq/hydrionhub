@@ -36,9 +36,11 @@ internal fun ShellExitLabel(code: Int) {
 }
 
 @Composable
-internal fun RecordedToolSheet(name: String, status: String, position: String?, call: ReplyToolCall, close: () -> Unit) {
-    val detail = remember(call.name, call.arguments, call.result) { call.recordedDetail() }
+internal fun RecordedToolSheet(name: String, status: String, position: String?, call: ReplyToolCall, chatCommand: Boolean, close: () -> Unit) {
+    val display = remember(chatCommand, call) { if (chatCommand) call.displayCopy() else call }
+    val detail = remember(chatCommand, display.name, display.arguments, display.result) { display.recordedDetail(chatCommand) }
     var showRecord by rememberSaveable(name, call.slot) { mutableStateOf(false) }
+    var showStderr by rememberSaveable(name, call.slot) { mutableStateOf(false) }
     val insets = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)
     TurnActionSheet(close) {
         if (detail == null) {
@@ -48,7 +50,7 @@ internal fun RecordedToolSheet(name: String, status: String, position: String?, 
                 SelectionContainer {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         RecordField(stringResource(R.string.turn_tool_status), status)
-                        RawRecord(call)
+                        RawRecord(display)
                         position?.let { RecordField(stringResource(R.string.turn_tool_offset_label), it) }
                     }
                 }
@@ -56,15 +58,20 @@ internal fun RecordedToolSheet(name: String, status: String, position: String?, 
         } else LazyColumn(Modifier.fillMaxWidth(), contentPadding = insets, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             when (detail) {
                 is RecordedToolDetail.Shell -> {
-                    item { RecordHeader(stringResource(R.string.turn_shell_name), detail.exit, close) }
-                    detail.command?.let { command -> item {
-                        SelectionContainer { CodeBlock(MarkdownBlock.Code("bash", command), "", chat = true, code = bashText(command)) }
-                    } }
-                    detail.directory?.let { item { RecordField(stringResource(R.string.turn_shell_directory), it) } }
-                    detail.stdout?.let { item { SelectionContainer { CodeBlock(MarkdownBlock.Code("stdout", it), "", chat = true) } } }
-                    detail.stderr?.let { item {
-                        SelectionContainer { CodeBlock(MarkdownBlock.Code("stderr", it), "", chat = true, labelColor = MaterialTheme.colorScheme.error) }
-                    } }
+                    item { RecordHeader(detail.description.takeIf { chatCommand } ?: stringResource(R.string.turn_shell_name), detail.exit, close) }
+                    if (chatCommand) {
+                        item { CommandInput(detail, display.arguments) }
+                        item { CommandOutput(detail, showStderr) { showStderr = it } }
+                    } else {
+                        detail.command?.let { command -> item {
+                            SelectionContainer { CodeBlock(MarkdownBlock.Code("bash", command), "", chat = true, code = bashText(command)) }
+                        } }
+                        detail.directory?.let { item { RecordField(stringResource(R.string.turn_shell_directory), it) } }
+                        detail.stdout?.takeIf { it.isNotEmpty() }?.let { item { SelectionContainer { CodeBlock(MarkdownBlock.Code("stdout", it), "", chat = true) } } }
+                        detail.stderr?.takeIf { it.isNotEmpty() }?.let { item {
+                            SelectionContainer { CodeBlock(MarkdownBlock.Code("stderr", it), "", chat = true, labelColor = MaterialTheme.colorScheme.error) }
+                        } }
+                    }
                 }
                 is RecordedToolDetail.Search -> {
                     item { RecordHeader(stringResource(R.string.chat_tools_web), null, close) }
@@ -94,7 +101,7 @@ internal fun RecordedToolSheet(name: String, status: String, position: String?, 
                 Text(stringResource(if (showRecord) R.string.turn_hide_record else R.string.turn_show_record))
             } }
             if (showRecord) item { SelectionContainer {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { RawRecord(call) }
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { RawRecord(display) }
             } }
         }
     }

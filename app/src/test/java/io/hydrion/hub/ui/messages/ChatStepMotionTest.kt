@@ -18,7 +18,6 @@ import io.hydrion.hub.timeline.PlainChatFixture
 import java.io.File
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.abs
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.flow
 import org.json.JSONArray
@@ -47,7 +46,7 @@ class ChatStepMotionTest : PlainChatFixture() {
     private val reply get() = vm.state.value.current.messages.last()
     private val turn get() = hasAnyAncestor(hasTestTag("message-turn-" + reply.id))
     private fun tagged(tag: String) = screen.onNode(turn and hasTestTag(tag), useUnmergedTree = true)
-    private fun text(label: String) = screen.onNode(turn and hasText(label), useUnmergedTree = true)
+    private fun text(label: String) = screen.onNode(turn and hasText(label, substring = label == thoughtLabel), useUnmergedTree = true)
     private fun bars() = screen.onAllNodes(turn and hasTestTag("step-duration-bar"), useUnmergedTree = true)
     private val thoughtLabel get() = screen.activity.getString(R.string.turn_thinking)
     private val thought = "Comparing greenhouse readings."
@@ -101,13 +100,14 @@ class ChatStepMotionTest : PlainChatFixture() {
     private fun frame(name: String? = null): Bitmap {
         screen.waitForIdle()
         val pixels = checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
-        val output = System.getenv("HYDRION_CHAT_STEP_PREVIEW_DIR")
-        if (name != null && output != null) {
-            val directory = File(output)
-            check(directory.isDirectory || directory.mkdirs())
-            File(directory, "$name.png").outputStream().use { check(pixels.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-        }
+        if (name != null) writeFrame(name, pixels)
         return pixels
+    }
+
+    private fun writeFrame(name: String, pixels: Bitmap) {
+        val directory = System.getenv("HYDRION_CHAT_STEP_PREVIEW_DIR")?.let(::File) ?: return
+        check(directory.isDirectory || directory.mkdirs())
+        File(directory, "$name.png").outputStream().use { check(pixels.compress(Bitmap.CompressFormat.PNG, 100, it)) }
     }
     private fun changes(a: Bitmap, b: Bitmap, box: Rect): Int {
         var changed = 0
@@ -117,27 +117,6 @@ class ChatStepMotionTest : PlainChatFixture() {
         return changed
     }
 
-    private fun crests(frame: Bitmap, wave: Rect): Map<Int, Double> {
-        // For each interior x, locate the centre of the bright stroke over the quieter track.
-        // A pulsing solid rectangle has no vertical travel and cannot satisfy this check.
-        val centers = mutableMapOf<Int, Double>()
-        for (x in wave.left + wave.height() until wave.right - wave.height() step 2) {
-            val rows = wave.top until wave.bottom
-            val levels = rows.map { y -> Color.green(frame.getPixel(x, y)) }
-            val low = levels.min()
-            val high = levels.max()
-            if (high - low > 12) centers[x] = rows.filter { y -> levels[y - wave.top] >= low + .7 * (high - low) }.average()
-        }
-        return centers
-    }
-
-    private fun staysOnGlyphs(a: Bitmap, b: Bitmap, text: Rect) {
-        val background = a.getPixel(text.right - 1, text.bottom - 1)
-        for (y in text.top until text.bottom) for (x in text.left until text.right) {
-            if (a.getPixel(x, y) == background && abs(Color.green(b.getPixel(x, y)) - Color.green(background)) > 2)
-                fail("Highlight painted outside the text glyphs at ($x,$y)")
-        }
-    }
     private fun assertStatic(box: Rect) {
         val before = frame()
         try {
@@ -165,95 +144,81 @@ class ChatStepMotionTest : PlainChatFixture() {
     }
 
     private fun centerBelowHeader(index: Int, label: String): Int {
-        val header = screen.onNode(turn and hasText(label) and hasClickAction())
+        val header = screen.onNode(turn and hasText(label, substring = label == thoughtLabel) and hasClickAction())
         return bounds(bars()[index]).centerY() - bounds(header).bottom
     }
 
-    private fun assertSharedPaintedBoundary(first: Rect, second: Rect, settled: Boolean, targetFraction: Float = 2f / 3f) {
-        val pixels = frame(if (settled) null else "steps-10-plus-5-in-transition")
-        try {
-            val quiet = Color.green(pixels.getPixel(second.left + second.width() / 4, second.centerY()))
-            val bright = Color.green(pixels.getPixel(first.left + first.width() / 4, first.centerY()))
-            assertTrue("Completed ink stands out from the quiet track", bright > quiet)
-            val threshold = quiet + (bright - quiet) / 5
-            fun painted(x: Int, y: Int) = Color.green(pixels.getPixel(x, y)) > threshold
-            val completedEnd = 1 + (first.left until first.right).last { x -> painted(x, first.centerY()) }
-            // The tip of the round wavy stroke can be above or below the center scanline.
-            val runningStart = (second.left until second.right).first { x ->
-                (second.top until second.bottom).any { y -> painted(x, y) }
-            }
-            assertEquals("Both rows share one painted boundary", completedEnd.toFloat(), runningStart.toFloat(), 1.5f)
-            val target = first.left + first.width() * targetFraction
-            if (settled) assertEquals("Measured share after the spring settles", target, completedEnd.toFloat(), 1.5f)
-            else assertTrue("The shared boundary is still travelling from 1 to 2/3: x=$completedEnd",
-                completedEnd > target + 1.5f && completedEnd < first.right - 1.5f)
-        } finally { pixels.recycle() }
-    }
-
-    /** The measurement clock remains frozen. All pixel differences below are from real UI animation. */
-    private fun checkRunningFrame(index: Int, start: Float, label: String, time: String, staticLabel: String? = null,
-        name: String = if (index == 0) "single-running" else "10-plus-5-running") {
+    private fun checkIndeterminateRow(index: Int, kind: String, slot: Int, label: String, duration: String) {
         bars()[index].performScrollTo()
         settle()
-        val bar = bounds(bars()[index])
-        val wave = bounds(tagged("step-running-wave"))
-        val title = bounds(tagged("step-running-title").assertTextEquals(label))
-        val timer = bounds(tagged("step-running-duration").assertTextEquals(time))
-        val historical = staticLabel?.let { bounds(text(it)) }
-        assertEquals("Wave starts at recorded fraction", bar.left + start * bar.width(), wave.left.toFloat(), 1.5f)
-        assertEquals("Wave reaches the end of the live interval", bar.right.toFloat(), wave.right.toFloat(), 1.5f)
-        assertEquals("Reserved slot height", with(screen.density) { 10.dp.roundToPx() }, bar.height())
-        assertEquals(bar.top, wave.top)
-        assertEquals(bar.bottom, wave.bottom)
-        val before = frame("steps-$name-a")
-        val beforeCrests = crests(before, wave)
-        assertTrue("A curved stroke spans the interior", beforeCrests.size > wave.width() / 5 &&
-            beforeCrests.values.max() - beforeCrests.values.min() >= 2.0)
-        if (start == 0f) {
-            // Use an entire measured row, where at least one complete wave fits between the caps.
-            val middle = wave.left + wave.height() until wave.right - wave.height()
-            val baseline = Color.green(before.getPixel(wave.centerX(), wave.top - 1))
-            val peak = middle.maxOf { x -> (wave.top until wave.bottom).maxOf { y -> Color.green(before.getPixel(x, y)) } }
-            val inkRows = (wave.top until wave.bottom).filter { y ->
-                middle.any { x -> Color.green(before.getPixel(x, y)) > (baseline + peak) / 2 }
-            }
-            assertEquals("Wave reaches the top of its slot", wave.top.toFloat(), inkRows.first().toFloat(), 1f)
-            assertEquals("Wave reaches the bottom of its slot", wave.bottom.toFloat(), inkRows.last() + 1f, 1f)
-        }
-        var changedTitle = false
-        var changedTimer = false
+        val track = bounds(bars()[index])
+        val semanticsBounds = bounds(tagged("step-$kind-indeterminate"))
+        // Material adds extra vertical accessibility bounds; the parent specifies the painted 10dp slot.
+        val wave = track
+        val timeColumn = bounds(tagged("step-$kind-time:$slot"))
+        val timer = bounds(text(duration))
+        val title = bounds(text(label))
+        val activity = if (kind == "tool") bounds(tagged("step-tool-activity:$slot")).also { dot ->
+            val diameter = with(screen.density) { 10.dp.roundToPx() }
+            assertEquals("Running tool dot width", diameter, dot.width())
+            assertEquals("Running tool dot height", diameter, dot.height())
+        } else null
+        val activityColors = mutableSetOf<Int>()
+        assertTrue("The time column is right of the track", timeColumn.left >= track.right)
+        assertTrue("At least 40dp is reserved for elapsed time", timeColumn.width() >= with(screen.density) { 40.dp.roundToPx() })
+        assertTrue("The time is drawn alongside the bar", timeColumn.contains(timer) && timer.top <= track.centerY() && track.centerY() <= timer.bottom)
+        assertEquals("Accessible span starts at the track", track.left, semanticsBounds.left)
+        assertEquals("Accessible span ends at the track", track.right, semanticsBounds.right)
+        assertTrue("The enlarged accessible region covers the drawing", semanticsBounds.contains(track))
+        val durationSemantics = tagged("step-$kind-indeterminate").fetchSemanticsNode().config
+        assertEquals(androidx.compose.ui.semantics.ProgressBarRangeInfo.Indeterminate,
+            durationSemantics[androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo])
+
+        val first = frame()
+        var earlierBright: Set<Int>? = null
+        var distinctPhases = false
+        var titleChanged = false
+        var timerChanged = false
         try {
-            // Material's default speed is one wavelength per second. Compare a quarter-cycle
-            // rather than two equivalent phases, then continue across a complete text shimmer.
-            val startTime = screen.mainClock.currentTime
-            for (offset in 125L..1_750L step 125L) {
-                screen.mainClock.advanceTimeBy(startTime + offset - screen.mainClock.currentTime)
-                val after = frame(if (offset == 250L) "steps-$name-b" else null)
+            // Sample a full cycle: the two native strokes grow, translate and shrink independently.
+            repeat(18) {
+                screen.mainClock.advanceTimeBy(128)
+                val image = frame()
                 try {
-                    if (offset == 250L) {
-                        val afterCrests = crests(after, wave)
-                        val moved = beforeCrests.count { (x, y) -> afterCrests[x]?.let { abs(it - y) >= 1.0 } == true }
-                        assertTrue("Measured wave moves at a quarter-cycle", moved > beforeCrests.size / 4)
+                    activity?.let { activityColors += image.getPixel(it.centerX(), it.centerY()) }
+                    if (changes(first, image, title) > 3) titleChanged = true
+                    if (changes(first, image, timer) > 2) timerChanged = true
+                    val columns = (wave.left + 2 until wave.right - 2).associateWith { x ->
+                        (wave.top until wave.bottom).maxOf { y -> Color.green(image.getPixel(x, y)) }
                     }
-                    if (changes(before, after, title) > 3) changedTitle = true
-                    if (changes(before, after, timer) > 2) changedTimer = true
-                    staysOnGlyphs(before, after, title)
-                    staysOnGlyphs(before, after, timer)
-                    historical?.let { assertEquals("Completed title has no shimmer", 0, changes(before, after, it)) }
-                    assertEquals("Wave stays out of the preceding time", 0,
-                        changes(before, after, Rect(bar.left - 2, bar.top, wave.left - 1, bar.bottom)))
-                    assertEquals("Right gutter", 0, changes(before, after, Rect(bar.right, bar.top, bar.right + 2, bar.bottom)))
-                    for (y in listOf(bar.top - 1, bar.bottom)) {
-                        assertEquals("No moving pixels beyond the track", 0, changes(before, after, Rect(bar.left, y, bar.right, y + 1)))
+                    val bg = Color.green(image.getPixel(wave.left - 2, wave.centerY()))
+                    val peak = columns.values.max()
+                    val threshold = bg + (peak - bg) * .70f
+                    val bright = columns.filterValues { it > threshold }.keys
+                    val neutralTrack = columns.count { (x, maximum) ->
+                        maximum <= threshold && Color.green(image.getPixel(x, wave.centerY())) > bg + 4
                     }
-                    for (x in listOf(wave.left, wave.right - 1)) for (y in listOf(wave.top, wave.bottom - 1)) {
-                        assertEquals("No wave outside the rounded cap", before.getPixel(x, y), after.getPixel(x, y))
+                    if (peak - bg < 20 || bright.size !in columns.size / 10..columns.size * 4 / 5 ||
+                        neutralTrack < columns.size / 10) return@repeat
+                    val centers = bright.map { x ->
+                        (wave.top until wave.bottom).filter { y -> Color.green(image.getPixel(x, y)) > threshold }.average()
                     }
-                } finally { after.recycle() }
+                    if (centers.max() - centers.min() < 2.0) return@repeat
+                    val previous = earlierBright
+                    if (previous == null) {
+                        earlierBright = bright.toSet()
+                        writeFrame("$kind-indeterminate-phase-a", image)
+                    } else if (!distinctPhases && bright.count { it !in previous } + previous.count { it !in bright } > columns.size / 5) {
+                        distinctPhases = true
+                        writeFrame("$kind-indeterminate-phase-b", image)
+                    }
+                } finally { image.recycle() }
             }
-        } finally { before.recycle() }
-        assertTrue("Active title has a moving highlight", changedTitle)
-        assertTrue("Active duration has a moving highlight", changedTimer)
+        } finally { first.recycle() }
+        assertTrue("Two distinct short, curved, travelling strokes against a visible neutral track", distinctPhases)
+        if (activity != null) assertTrue("Tool dot changes brightness across its breathing cycle", activityColors.size > 2)
+        assertTrue("Active title keeps its highlight", titleChanged)
+        assertTrue("The known duration keeps its highlight", timerChanged)
     }
 
     @Test fun onlyTheActiveThoughtOrToolMovesOnTheRecordedScale() = withStepTestMotion(1f) {
@@ -261,14 +226,14 @@ class ChatStepMotionTest : PlainChatFixture() {
         item(0, "reasoning", "in_progress", false)
         awaitReply { it.thought == thought && it.replySteps.singleOrNull()?.liveTime != null }
         measuredAt(990)
-        bars().assertCountEquals(0)
-        tagged("step-running-title").assertDoesNotExist()
+        tagged("step-thought-indeterminate").assertIsDisplayed()
+        text("0.0s").assertDoesNotExist()
         measuredAt(1_000)
         text("0.0s").assertIsDisplayed()
-        tagged("step-running-wave").assertDoesNotExist()
+        tagged("step-thought-indeterminate").assertIsDisplayed()
         measuredAt(11_000)
         bars().assertCountEquals(1)
-        checkRunningFrame(0, 0f, thoughtLabel, "10.0s")
+        checkIndeterminateRow(0, "thought", 0, thoughtLabel, "10.0s")
         val thoughtCenter = centerBelowHeader(0, thoughtLabel)
 
         item(0, "reasoning", "completed", true)
@@ -277,6 +242,9 @@ class ChatStepMotionTest : PlainChatFixture() {
         tagged("step-running-wave").assertDoesNotExist()
         tagged("step-running-title").assertDoesNotExist()
         assertEquals("Thought baseline is stable when finished", thoughtCenter, centerBelowHeader(0, thoughtLabel))
+        tagged("step-thought-indeterminate").assertDoesNotExist()
+        val finished = frame("thought-completed-straight")
+        try { assertStraightSpan(finished, bounds(bars()[0]), 0f, 1f) } finally { finished.recycle() }
         assertStatic(bounds(bars()[0]))
 
         item(1, "mcp_call", "in_progress", false)
@@ -294,19 +262,15 @@ class ChatStepMotionTest : PlainChatFixture() {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(180))
         screen.mainClock.advanceTimeBy(320)
         tagged("step-running-duration").assertTextEquals("5.0s")
-        assertSharedPaintedBoundary(bounds(bars()[0]), bounds(bars()[1]), settled = false)
-        screen.mainClock.advanceTimeBy(2_000)
-        assertSharedPaintedBoundary(bounds(bars()[0]), bounds(bars()[1]), settled = true)
-        checkRunningFrame(1, 2f / 3, tool, "5.0s", thoughtLabel)
+        checkIndeterminateRow(1, "tool", 1, tool, "5.0s")
         val toolCenter = centerBelowHeader(1, tool)
-        val active = frame()
-        try { assertStraightSpan(active, bounds(bars()[0]), 0f, 2f / 3) } finally { active.recycle() }
 
         item(1, "mcp_call", "completed", true)
         awaitReply { it.replySteps.last().observedMs == 5_000L }
         settle()
         tagged("step-running-wave").assertDoesNotExist()
         tagged("step-running-duration").assertDoesNotExist()
+        tagged("step-tool-activity:1").assertDoesNotExist()
         assertEquals("Tool baseline is stable when finished", toolCenter, centerBelowHeader(1, tool))
         respond("completed")
         awaitReply { it.status == Generation.Completed }
@@ -349,16 +313,20 @@ class ChatStepMotionTest : PlainChatFixture() {
             measuredAt(11_000L + seconds * 1_000L)
             screen.mainClock.advanceTimeBy(2_000)
             tagged("step-running-duration").assertTextEquals("${seconds}.0s")
-            assertSharedPaintedBoundary(bounds(bars()[0]), bounds(bars()[1]), settled = true,
-                targetFraction = 10f / (10 + seconds))
+            tagged("step-tool-indeterminate").assertIsDisplayed()
+            tagged("step-thought-indeterminate").assertDoesNotExist()
         }
-        checkRunningFrame(1, 2f / 3, tool, "5.0s", thoughtLabel, name = "prose-10-plus-5")
         item(2, "mcp_call", "completed", true)
         respond("completed")
         awaitReply { it.status == Generation.Completed }
         settle()
         assertEquals(listOf(10_000L, 5_000L), reply.replySteps.map { it.observedMs })
-        tagged("step-running-wave").assertDoesNotExist()
+        tagged("step-tool-indeterminate").assertDoesNotExist()
+        val finished = frame("steps-prose-10-plus-5-finished")
+        try {
+            assertStraightSpan(finished, bounds(bars()[0]), 0f, 2f / 3)
+            assertStraightSpan(finished, bounds(bars()[1]), 2f / 3, 1f)
+        } finally { finished.recycle() }
     }
 
     @Test fun reducedMotionKeepsTheRunningMeasurementStatic() = withStepTestMotion(0f) {
@@ -369,12 +337,72 @@ class ChatStepMotionTest : PlainChatFixture() {
         val bar = bounds(bars()[0])
         val title = bounds(text(tool))
         val time = bounds(text("2.0s"))
-        val still = frame("steps-reduced-motion")
-        try { assertStraightSpan(still, bar, 0f, 1f) } finally { still.recycle() }
+        tagged("step-tool-indeterminate").assertDoesNotExist()
+        assertStatic(bounds(tagged("step-tool-activity:0")))
+        assertNeutralTrack(bar, "steps-reduced-motion")
         assertStatic(Rect(minOf(title.left, bar.left), minOf(title.top, time.top), maxOf(time.right, bar.right), bar.bottom))
         measuredAt(6_000)
         text("5.0s").assertIsDisplayed()
         assertTrue(reply.status.isActive)
+    }
+
+    @Test fun aRunningThoughtWithoutARecordedStartNeverInventsAnElapsedTime() = withStepTestMotion(1f) {
+        start()
+        check(events.trySend("response.reasoning_summary_text.delta" to
+            JSONObject().put("output_index", 0).put("delta", thought)).isSuccess)
+        awaitReply { it.thought == thought }
+        measuredAt(9_500)
+        tagged("step-thought-indeterminate").assertIsDisplayed()
+        tagged("step-thought-time:0").assertDoesNotExist()
+        tagged("step-running-duration").assertDoesNotExist()
+        assertTrue(reply.replySteps.all { it.liveTime == null && it.observedMs == null })
+        tagged("step-thought-preview:0").assertIsDisplayed()
+        item(0, "reasoning", "completed", true)
+        screen.waitUntil(12_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            screen.mainClock.advanceTimeBy(32)
+            screen.onAllNodes(turn and hasTestTag("step-thought-preview:0"), useUnmergedTree = true)
+                .fetchSemanticsNodes().isEmpty()
+        }
+        assertTrue("Only the thinking item ended", reply.status.isActive)
+        tagged("step-thought-indeterminate").assertDoesNotExist()
+        tagged("step-thought-time:0").assertDoesNotExist()
+        bars().assertCountEquals(0)
+        tagged("step-thought-header:0").performClick()
+        settle()
+        tagged("step-thought-full:0").assertIsDisplayed()
+        text(thought).assertIsDisplayed()
+        assertTrue("The end event cannot recover a missing start", reply.replySteps.all { it.observedMs == null })
+        respond("failed")
+        awaitReply { it.status == Generation.Error }
+        settle()
+        tagged("step-thought-indeterminate").assertDoesNotExist()
+        bars().assertCountEquals(0)
+    }
+
+    @Test fun reducedMotionShowsAStillThoughtTrackAndKeepsItsRealClock() = withStepTestMotion(0f) {
+        start()
+        item(0, "reasoning", "in_progress", false)
+        awaitReply { it.replySteps.singleOrNull()?.liveTime != null }
+        measuredAt(5_000)
+        tagged("step-thought-indeterminate").assertDoesNotExist()
+        text("4.0s").assertIsDisplayed()
+        val track = bounds(bars()[0])
+        assertNeutralTrack(track, "thought-static-reduced-motion")
+        assertStatic(track)
+        measuredAt(7_000)
+        text("6.0s").assertIsDisplayed()
+    }
+
+    private fun assertNeutralTrack(track: Rect, name: String) {
+        val image = frame(name)
+        try {
+            val middle = image.getPixel(track.centerX(), track.centerY())
+            val outside = image.getPixel(track.centerX(), track.top - 1)
+            assertNotEquals("Neutral track is visible", middle, outside)
+            for (x in track.left + track.height() until track.right - track.height())
+                assertEquals("No implied completed fraction", middle, image.getPixel(x, track.centerY()))
+        } finally { image.recycle() }
     }
 
     @Test fun anActiveReplyAloneCannotAnimateUnmeasuredSteps() = withStepTestMotion(1f) {
@@ -394,6 +422,7 @@ class ChatStepMotionTest : PlainChatFixture() {
         tagged("step-running-wave").assertDoesNotExist()
         assertStatic(bounds(text(thoughtLabel)))
         assertStatic(bounds(text(tool)))
+        tagged("step-tool-activity:1").assertDoesNotExist()
     }
 
     @Test fun cancellationKeepsOnlyFinishedEvidence() = checkInterrupted(cancel = true)
@@ -419,7 +448,12 @@ class ChatStepMotionTest : PlainChatFixture() {
         tagged("step-running-title").assertDoesNotExist()
         text("5.0s").assertDoesNotExist()
         text("10.0s").assertIsDisplayed()
-        bars().assertCountEquals(1)
+        bars().assertCountEquals(2)
+        tagged("step-tool-indeterminate").assertDoesNotExist()
+        tagged("step-tool-time:1").assertDoesNotExist()
+        tagged("step-tool-activity:1").assertDoesNotExist()
+        assertNeutralTrack(bounds(bars()[1]), if (cancel) "tool-interrupted" else "tool-unconfirmed-after-error")
         assertStatic(bounds(bars()[0]))
+        assertStatic(bounds(bars()[1]))
     }
 }

@@ -28,17 +28,27 @@ import io.hydrion.hub.model.ReplyToolCall
 import io.hydrion.hub.model.ToolRecordText
 import io.hydrion.hub.ui.theme.HubShapes
 
+internal fun ReplyToolCall.displayCopy(): ReplyToolCall {
+    val privacy = ToolRecordText()
+    return copy(arguments = arguments?.let(privacy::arguments), result = result?.let(privacy::display))
+}
+
+private fun String.previewLines(lines: Int): String {
+    val sample = lineSequence().take(lines + 1).toList()
+    val text = sample.take(lines).joinToString("\n")
+    // Even a single unbroken line can be the whole record. Keep that out of inline semantics too.
+    val end = text.offsetByCodePoints(0, text.codePointCount(0, text.length).coerceAtMost(lines * 256))
+    return if (end < text.length || sample.size > lines) text.substring(0, end) + "…" else text
+}
+
 /** Only the bounded display record is available here. Partial wire arguments are not display fields. */
 internal class InlineToolRecord private constructor(val arguments: String?, val result: String?,
     val structured: RecordedToolDetail?) {
     companion object {
         fun from(call: ReplyToolCall): InlineToolRecord? {
-            val privacy = ToolRecordText()
-            val arguments = call.arguments?.let(privacy::arguments)
-            val result = call.result?.let(privacy::display)
-            if (arguments == null && result == null) return null
-            val safe = call.copy(arguments = arguments, result = result)
-            return InlineToolRecord(arguments, result, safe.recordedDetail())
+            val safe = call.displayCopy()
+            if (safe.arguments == null && safe.result == null) return null
+            return InlineToolRecord(safe.arguments, safe.result, safe.recordedDetail(chatCommand = call.name in shellToolNames))
         }
     }
 }
@@ -49,15 +59,25 @@ internal fun InlineToolFields(record: InlineToolRecord, query: String, openRecor
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             when (val item = record.structured) {
                 is RecordedToolDetail.Shell -> {
-                    item.command?.let { InlineField(R.string.turn_tool_arguments, bashText(it), monospace = true) }
-                    item.directory?.let { InlineField(R.string.turn_shell_directory, highlighted(it, query), monospace = true) }
+                    item.command?.let { InlineField(R.string.turn_tool_arguments, bashText(it.previewLines(3)),
+                        monospace = true, openRecord = openRecord, maxLines = 3) }
+                    item.directory?.let { InlineField(R.string.turn_shell_directory, highlighted(it.previewLines(1), query),
+                        monospace = true, openRecord = openRecord, maxLines = 1) }
+                    item.timeout?.let { (name, value) -> InlineField(null, highlighted(value.previewLines(1), query),
+                        monospace = true, literalLabel = name, openRecord = openRecord, maxLines = 1) }
                     item.exit?.let { ShellExitLabel(it) }
-                    item.stdout?.let { InlineField(R.string.turn_shell_stdout, highlighted(it, query), monospace = true,
-                        openRecord = openRecord) }
-                    item.stderr?.let { InlineField(null, highlighted(it, query), monospace = true, literalLabel = "stderr",
-                        openRecord = openRecord) }
-                    if (item.command == null && record.arguments != null)
-                        InlineField(R.string.turn_tool_arguments, highlighted(record.arguments, query), monospace = true)
+                    val streams = listOfNotNull(item.stdout, item.stderr).filter(String::isNotEmpty)
+                    val output = if (streams.isEmpty()) item.plainOutput else streams.joinToString("\n")
+                    val label = when {
+                        streams.size == 1 && !item.stdout.isNullOrEmpty() -> R.string.turn_shell_stdout
+                        streams.size == 1 && !item.stderr.isNullOrEmpty() -> R.string.turn_shell_stderr
+                        else -> R.string.turn_output
+                    }
+                    output?.takeIf { it.isNotEmpty() }?.let { InlineField(label, highlighted(it.previewLines(8), query),
+                        monospace = true, openRecord = openRecord) }
+                    if (item.command == null && item.directory == null && item.timeout == null && record.arguments != null)
+                        InlineField(R.string.turn_tool_arguments, highlighted(record.arguments.previewLines(3), query),
+                            monospace = true, openRecord = openRecord, maxLines = 3)
                 }
                 is RecordedToolDetail.Search -> {
                     if (item.queries.isNotEmpty()) InlineField(R.string.turn_search_query, highlighted(item.queries.joinToString("\n"), query))
@@ -81,7 +101,7 @@ internal fun InlineToolFields(record: InlineToolRecord, query: String, openRecor
 
 @Composable
 private fun InlineField(label: Int?, value: AnnotatedString, monospace: Boolean = false,
-    literalLabel: String? = null, openRecord: (() -> Unit)? = null) {
+    literalLabel: String? = null, openRecord: (() -> Unit)? = null, maxLines: Int = 8) {
     val ink = LocalContentColor.current
     val caption = label?.let { stringResource(it) } ?: literalLabel.orEmpty()
     val action = if (openRecord == null) Modifier else Modifier.clickable(interactionSource = null, indication = StepIndication,
@@ -92,7 +112,7 @@ private fun InlineField(label: Int?, value: AnnotatedString, monospace: Boolean 
             Box(action.background(Color(0xFF1B2023), HubShapes.Small)
                 .semantics { stateDescription = caption }.padding(horizontal = 8.dp, vertical = 6.dp)) {
                 Text(value, color = Color(0xFFDCE2E5), fontFamily = FontFamily.Monospace, fontSize = 11.sp,
-                    lineHeight = 14.sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
+                    lineHeight = 14.sp, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
             }
         } else Text(value, Modifier.fillMaxWidth().then(action), color = if (LocalMessageStyle.current.tone == MessageTone.Dark)
             Color(0xFFBFE5F6) else ink.copy(alpha = .8f), fontSize = 12.sp, lineHeight = 16.8.sp,

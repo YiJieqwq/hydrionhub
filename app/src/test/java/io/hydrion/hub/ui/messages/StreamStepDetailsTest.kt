@@ -2,6 +2,7 @@ package io.hydrion.hub.ui.messages
 
 import android.graphics.Bitmap
 import android.os.Looper
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.core.view.drawToBitmap
 import androidx.test.platform.app.InstrumentationRegistry
@@ -26,6 +27,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -42,7 +44,7 @@ class StreamStepDetailsTest : PlainChatFixture() {
         frames.cancel()
     }
 
-    private fun startChat() {
+    private fun startChat(prompt: String = "Check the plant beds") {
         vm = attach(isolatedApp(), null) { protocol, _, request ->
             check(protocol == ChatProtocol.ResponsesHttp)
             flow {
@@ -58,7 +60,7 @@ class StreamStepDetailsTest : PlainChatFixture() {
             vm.providers.save(Provider("fixture-provider", Mode.Chat, "Local fixture", ChatProtocol.ResponsesHttp.label,
                 "https://fixture.invalid/v1", listOf(model)), "unit-test-only", model.id)
         }
-        screen.onNodeWithContentDescription("消息输入框").performClick().performTextReplacement("Check the plant beds")
+        screen.onNodeWithContentDescription("消息输入框").performClick().performTextReplacement(prompt)
         screen.onNodeWithContentDescription("发送消息").assertIsEnabled().performClick()
     }
 
@@ -95,6 +97,146 @@ class StreamStepDetailsTest : PlainChatFixture() {
         } finally {
             image.recycle()
         }
+    }
+
+    private val firstReading = "First soil reading."
+    private val moreReadings = listOf(
+        "North bed: loam is damp.", "South bed: the surface is dry.", "West bed: check the second probe.",
+        "East bed: repeat the sample.", "The morning readings agree.", "The afternoon readings differ.",
+        "Repeat the north and south rows.", "Compare with the shaded bed.", "Latest sample: both probes agree."
+    ).joinToString(separator = "\n", prefix = "\n")
+
+    private fun beginThought() {
+        sendFrame("response.output_item.added", 0, "item", JSONObject().put("type", "reasoning").put("id", "plan"))
+        appendThought(firstReading)
+    }
+
+    private fun appendThought(delta: String) {
+        val expected = vm.state.value.current.messages.lastOrNull { it.role == Role.Assistant }?.thought.orEmpty() + delta
+        sendFrame("response.reasoning_summary_text.delta", 0, "delta", delta)
+        awaitReply { it.thought == expected }
+    }
+
+    private fun renderLiveThought(width: Int) {
+        startChat()
+        beginThought()
+        field("thought:0", firstReading).assertIsDisplayed()
+        savePreview("thought-${width}-short")
+        appendThought(moreReadings)
+        field("thought:0", "Latest sample: both probes agree.").assertIsDisplayed()
+        savePreview("thought-${width}-long")
+    }
+
+    @Test fun renderLiveThoughtAt393dp() = renderLiveThought(393)
+
+    @Test @Config(qualifiers = "zh-rCN-w320dp-h915dp-night-xhdpi")
+    fun renderLiveThoughtAt320dp() = renderLiveThought(320)
+
+    private val header get() = screen.onNodeWithTag("step-thought-header:0", useUnmergedTree = true)
+    private val preview get() = screen.onNodeWithTag("step-thought-preview:0", useUnmergedTree = true)
+    private val full get() = screen.onNodeWithTag("step-thought-full:0", useUnmergedTree = true)
+    private fun heightDp(node: SemanticsNodeInteraction) = node.getUnclippedBoundsInRoot().let { (it.bottom - it.top).value }
+    private fun verticalRange(node: SemanticsNodeInteraction) =
+        node.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+
+    private fun assertReadingTail(value: String) {
+        val range = verticalRange(preview)
+        val tail = if (range.reverseScrolling) 0f else range.maxValue()
+        assertEquals("The reading viewport is at its tail", tail, range.value(), 1f)
+        val textBottom = field("thought:0", value).getUnclippedBoundsInRoot().bottom
+        val previewBottom = preview.getUnclippedBoundsInRoot().bottom
+        assertEquals("The final line sits at the bottom of the preview", previewBottom.value, textBottom.value, 1f)
+    }
+
+    @Test fun liveThoughtFitsShortTextTracksTheTailAndRestoresThePreviewAfterReadingFullText() =
+        checkThoughtModes(393)
+
+    @Test @Config(qualifiers = "zh-rCN-w320dp-h915dp-night-xhdpi")
+    fun narrowThoughtKeepsItsThreeStatesWithMotionDisabled() = withStepTestMotion(0f) { checkThoughtModes(320) }
+
+    private fun checkThoughtModes(width: Int) {
+        startChat()
+        beginThought()
+        preview.assertIsDisplayed()
+        full.assertDoesNotExist()
+        assertTrue("Short text uses its natural height", heightDp(preview) in 1f..99f)
+        appendThought(moreReadings)
+        screen.waitForIdle()
+        assertEquals("Long automatic preview", 100f, heightDp(preview), .51f)
+        val range = verticalRange(preview)
+        assertTrue("Longer than the visible preview", range.maxValue() > 0f)
+        assertReadingTail(firstReading + moreReadings)
+        val previousMaximum = range.maxValue()
+        val tail = "\nFinal sample: check the east bed."
+        appendThought(tail)
+        screen.waitForIdle()
+        val latest = verticalRange(preview)
+        assertTrue("Additional lines increase the scroll range", latest.maxValue() > previousMaximum)
+        assertReadingTail(firstReading + moreReadings + tail)
+        savePreview("thought-${width}-tail")
+
+        header.performClick()
+        full.assertIsDisplayed()
+        preview.assertDoesNotExist()
+        assertTrue("Full mode reveals more than the preview", heightDp(full) > 100f)
+        field("thought:0", firstReading + moreReadings + tail).assertIsDisplayed()
+        savePreview("thought-${width}-full")
+        header.performClick()
+        full.assertDoesNotExist()
+        preview.assertIsDisplayed()
+        assertReadingTail(firstReading + moreReadings + tail)
+        savePreview("thought-${width}-returned-preview")
+
+        screen.mainClock.autoAdvance = false
+        try {
+            if (width == 320) {
+                screen.onNodeWithContentDescription("停止生成").performClick()
+                awaitReply { it.status == Generation.Stopped }
+            } else {
+                tool(1, "north-bed")
+                awaitReply { it.toolCalls.singleOrNull()?.state == ToolCallState.Running }
+            }
+            var hasClosed = false
+            repeat(30) {
+                screen.mainClock.advanceTimeByFrame()
+                val shortShown = screen.onAllNodesWithTag("step-thought-preview:0", useUnmergedTree = true)
+                    .fetchSemanticsNodes().any { it.boundsInRoot.height > 0f }
+                full.assertDoesNotExist()
+                if (!shortShown) hasClosed = true
+                assertFalse("The closed thought must never flash back into view on frame $it", hasClosed && shortShown)
+            }
+            assertTrue("The old thinking preview closed", hasClosed)
+            preview.assertDoesNotExist()
+        } finally {
+            screen.mainClock.autoAdvance = true
+        }
+        savePreview("thought-${width}-closed")
+        header.performClick()
+        full.assertIsDisplayed()
+        field("thought:0", firstReading + moreReadings + tail).assertIsDisplayed()
+        header.performClick()
+        full.assertDoesNotExist()
+        preview.assertDoesNotExist()
+    }
+
+    @Test fun verticalDragStartingInThePreviewScrollsChatAndNewReasoningDoesNotStealTheReadingPosition() {
+        val prompt = (1..45).joinToString("\n") { "Sample bed $it: inspect the soil." }
+        startChat(prompt)
+        beginThought()
+        appendThought(moreReadings)
+        val list = screen.onNodeWithTag("message-timeline")
+        preview.assertIsDisplayed()
+        val beforeDrag = verticalRange(list).value()
+        preview.performTouchInput {
+            swipe(start = center.copy(y = height * .15f), end = center.copy(y = height * .85f), durationMillis = 550)
+        }
+        screen.waitForIdle()
+        val afterDrag = verticalRange(list).value()
+        assertTrue("Dragging the thought preview scrolls the main conversation ($beforeDrag → $afterDrag)",
+            afterDrag < beforeDrag)
+        appendThought("\nOne more sample arrives during reading.")
+        screen.waitForIdle()
+        assertEquals("A later preview update keeps the reader's chat position", afterDrag, verticalRange(list).value(), .001f)
     }
 
     @Test fun liveThoughtAndParallelToolStepsDiscloseOnlyTheCurrentRecordAndKeepManualAccess() {
@@ -148,7 +290,7 @@ class StreamStepDetailsTest : PlainChatFixture() {
             useUnmergedTree = true).assertIsDisplayed()
         screen.onNodeWithContentDescription(screen.activity.getString(R.string.turn_close_details)).performClick()
         screen.onNodeWithTag("steps-fold-control").performScrollTo().performClick()
-        screen.onNode(hasText(screen.activity.getString(R.string.turn_thinking)) and hasClickAction()).performScrollTo().performClick()
+        header.performScrollTo().performClick()
         field("thought:0", "Check each bed.").assertIsDisplayed()
         screen.onNode(hasTestTag("step-detail-divider") and hasAnyAncestor(hasTestTag("step-inline-detail:thought:0")),
             useUnmergedTree = true).assertIsDisplayed()

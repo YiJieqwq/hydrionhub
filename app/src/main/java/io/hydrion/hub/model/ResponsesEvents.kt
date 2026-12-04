@@ -146,7 +146,8 @@ private class ResponseParts(private val privacy: ToolRecordText, private val clo
         val summary = sortedMapOf<Int, StringBuilder>()
         var liveTime: LiveStepTime? = null
             private set
-        private var ended = false
+        var ended = false
+            private set
         var observedMs: Long? = null
             private set
 
@@ -196,7 +197,7 @@ private class ResponseParts(private val privacy: ToolRecordText, private val clo
                 if (thought.isNotEmpty()) thought.append("\n\n")
                 val start = thought.length
                 thought.append(detail)
-                steps += ReplyStep.Thought(index, body.length, start, thought.length, item.observedMs, item.liveTime)
+                steps += ReplyStep.Thought(index, body.length, start, thought.length, item.observedMs, item.liveTime, endObserved = item.ended && item.observedMs == null)
             }
             item.tool?.let {
                 steps += ReplyStep.Tool(index, item.observedMs, item.liveTime)

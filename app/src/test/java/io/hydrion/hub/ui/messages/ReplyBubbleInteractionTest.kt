@@ -127,6 +127,8 @@ class ReplyBubbleInteractionTest {
 
     private fun label(id: Int) = screen.activity.getString(id)
     private fun toolDetailToggle(slot: Int) = screen.onNodeWithTag("step-inline-toggle:tool:$slot", useUnmergedTree = true)
+    private fun thoughtDetailText(slot: Int, value: String) = screen.onNode(
+        hasAnyAncestor(hasTestTag("step-thought-full:$slot")) and hasText(value), useUnmergedTree = true)
     private fun horizontalEdges(tag: String) = screen.onNodeWithTag(tag).getUnclippedBoundsInRoot().let { it.left to it.right }
 
     private fun assertReplyCardEdges(tag: String = "message-thought") {
@@ -192,7 +194,11 @@ class ReplyBubbleInteractionTest {
         val dark = tone == MessageTone.Dark
         val fill = parseColor(if (dark) "#000000" else "#FAFAFB")
         val ink = parseColor(if (dark) "#B5CAD7" else "#202124")
+        val stepTitleInk = parseColor(if (dark) "#CCCCCC" else "#53565B")
         val thought = label(R.string.turn_thinking)
+        val thoughtHeader = hasTestTag("step-thought-header:0")
+        val summary = screen.onNode(hasAnyAncestor(thoughtHeader) and hasText(reply.thought), useUnmergedTree = true)
+        val thoughtBody = thoughtDetailText(0, reply.thought)
         val tool = "file_search"
         val position = screen.activity.getString(R.string.turn_tool_position, body.length)
         open(initial = usageChat(reply))
@@ -204,9 +210,10 @@ class ReplyBubbleInteractionTest {
             assertReplyCardEdges("message-tool-chain")
             assertTransparentSteps("message-thought", fill)
             assertTransparentSteps("message-tool-chain", fill)
-            assertEquals(ink, textInk(thought))
-            assertEquals(ink, textInk(tool))
-            val statusInk = if (dark) ink else Color(ink).copy(alpha = .65f).toArgb()
+            assertEquals(stepTitleInk, textInk(thought))
+            assertEquals(stepTitleInk, layoutOf(summary).layoutInput.style.color.toArgb())
+            assertEquals(stepTitleInk, textInk(tool))
+            val statusInk = if (dark) stepTitleInk else Color(stepTitleInk).copy(alpha = .65f).toArgb()
             assertEquals(statusInk, textInk(label(R.string.turn_tool_done)))
             val card = screen.onNodeWithTag("message-tool-chain").fetchSemanticsNode().boundsInWindow
             val second = screen.onNodeWithText("catalog_lookup", useUnmergedTree = true).onParent().fetchSemanticsNode().boundsInWindow
@@ -221,7 +228,7 @@ class ReplyBubbleInteractionTest {
             assertFalse(railAt((center - 9 * scale).roundToInt()))
         }
         checkCards()
-        screen.onNodeWithText(thought).performClick()
+        screen.onNode(thoughtHeader).assertHasClickAction().performClick()
         screen.onNodeWithText(tool).performClick()
         screen.onNodeWithText(position).assertIsDisplayed()
         screen.onNodeWithContentDescription(label(R.string.turn_close_details)).performClick()
@@ -229,25 +236,32 @@ class ReplyBubbleInteractionTest {
         toolDetailToggle(-1).performClick()
         checkCards()
         for ((tag, text) in listOf("message-thought" to reply.thought, "message-tool-chain" to "One public match.")) {
-            val detailInk = if (!dark) Color(ink).copy(alpha = .8f).toArgb()
-                else parseColor(if (tag == "message-thought") "#DCE2E5" else "#BFE5F6")
-            assertEquals(detailInk, textInk(text))
+            val detailInk = when {
+                tag == "message-thought" -> ink
+                dark -> parseColor("#BFE5F6")
+                else -> Color(ink).copy(alpha = .8f).toArgb()
+            }
+            val detailNode = if (tag == "message-thought") thoughtBody else screen.onNodeWithText(text, useUnmergedTree = true)
+            assertEquals(detailInk, layoutOf(detailNode).layoutInput.style.color.toArgb())
             val card = screen.onNodeWithTag(tag).fetchSemanticsNode().boundsInWindow
-            val detail = screen.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
+            val detail = detailNode.fetchSemanticsNode().boundsInWindow
             val pixels = snapshot(tag)
-            val right = (detail.right - card.left).roundToInt() - 1
+            val detailRight = if (tag == "message-thought") screen.onNodeWithTag("step-thought-full:0", useUnmergedTree = true)
+                .fetchSemanticsNode().boundsInWindow.right else detail.right
+            val right = (detailRight - card.left).roundToInt() - 1
             assertEquals("Expanded content edge", fill, pixels.getPixel(right, (detail.center.y - card.top).roundToInt()))
         }
         if (dark) {
             for (material in CardMaterial.entries) {
                 setStyle(style.copy(material = material))
                 checkCards()
-                assertEquals(parseColor("#DCE2E5"), textInk(reply.thought))
+                assertEquals(ink, layoutOf(thoughtBody).layoutInput.style.color.toArgb())
                 assertEquals(parseColor("#BFE5F6"), textInk("One public match."))
             }
         }
-        screen.onNodeWithText(thought).performClick()
-        screen.onNodeWithText(reply.thought).assertDoesNotExist()
+        screen.onNode(thoughtHeader).performClick()
+        thoughtBody.assertDoesNotExist()
+        summary.assertIsDisplayed()
         screen.onNodeWithText(position).assertDoesNotExist()
         checkCards()
         setStyle(style)
@@ -1115,7 +1129,9 @@ class ReplyBubbleInteractionTest {
             toolCalls = listOf(ReplyToolCall("file_search", ToolCallState.Completed, answer.text.length, result = "One public match.")))
         open(initial = usageChat(reply))
         fun button(text: String) = screen.onNode(hasText(text) and hasClickAction())
-        val thought = button(label(R.string.turn_thinking))
+        val thought = screen.onNodeWithTag("step-thought-header:0").assertHasClickAction()
+            .assert(hasText(label(R.string.turn_thinking)) and hasText(reply.thought))
+        val detail = thoughtDetailText(0, reply.thought)
         val tool = button("file_search")
         val summary = button("One public match.")
         // A software window capture can omit the RenderThread ripple even when the drawable is active.
@@ -1140,9 +1156,9 @@ class ReplyBubbleInteractionTest {
             setStyle(MessageStyle(tone = tone))
             summary.assertDoesNotExist()
             press(thought, "message-thought")
-            screen.onNodeWithText(reply.thought).assertIsDisplayed()
+            detail.assertIsDisplayed()
             press(thought, "message-thought", release = false)
-            screen.onNodeWithText(reply.thought).assertIsDisplayed()
+            detail.assertIsDisplayed()
             press(tool, "message-tool-chain")
             screen.onNodeWithTag("turn-action-sheet").assertIsDisplayed()
             screen.onNodeWithContentDescription(label(R.string.turn_close_details)).performClick()
@@ -1154,7 +1170,8 @@ class ReplyBubbleInteractionTest {
             press(toolDetailToggle(-1), "message-tool-chain")
             summary.assertDoesNotExist()
             press(thought, "message-thought")
-            screen.onNodeWithText(reply.thought).assertDoesNotExist()
+            detail.assertDoesNotExist()
+            thought.assert(hasText(reply.thought))
         }
 
         val copy = screen.onNodeWithContentDescription(label(R.string.turn_copy_reply))
@@ -1172,7 +1189,7 @@ class ReplyBubbleInteractionTest {
         screen.mainClock.advanceTimeBy(200)
         assertFalse("Keyboard focus must remain visible", resting.sameAs(snapshot("message-thought")))
         thought.performKeyInput { pressKey(Key.Enter) }
-        screen.onNodeWithText(reply.thought).assertIsDisplayed()
+        detail.assertIsDisplayed()
         tool.performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
         tool.performKeyInput { pressKey(Key.Enter) }
         screen.onNodeWithTag("turn-action-sheet").assertIsDisplayed()
@@ -1295,25 +1312,35 @@ class ReplyBubbleInteractionTest {
             }
         }
         // The four measured steps occupy 0, 750, 1250 and 2000 ms of the same 4000 ms scale.
-        val track = barColors(0, .5f).single()
-        val (ink, afterFirst) = barColors(1, .18f, .20f)
+        val zeroTrack = barColors(0, .05f, .50f, .95f)
+        assertEquals("Measured zero has no filled interval", 1, zeroTrack.distinct().size)
+        val (ink, track) = barColors(1, .18f, .20f)
+        assertEquals("Tool and thought share the same inactive track", zeroTrack.first(), track)
         assertNotEquals(track, ink)
-        assertEquals(track, afterFirst)
         assertEquals(listOf(track, ink, ink, track), barColors(2, .18f, .20f, .49f, .51f))
         assertEquals(listOf(track, ink, ink), barColors(3, .49f, .51f, .95f))
-        screen.onAllNodes(turn and hasTestTag("step-running-progress"), useUnmergedTree = true).assertCountEquals(0)
+        screen.onAllNodes(turn and (hasTestTag("step-thought-indeterminate") or hasTestTag("step-tool-indeterminate")),
+            useUnmergedTree = true).assertCountEquals(0)
         fun row(name: String) = screen.onNode(turn and hasText(name) and hasClickAction())
-        row("list_dir").assertTextEquals("list_dir", "0.8s")
-        row("read_file").assertTextEquals("read_file", "1.3s")
-        row("get_time_info").assertTextEquals("get_time_info", "2.0s")
+        for ((slot, seconds) in listOf("0.8s", "1.3s", "2.0s").withIndex()) {
+            row(tools[slot]).assertTextEquals(tools[slot])
+            val time = hasAnyAncestor(hasTestTag("step-tool-time:$slot"))
+            screen.onNode(turn and time and hasText(seconds), useUnmergedTree = true).assertExists()
+        }
         row("web_search").assertTextEquals("web_search", label(R.string.turn_tool_done))
+        screen.onNode(turn and hasTestTag("step-tool-time:3"), useUnmergedTree = true).assertDoesNotExist()
         val title = label(R.string.turn_thinking)
-        val thoughts = screen.onAllNodes(turn and hasText(title) and hasClickAction())
-        thoughts.assertCountEquals(2)
-        thoughts[0].assertTextEquals(title, "0.0s").performScrollTo().performClick()
-        screen.onNodeWithText(firstThought).assertIsDisplayed()
-        thoughts[0].assertTextEquals(title, "0.0s")
-        thoughts[1].assertTextEquals(title)
+        val first = screen.onNode(turn and hasTestTag("step-thought-header:0") and hasClickAction())
+        val last = screen.onNode(turn and hasTestTag("step-thought-header:1") and hasClickAction())
+        val measuredTime = hasAnyAncestor(hasTestTag("step-thought-time:0"))
+        first.assertTextEquals(title, "准备")
+        last.assertTextEquals(title, "复核")
+        screen.onNode(measuredTime and hasText("0.0s"), useUnmergedTree = true).assertExists()
+        screen.onNode(turn and hasTestTag("step-thought-time:1"), useUnmergedTree = true).assertDoesNotExist()
+        first.performScrollTo().performClick()
+        thoughtDetailText(0, firstThought).assertIsDisplayed()
+        first.assertTextEquals(title, "准备")
+        screen.onNode(measuredTime and hasText("0.0s"), useUnmergedTree = true).assertExists()
     }
 
     @Test @Config(qualifiers = "zh-rCN-w393dp-h842dp-night-xhdpi")
@@ -1376,20 +1403,24 @@ class ReplyBubbleInteractionTest {
         val vm = open(initial = fixture)
         screen.onNodeWithText("Chosen offline option").assertIsDisplayed()
             .assert(!hasAnyAncestor(hasTestTag("message-thought") or hasTestTag("message-tool-chain")))
-        val thought = screen.onNodeWithText(label(R.string.turn_thinking))
+        val thought = screen.onNodeWithTag("step-thought-header:0")
+            .assert(hasText(label(R.string.turn_thinking)) and hasText(reply.thought)).assertHasClickAction()
+        val detail = thoughtDetailText(0, reply.thought)
+        detail.assertDoesNotExist()
         thought.performClick()
-        screen.onNodeWithText(reply.thought).assertIsDisplayed()
+        detail.assertIsDisplayed()
         val search = screen.onNodeWithText("file_search")
         search.performClick()
         val recordedOffset = screen.activity.getString(R.string.turn_tool_position, 1)
         screen.onNodeWithText(recordedOffset).assertIsDisplayed()
         screen.onNodeWithContentDescription(label(R.string.turn_close_details)).performClick()
-        val topToBottom = listOf(reply.thought, "catalog_lookup", "🙂", "file_search", "Done",
-            label(R.string.turn_tool_position_unknown), "archived_lookup")
-            .map { screen.onNodeWithText(it).getUnclippedBoundsInRoot() }
+        val topToBottom = listOf(detail.getUnclippedBoundsInRoot()) + listOf(
+            "catalog_lookup", "🙂", "file_search", "Done", label(R.string.turn_tool_position_unknown), "archived_lookup"
+        ).map { screen.onNodeWithText(it).getUnclippedBoundsInRoot() }
         topToBottom.zipWithNext().forEach { (previous, next) -> assertTrue(previous.bottom <= next.top) }
         thought.performClick()
-        screen.onNodeWithText(reply.thought).assertDoesNotExist()
+        detail.assertDoesNotExist()
+        thought.assert(hasText(reply.thought))
         screen.onNodeWithText("archived_lookup").performClick()
         val sheet = hasAnyAncestor(hasTestTag("turn-action-sheet"))
         screen.onNode(sheet and hasText(label(R.string.turn_tool_incomplete)), useUnmergedTree = true).assertIsDisplayed()
@@ -1533,21 +1564,36 @@ class ReplyBubbleInteractionTest {
         }
         val session = openStreamingReply(repository, "Check the date")
         awaitHost { session.state.value.current.messages.last().thought.isNotBlank() }
-        val header = screen.onNode(hasText(label(R.string.turn_thinking)) and hasClickAction())
+        val header = screen.onNodeWithTag("step-thought-header:0")
+            .assert(hasText(label(R.string.turn_thinking))).assertHasClickAction()
         fun hasState(id: Int) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, label(id))
+        val preview = screen.onNodeWithTag("step-thought-preview:0", useUnmergedTree = true)
+        val full = screen.onNodeWithTag("step-thought-full:0", useUnmergedTree = true)
+        header.assert(hasState(R.string.turn_collapsed))
+        preview.assertIsDisplayed()
+        full.assertDoesNotExist()
+        val initialEdges = horizontalEdges("message-thought")
+        header.performClick()
         header.assert(hasState(R.string.turn_expanded))
+        full.assertIsDisplayed()
+        preview.assertDoesNotExist()
         val expanded = horizontalEdges("message-thought")
         header.performClick()
         header.assert(hasState(R.string.turn_collapsed))
-        val collapsed = horizontalEdges("message-thought")
+        preview.assertIsDisplayed()
+        full.assertDoesNotExist()
+        assertEquals(initialEdges, horizontalEdges("message-thought"))
         screen.runOnIdle { resumeStream.complete(Unit) }
         awaitHost { !session.state.value.isGenerating }
         screen.onNodeWithText("Monday.").assertIsDisplayed()
         header.assert(hasState(R.string.turn_collapsed))
+        header.assertTextEquals(label(R.string.turn_thinking), "Checked the date")
+        preview.assertDoesNotExist()
+        full.assertDoesNotExist()
         assertReplyCardEdges()
         assertEquals(horizontalEdges("message-assistant-body").second, expanded.second)
         assertEquals(horizontalEdges("message-thought"), expanded)
-        assertEquals(expanded, collapsed)
+        assertEquals(initialEdges, expanded)
     }
 
     private fun openStreamingReply(repository: GenerationRepository, prompt: String): ConversationSession {

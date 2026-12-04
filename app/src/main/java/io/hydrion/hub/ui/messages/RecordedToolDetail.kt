@@ -5,7 +5,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal sealed interface RecordedToolDetail {
-    class Shell(val command: String?, val directory: String?, val exit: Int?, val stdout: String?, val stderr: String?) : RecordedToolDetail
+    class Shell(val command: String?, val directory: String?, val exit: Int?, val stdout: String?, val stderr: String?,
+        val description: String?, val timeout: Pair<String, String>?, val plainOutput: String?) : RecordedToolDetail {
+        val hasChannelText get() = !stdout.isNullOrEmpty() || !stderr.isNullOrEmpty()
+    }
     class Search(val queries: List<String>, val summary: String?, val sources: List<RecordedSource>,
         val recordedEmpty: Boolean, val parameters: Map<String, String>) : RecordedToolDetail
 }
@@ -14,23 +17,45 @@ internal class RecordedSource(val title: String?, val url: String?, val snippet:
 
 private val searchNames = setOf("search_web", "web_search_call", "web_search", "web_search_preview", "builtin_search",
     "chat_search", "网络搜索 · 自定义搜索", "网络搜索 · 模型内置搜索")
+private val exitFields = setOf("exitCode", "exit_code", "return_code")
 
 /** Interpret the bounded, redacted display record only. Opaque older payloads keep their generic sheet. */
-internal fun ReplyToolCall.recordedDetail(): RecordedToolDetail? {
+internal fun ReplyToolCall.recordedDetail(chatCommand: Boolean = false): RecordedToolDetail? {
     if (name !in shellToolNames && name !in searchNames) return null
     val args = recordedObject(arguments)
     val output = recordedContainer(result)
-    if ((arguments != null && args == null) || (result != null && output == null)) return null
+    if (!chatCommand && ((arguments != null && args == null) || (result != null && output == null))) return null
     if (name in searchNames) return searchDetail(args, output)
-    if (output != null && output !is JSONObject) return null
+    if (!chatCommand && output != null && output !is JSONObject) return null
     val fields = output as? JSONObject
     val command = args?.text("command")
     val exit = fields?.recordedExitCode(name)
-    val stdout = (fields?.opt("stdout") as? String)?.takeIf { it.isNotEmpty() }
-    val stderr = (fields?.opt("stderr") as? String)?.takeIf { it.isNotEmpty() }
-    if (fields != null && exit == null && fields.opt("stdout") !is String && fields.opt("stderr") !is String) return null
-    if (command == null && exit == null && stdout == null && stderr == null) return null
-    return RecordedToolDetail.Shell(command, args?.text("cwd"), exit, stdout, stderr)
+    val stdout = fields?.opt("stdout") as? String
+    val stderr = fields?.opt("stderr") as? String
+    if (!chatCommand) {
+        if (fields != null && exit == null && stdout == null && stderr == null) return null
+        if (command == null && exit == null && stdout.isNullOrEmpty() && stderr.isNullOrEmpty()) return null
+    }
+    val plainOutput = if (chatCommand && stdout.isNullOrEmpty() && stderr.isNullOrEmpty()) {
+        val plain = fields?.opt("output") as? String
+        when {
+            plain != null -> plain
+            stdout != null || stderr != null -> null
+            fields == null || exit == null -> result
+            fields.keys().asSequence().any { it !in exitFields } -> result
+            else -> null
+        }
+    } else null
+    // Preserve the recorded timeout field and its units; different command tools accept different inputs.
+    val timeout = listOf("timeout_ms", "timeoutMs", "timeout").firstNotNullOfOrNull { key ->
+        when (val value = args?.opt(key)) {
+            is Number -> key to value.toString()
+            is String -> value.takeIf { it.isNotBlank() }?.let { key to it }
+            else -> null
+        }
+    }
+    return RecordedToolDetail.Shell(command, args?.text("cwd"), exit, stdout, stderr,
+        args?.text("description")?.trim(), timeout, plainOutput)
 }
 
 private fun searchDetail(args: JSONObject?, output: Any?): RecordedToolDetail.Search? {
