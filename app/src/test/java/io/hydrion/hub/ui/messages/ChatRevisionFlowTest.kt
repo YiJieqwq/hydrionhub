@@ -802,10 +802,11 @@ class ChatRevisionFlowTest {
         val command = JSONObject(requireNotNull(call.arguments)).getString("command")
         val recorded = requireNotNull(call.result)
         assertEquals(stdout, JSONObject(recorded).getString("stdout"))
-        val titleBounds = detail("Shell").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val titleBounds = detail(screen.activity.getString(R.string.turn_shell_detail_title)).assertIsDisplayed().getUnclippedBoundsInRoot()
         val exitBounds = detail("exit 0").assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue(exitBounds.left >= titleBounds.right && exitBounds.top < titleBounds.bottom)
-        detail("bash").assertIsDisplayed()
+        detail(screen.activity.getString(R.string.turn_shell_command)).assertIsDisplayed()
+        detail("bash").assertDoesNotExist()
         val styled = layout(detail(command).assert(!hasSetTextAction())).layoutInput.text
         assertEquals(command, styled.text)
         assertTrue(styled.spanStyles.any { command.substring(it.start, it.end) == "printf" })
@@ -858,7 +859,8 @@ class ChatRevisionFlowTest {
             assertRowIcon(name, row(name).assertIsDisplayed(), icon)
         }
         row("Shell").performScrollTo().performClick()
-        screen.onNode(hasAnyAncestor(hasTestTag("turn-action-sheet")) and hasText("Shell")).assertIsDisplayed()
+        screen.onNode(hasAnyAncestor(hasTestTag("command-sheet-header")) and
+            hasText(screen.activity.getString(R.string.turn_shell_detail_title)), useUnmergedTree = true).assertIsDisplayed()
     }
 
     // Compare the rendered leading glyph with the resource silhouette independently of its tint.

@@ -111,6 +111,9 @@
     <string name="turn_search_title">Search web: %1$s</string>
     <string name="turn_shell_exit" translatable="false">exit %1$s</string>
     <string name="turn_shell_name" translatable="false">Shell</string>
+    <string name="turn_shell_detail_title">Run command</string>
+    <string name="turn_shell_command">Command</string>
+    <string name="turn_shell_copy_command">Copy command</string>
     <string name="turn_shell_directory">Working directory</string>
     <string name="turn_search_query">Query</string>
     <string name="turn_search_summary">Summary</string>

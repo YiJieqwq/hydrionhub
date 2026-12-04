@@ -1,9 +1,11 @@
 package io.hydrion.hub.ui.messages
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -14,6 +16,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -21,11 +26,14 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import io.hydrion.hub.R
 import io.hydrion.hub.model.ReplyToolCall
+import io.hydrion.hub.ui.theme.HubShapes
+import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Composable
@@ -39,8 +47,11 @@ internal fun ShellExitLabel(code: Int) {
 internal fun RecordedToolSheet(name: String, status: String, position: String?, call: ReplyToolCall, chatCommand: Boolean, close: () -> Unit) {
     val display = remember(chatCommand, call) { if (chatCommand) call.displayCopy() else call }
     val detail = remember(chatCommand, display.name, display.arguments, display.result) { display.recordedDetail(chatCommand) }
+    if (chatCommand && detail is RecordedToolDetail.Shell) {
+        CommandRecordSheet(detail, display, status, position, close)
+        return
+    }
     var showRecord by rememberSaveable(name, call.slot) { mutableStateOf(false) }
-    var showStderr by rememberSaveable(name, call.slot) { mutableStateOf(false) }
     val insets = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)
     TurnActionSheet(close) {
         if (detail == null) {
@@ -58,20 +69,15 @@ internal fun RecordedToolSheet(name: String, status: String, position: String?, 
         } else LazyColumn(Modifier.fillMaxWidth(), contentPadding = insets, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             when (detail) {
                 is RecordedToolDetail.Shell -> {
-                    item { RecordHeader(detail.description.takeIf { chatCommand } ?: stringResource(R.string.turn_shell_name), detail.exit, close) }
-                    if (chatCommand) {
-                        item { CommandInput(detail, display.arguments) }
-                        item { CommandOutput(detail, showStderr) { showStderr = it } }
-                    } else {
-                        detail.command?.let { command -> item {
-                            SelectionContainer { CodeBlock(MarkdownBlock.Code("bash", command), "", chat = true, code = bashText(command)) }
-                        } }
-                        detail.directory?.let { item { RecordField(stringResource(R.string.turn_shell_directory), it) } }
-                        detail.stdout?.takeIf { it.isNotEmpty() }?.let { item { SelectionContainer { CodeBlock(MarkdownBlock.Code("stdout", it), "", chat = true) } } }
-                        detail.stderr?.takeIf { it.isNotEmpty() }?.let { item {
-                            SelectionContainer { CodeBlock(MarkdownBlock.Code("stderr", it), "", chat = true, labelColor = MaterialTheme.colorScheme.error) }
-                        } }
-                    }
+                    item { RecordHeader(stringResource(R.string.turn_shell_name), detail.exit, close) }
+                    detail.command?.let { command -> item {
+                        SelectionContainer { CodeBlock(MarkdownBlock.Code("bash", command), "", chat = true, code = bashText(command)) }
+                    } }
+                    detail.directory?.let { item { RecordField(stringResource(R.string.turn_shell_directory), it) } }
+                    detail.stdout?.takeIf { it.isNotEmpty() }?.let { item { SelectionContainer { CodeBlock(MarkdownBlock.Code("stdout", it), "", chat = true) } } }
+                    detail.stderr?.takeIf { it.isNotEmpty() }?.let { item {
+                        SelectionContainer { CodeBlock(MarkdownBlock.Code("stderr", it), "", chat = true, labelColor = MaterialTheme.colorScheme.error) }
+                    } }
                 }
                 is RecordedToolDetail.Search -> {
                     item { RecordHeader(stringResource(R.string.chat_tools_web), null, close) }
@@ -107,12 +113,65 @@ internal fun RecordedToolSheet(name: String, status: String, position: String?, 
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RecordHeader(title: String, exit: Int?, close: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+private fun CommandRecordSheet(record: RecordedToolDetail.Shell, display: ReplyToolCall, status: String,
+    position: String?, close: () -> Unit) {
+    val sheet = rememberBottomSheetState(initialValue = SheetValue.Hidden)
+    val scope = rememberCoroutineScope()
+    var showStderr by rememberSaveable(display.name, display.slot) { mutableStateOf(false) }
+    var showRecord by rememberSaveable(display.name, display.slot) { mutableStateOf(false) }
+    val handleHeight = 30.dp
+    ModalBottomSheet(onDismissRequest = close, sheetState = sheet, modifier = Modifier.testTag("turn-action-sheet"),
+        shape = HubShapes.Sheet, containerColor = MaterialTheme.colorScheme.surface,
+        dragHandle = {
+            Box(Modifier.height(handleHeight).width(48.dp).testTag("command-sheet-handle"), contentAlignment = Alignment.Center) {
+                Spacer(Modifier.size(32.dp, 4.dp)
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .12f), CircleShape))
+            }
+        }) {
+        // Bound the content, leaving the platform sheet its full window for drag anchors and insets.
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val limit = ((maxHeight + handleHeight) * .9f - handleHeight).coerceAtLeast(0.dp)
+            val density = LocalDensity.current
+            var largestHeight by remember(constraints.maxWidth, constraints.maxHeight, density) { mutableIntStateOf(0) }
+            // When a shorter output tab is selected, keep the already measured upper drag anchor.
+            val minimum = with(density) { largestHeight.toDp() }.coerceAtMost(limit)
+            Column(Modifier.fillMaxWidth().heightIn(min = minimum, max = limit)
+                .onSizeChanged { if (it.height > largestHeight) largestHeight = it.height }) {
+                RecordHeader(stringResource(R.string.turn_shell_detail_title), record.exit,
+                    close = { scope.launch {
+                        sheet.hide()
+                        if (!sheet.isVisible) close()
+                    } },
+                    modifier = Modifier.fillMaxWidth().testTag("command-sheet-header").padding(start = 20.dp, end = 12.dp),
+                    maxLines = 1)
+                LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().testTag("command-sheet-list"),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    item { CommandInput(record, display.arguments) }
+                    item { CommandOutput(record, showStderr) { showStderr = it } }
+                    item { RecordField(stringResource(R.string.turn_tool_status), status) }
+                    position?.let { item { RecordField(stringResource(R.string.turn_tool_offset_label), it) } }
+                    item { TextButton(onClick = { showRecord = !showRecord }) {
+                        Text(stringResource(if (showRecord) R.string.turn_hide_record else R.string.turn_show_record))
+                    } }
+                    if (showRecord) item { SelectionContainer {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { RawRecord(display) }
+                    } }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecordHeader(title: String, exit: Int?, close: () -> Unit, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         SelectionContainer(Modifier.weight(1f)) {
             Text(title, Modifier.semantics { heading() }, fontSize = 15.sp, lineHeight = 18.sp,
-                letterSpacing = 0.sp, fontWeight = LocalChatStrongWeight.current ?: FontWeight.Medium)
+                letterSpacing = 0.sp, fontWeight = LocalChatStrongWeight.current ?: FontWeight.Medium,
+                maxLines = maxLines, overflow = if (maxLines == 1) TextOverflow.Ellipsis else TextOverflow.Clip)
         }
         exit?.let { ShellExitLabel(it) }
         IconButton(onClick = close) { Icon(Icons.Outlined.Close, stringResource(R.string.turn_close_details)) }

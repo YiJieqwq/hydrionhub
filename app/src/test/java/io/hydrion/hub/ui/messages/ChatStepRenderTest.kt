@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -93,20 +94,21 @@ class ChatStepRenderTest : PlainChatFixture() {
         frame("zh-393-single-request").recycle()
     }
 
-    private fun openChat(chat: Conversation) {
+    private fun openChat(chat: Conversation, draft: String? = null) {
         val app = isolatedApp()
         val store = ThreadChatStore(AppRestoreStore.current(app).threads(app.filesDir))
         assertTrue(store.write(HistoryChanges().full(SavedWorkspace(history = listOf(chat),
+            drafts = draft?.let { mapOf(chat.id to Draft(text = it)) }.orEmpty(),
             lastThreads = mapOf(chat.assistantId to chat.id)))))
         val vm = attach(app, null, ResponsesTransport { error("Rendering saved records must stay offline") })
         screen.runOnIdle { vm.openConversation(chat.id) }
     }
 
-    private fun openShells(calls: List<ReplyToolCall>) {
+    private fun openShells(calls: List<ReplyToolCall>, draft: String? = null) {
         val question = Message(role = Role.User, text = "Read the recorded greenhouse samples.")
         val reply = Message(role = Role.Assistant, replyTo = question.id, text = "The sample record is ready.",
             toolCalls = calls, replySteps = calls.map { ReplyStep.Tool(requireNotNull(it.slot), 800) })
-        openChat(Conversation(title = "Sample journal", messages = listOf(question, reply)))
+        openChat(Conversation(title = "Sample journal", messages = listOf(question, reply)), draft)
     }
 
     private fun shell(slot: Int, title: String, command: String, output: String) =
@@ -125,6 +127,114 @@ class ChatStepRenderTest : PlainChatFixture() {
         val list = screen.onNode(hasAnyAncestor(hasTestTag("turn-action-sheet")) and SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex),
             useUnmergedTree = true)
         list.performScrollToNode(hasTestTag(tag))
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w393dp-h851dp-night-xhdpi")
+    fun longToolSheetExpandsBeforeScrollingItsOutputAndReturnsToTheDraft() {
+        val title = "Collect sample readings"
+        val draft = "Check the next bed tomorrow."
+        val out = (1..90).joinToString("\n") { "North bed sample $it" }
+        val err = "One probe needs calibration."
+        val result = JSONObject().put("exitCode", 0).put("stdout", out).put("stderr", err).toString()
+        openShells(listOf(shell(0, title, "fixture-read --local", result)), draft = draft)
+        val editor = screen.onNodeWithContentDescription("消息输入框")
+        editor.assert(hasText(draft))
+        frame("command-sheet-chat").recycle()
+        openShellRecord(title)
+
+        val surface = screen.onNodeWithTag("turn-action-sheet", useUnmergedTree = true)
+        val root = screen.onNode(isRoot() and hasAnyDescendant(hasTestTag("turn-action-sheet")), useUnmergedTree = true)
+        val window = root.fetchSemanticsNode().boundsInWindow
+        val handle = screen.onNodeWithTag("command-sheet-handle", useUnmergedTree = true)
+        // The Material caller modifier is outside draggableAnchors. The placed handle is at the visible top.
+        fun sheet() = window.copy(top = handle.fetchSemanticsNode().boundsInWindow.top)
+        val half = sheet()
+        frame("command-sheet-half").recycle()
+        val dp = screen.density.density
+        assertTrue("Long content starts in the lower half: $half in $window",
+            half.height in window.height * .45f..(window.height / 2 + dp))
+        val body = screen.onNodeWithTag("command-sheet-list", useUnmergedTree = true)
+        fun bodyOffset() = body.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+        fun fixedHeaderTop() = screen.onNodeWithTag("command-sheet-header", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInWindow.top
+        val initialOffset = bodyOffset()
+        val headerInset = fixedHeaderTop() - half.top
+        val visibleText = sheetText("shell-output", out).assertIsDisplayed().fetchSemanticsNode().boundsInWindow.intersect(half)
+        val at = Offset(visibleText.center.x, visibleText.bottom - 8 * dp) - window.topLeft
+        assertTrue("Physical gesture starts in visible stdout", visibleText.contains(at + window.topLeft))
+        fun moveUp(px: Float) {
+            root.performTouchInput { moveTo(at - Offset(0f, px), delayMillis = 120) }
+            screen.waitForIdle()
+        }
+
+        root.performTouchInput { down(at) }
+        try {
+            moveUp(half.height * .23f)
+            val middle = sheet()
+            assertTrue("The same held pointer first raises the sheet: $middle from $half",
+                middle.top < half.top - 12 * dp && middle.height < window.height * .81f)
+            assertEquals("No list motion while the surface is rising", initialOffset, bodyOffset(), .0001f)
+            assertEquals("The fixed heading follows the surface", headerInset, fixedHeaderTop() - middle.top, 2 * dp)
+
+            val expansionDrag = window.height * .43f
+            moveUp(expansionDrag)
+            val upper = sheet()
+            assertTrue("Upper stop uses about 90%: $upper in $window",
+                upper.height in window.height * .85f..window.height * .92f)
+            frame("command-sheet-expanded").recycle()
+            val upperOffset = bodyOffset()
+            val textNode = sheetText("shell-output", out)
+            val beforeText = textNode.getUnclippedBoundsInRoot().top
+            moveUp(expansionDrag + window.height * .26f)
+            assertEquals("Further upward movement leaves the sheet at the upper stop", upper.top, sheet().top, 2 * dp)
+            assertTrue("The inner list takes the rest of the same drag", bodyOffset() > upperOffset)
+            assertTrue("The recorded stdout itself scrolls", textNode.getUnclippedBoundsInRoot().top < beforeText - 24.dp)
+            assertEquals("Reading output keeps the header fixed", headerInset, fixedHeaderTop() - upper.top, 2 * dp)
+            frame("command-sheet-scrolled").recycle()
+        } finally {
+            root.performTouchInput { advanceEventTime(180); up() }
+            screen.waitForIdle()
+        }
+        screen.onNodeWithContentDescription(screen.activity.getString(R.string.turn_close_details))
+            .assertIsDisplayed().performTouchInput { click(center) }
+        surface.assertDoesNotExist()
+        editor.assert(hasText(draft))
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w393dp-h1024dp-night-xhdpi")
+    fun shortToolSheetUsesItsNaturalHeightAndTheHandleClosesIt() {
+        val title = "Read one sample"
+        val draft = "Keep this draft."
+        openShells(listOf(shell(0, title, "fixture-one", "Recorded one sample.")), draft = draft)
+        openShellRecord(title)
+        val surface = screen.onNodeWithTag("turn-action-sheet", useUnmergedTree = true)
+        val root = screen.onNode(isRoot() and hasAnyDescendant(hasTestTag("turn-action-sheet")), useUnmergedTree = true)
+        val window = root.fetchSemanticsNode().boundsInWindow
+        val grip = screen.onNodeWithTag("command-sheet-handle", useUnmergedTree = true)
+        fun visibleHeight() = window.bottom - grip.fetchSemanticsNode().boundsInWindow.top
+        val short = window.copy(top = grip.fetchSemanticsNode().boundsInWindow.top)
+        frame("command-sheet-short").recycle()
+        val dp = screen.density.density
+        assertTrue("Short content should leave room below the half-height limit: $short in $window",
+            short.height > 0 && short.height < window.height / 2 - 8 * dp)
+        sheetText("shell-output", "Recorded one sample.").assertIsDisplayed()
+        fun handleCenter() = grip.assertIsDisplayed().fetchSemanticsNode().boundsInWindow.center - window.topLeft
+        val start = handleCenter()
+        root.performTouchInput {
+            down(start)
+            moveTo(start - Offset(0f, short.height * .25f), 250)
+        }
+        try {
+            assertEquals("A short record cannot be stretched by pulling the handle",
+                short.height, visibleHeight(), 2 * dp)
+        } finally {
+            root.performTouchInput { advanceEventTime(180); up() }
+        }
+        screen.waitForIdle()
+        val closing = handleCenter()
+        root.performTouchInput { swipe(closing, closing + Offset(0f, short.height * .75f), durationMillis = 160) }
+        surface.assertDoesNotExist()
+        screen.onNodeWithContentDescription("消息输入框").assert(hasText(draft))
     }
 
     @Test @Config(qualifiers = "en-rUS-w320dp-h851dp-night-xhdpi")
@@ -150,6 +260,13 @@ class ChatStepRenderTest : PlainChatFixture() {
 
         openShellRecord(title)
         sheetText("shell-input", command).assertExists()
+        val clipboard = screen.activity.getSystemService(android.content.ClipboardManager::class.java)
+        fun copyAndRead(label: Int, expected: String) {
+            screen.onNodeWithContentDescription(screen.activity.getString(label))
+                .performScrollTo().assertIsDisplayed().performTouchInput { click(center) }
+            screen.runOnIdle { assertEquals(expected, clipboard.primaryClip?.getItemAt(0)?.text?.toString()) }
+        }
+        copyAndRead(R.string.turn_shell_copy_command, command)
         scrollSheetTo("shell-channel:stdout")
         val stdout = screen.onNodeWithTag("shell-channel:stdout")
         val stderr = screen.onNodeWithTag("shell-channel:stderr")
@@ -158,11 +275,13 @@ class ChatStepRenderTest : PlainChatFixture() {
         sheetText("shell-output", out).assertExists()
         sheetText("shell-output", err).assertDoesNotExist()
         frame("shell-320-stdout").recycle()
+        copyAndRead(R.string.turn_shell_copy_output, out)
         stderr.performScrollTo().performClick().assertIsSelected()
         stdout.assertIsNotSelected()
         sheetText("shell-output", err).assertIsDisplayed()
         sheetText("shell-output", out).assertDoesNotExist()
         frame("shell-320-stderr").recycle()
+        copyAndRead(R.string.turn_shell_copy_output, err)
         stdout.performScrollTo().performClick()
         sheetText("shell-output", out).assertExists()
     }

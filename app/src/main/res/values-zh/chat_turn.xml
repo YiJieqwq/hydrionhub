@@ -106,6 +106,9 @@
     <string name="turn_shell_title">Shell：%1$s</string>
     <string name="turn_search_title">联网搜索：%1$s</string>
     <string name="turn_shell_directory">工作目录</string>
+    <string name="turn_shell_detail_title">运行命令</string>
+    <string name="turn_shell_command">命令</string>
+    <string name="turn_shell_copy_command">复制命令</string>
     <string name="turn_search_query">查询</string>
     <string name="turn_search_summary">摘要</string>
     <string name="turn_search_sources">来源</string>
