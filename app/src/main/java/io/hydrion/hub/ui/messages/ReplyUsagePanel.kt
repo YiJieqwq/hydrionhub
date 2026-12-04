@@ -1,7 +1,9 @@
 package io.hydrion.hub.ui.messages
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -13,14 +15,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.hydrion.hub.R
@@ -41,6 +47,7 @@ internal fun ReplyUsagePanel(usage: ReplyUsageReading) {
     val dark = scheme.surface.luminance() < .5f
     val inputColor = if (dark) Color(0xFFACC8F9) else Color(0xFF415E92)
     val outputColor = if (dark) Color(0xFFE2B6E8) else Color(0xFF885292)
+    val secondary = scheme.onSurface.copy(alpha = .3f)
     val unrecorded = stringResource(R.string.thread_not_recorded)
     val config = LocalConfiguration.current
     Surface(modifier = Modifier.testTag("turn-usage-panel"), shape = HubShapes.Small,
@@ -50,7 +57,6 @@ internal fun ReplyUsagePanel(usage: ReplyUsageReading) {
             .verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 11.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             UsageValue(R.string.turn_total, count(usage.total), strong = true)
-            usage.inputShareOfTotal?.let { UsageBar(it, inputColor, outputColor, "usage-total-bar") }
             val measured = usage.windowUsed
             val context = if (usage.input.total == null && usage.window == null) unrecorded else {
                 val ratio = stringResource(R.string.context_used_of,
@@ -59,13 +65,14 @@ internal fun ReplyUsagePanel(usage: ReplyUsageReading) {
                 if (measured == null) ratio else stringResource(R.string.context_used_share, ratio, replyUsagePercent(measured))
             }
             UsageValue(R.string.thread_context, context)
-            usage.windowUsed?.let { UsageBar(it, inputColor, scheme.surfaceVariant, "usage-window-bar") }
 
-            UsageBreakdown(R.string.turn_input, usage.input, R.string.turn_cached, R.string.turn_uncached,
-                inputColor, "usage-input-bar")
-            UsageBreakdown(R.string.turn_output, usage.output, R.string.turn_reasoning,
+            UsageValue(R.string.turn_input, count(usage.input.total), strong = true)
+            usage.input.fraction?.let { InputCacheBar(it, inputColor, secondary) }
+            UsageBreakdown(usage.input, R.string.turn_cached, R.string.turn_uncached, inputColor, secondary)
+            UsageValue(R.string.turn_output, count(usage.output.total), strong = true)
+            UsageBreakdown(usage.output, R.string.turn_reasoning,
                 if (usage.textOnly) R.string.turn_usage_reply_text else R.string.turn_usage_other_output,
-                outputColor, "usage-output-bar")
+                outputColor, secondary)
 
             HorizontalDivider(Modifier.padding(vertical = 2.dp), color = scheme.outlineVariant)
             UsageValue(R.string.turn_elapsed, usage.durationMs?.let { localizedDuration(it) } ?: unrecorded)
@@ -76,22 +83,32 @@ internal fun ReplyUsagePanel(usage: ReplyUsageReading) {
 }
 
 @Composable
-private fun count(value: Long?) = value?.let { formatBriefTokenCount(it) } ?: stringResource(R.string.context_usage_not_reported)
+private fun count(value: Long?) = value?.toString() ?: stringResource(R.string.context_usage_not_reported)
 
 @Composable
-private fun UsageBreakdown(label: Int, partition: UsagePartition, firstLabel: Int, secondLabel: Int,
-    color: Color, barTag: String) {
-    val secondary = MaterialTheme.colorScheme.onSurface.copy(alpha = .3f)
-    UsageValue(label, count(partition.total), strong = true)
-    partition.fraction?.let { UsageBar(it, color, secondary, barTag) }
+private fun UsageBreakdown(partition: UsagePartition, firstLabel: Int, secondLabel: Int,
+    color: Color, secondary: Color) {
     UsageValue(firstLabel, count(partition.subset), dot = color, share = partition.fraction)
     UsageValue(secondLabel, count(partition.remainder), dot = secondary, share = partition.fraction?.let { 1.0 - it })
 }
 
 @Composable
-private fun UsageBar(fraction: Double, first: Color, rest: Color, tag: String) {
-    Box(Modifier.fillMaxWidth().height(4.dp).testTag(tag).clip(CircleShape).background(rest)) {
-        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0.0, 1.0).toFloat()).background(first))
+private fun InputCacheBar(hitFraction: Double, hitColor: Color, missColor: Color) {
+    val label = stringResource(R.string.turn_cached)
+    Canvas(Modifier.fillMaxWidth().height(8.dp).testTag("usage-input-bar")
+        .progressSemantics(hitFraction.toFloat()).semantics { contentDescription = label }) {
+        // Reserve the gap from the whole track so the two painted lengths keep their ratio.
+        val gap = minOf(2.dp.toPx(), (size.width * minOf(hitFraction, 1.0 - hitFraction)).toFloat())
+        val available = size.width - gap
+        fun segment(fraction: Double, color: Color, atStart: Boolean) {
+            val width = (available * fraction).toFloat()
+            if (width <= 0f) return
+            val left = if (atStart == (layoutDirection == LayoutDirection.Ltr)) 0f else size.width - width
+            drawRoundRect(color, topLeft = Offset(left, 0f), size = Size(width, size.height),
+                cornerRadius = CornerRadius(minOf(width, size.height) / 2f))
+        }
+        segment(hitFraction, hitColor, atStart = true)
+        segment(1.0 - hitFraction, missColor, atStart = false)
     }
 }
 

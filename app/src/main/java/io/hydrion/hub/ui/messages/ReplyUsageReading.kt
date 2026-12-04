@@ -16,12 +16,6 @@ internal data class ReplyUsageReading(
     val window: Int?, val textOnly: Boolean, val durationMs: Long?, val firstResponseMs: Long?,
     val tokensPerSecond: Double?,
 ) {
-    val inputShareOfTotal: Double? get() {
-        val inputCount = input.total ?: return null
-        val outputCount = output.total ?: return null
-        return total?.takeIf { it > 0 && inputCount <= it && it - inputCount == outputCount }
-            ?.let { inputCount.toDouble() / it }
-    }
     val windowUsed: Double? get() = window?.let { input.total?.toDouble()?.div(it) }
 }
 

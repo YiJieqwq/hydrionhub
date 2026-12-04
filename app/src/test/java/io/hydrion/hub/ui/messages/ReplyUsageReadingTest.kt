@@ -12,7 +12,6 @@ class ReplyUsageReadingTest {
             parameters = mapOf("context_window_tokens" to "200"),
             usage = TokenUsage(inputTokens = 80, outputTokens = 20, cachedInputTokens = 20, reasoningTokens = 4))))
         assertEquals(100L, reading.total)
-        assertEquals(.8, reading.inputShareOfTotal!!, 1e-9)
         assertEquals(.4, reading.windowUsed!!, 1e-9)
         assertEquals(60L, reading.input.remainder)
         assertEquals(16L, reading.output.remainder)
@@ -23,7 +22,7 @@ class ReplyUsageReadingTest {
         assertNull(UsagePartition(10, null).remainder)
         assertNull(UsagePartition(2, 3).remainder)
         val mismatch = requireNotNull(replyUsageReading(reply.copy(usage = TokenUsage(8, 9, totalTokens = 100))))
-        assertNull(mismatch.inputShareOfTotal)
+        assertEquals(100L, mismatch.total)
         assertNull(mismatch.windowUsed)
         val unknownLimit = requireNotNull(replyUsageReading(reply.copy(
             parameters = mapOf("context_window_tokens" to "128000"), usage = TokenUsage(inputTokens = 2))))

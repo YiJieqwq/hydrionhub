@@ -4,14 +4,17 @@ import android.graphics.Bitmap
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import io.hydrion.hub.R
 import io.hydrion.hub.model.*
 import io.hydrion.hub.provider.CONTEXT_WINDOW_PARAMETER
 import io.hydrion.hub.timeline.PlainChatFixture
 import java.io.File
+import kotlin.math.roundToInt
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -25,6 +28,12 @@ class ChatStepRenderTest : PlainChatFixture() {
 
     @Test @Config(qualifiers = "en-rUS-w393dp-h851dp-night-xhdpi")
     fun englishChatStepsAndAnchoredUsage() = inspectChat(chinese = false)
+
+    @Test @Config(qualifiers = "en-rUS-w320dp-h851dp-night-xhdpi")
+    fun englishNarrowChatStepsAndAnchoredUsage() = inspectChat(chinese = false)
+
+    @Test @Config(qualifiers = "zh-rCN-w393dp-h851dp-night-xhdpi")
+    fun chineseChatStepsAndAnchoredUsage() = inspectChat(chinese = true)
 
     @Test @Config(qualifiers = "zh-rCN-w320dp-h851dp-night-xhdpi")
     fun chineseNarrowChatStepsAndAnchoredUsage() = inspectChat(chinese = true)
@@ -63,8 +72,8 @@ class ChatStepRenderTest : PlainChatFixture() {
         val vm = attach(app, null, ResponsesTransport { error("Rendering saved records must stay offline") })
         screen.runOnIdle { vm.openConversation(chat.id) }
 
-        val locale = if (chinese) "zh-320" else "en-393"
         val resources = screen.activity.resources
+        val locale = local("en-", "zh-") + resources.configuration.screenWidthDp
         fun text(value: String) = screen.onNodeWithText(value, useUnmergedTree = true)
         val hint = resources.getString(R.string.chat_message_hint, LocalAssistant.Default.name)
         val thoughtLabel = resources.getString(R.string.turn_thinking)
@@ -95,14 +104,29 @@ class ChatStepRenderTest : PlainChatFixture() {
             val usage = screen.onNodeWithTag("turn-usage-button").assertIsDisplayed()
             usage.performClick()
             screen.onNodeWithTag("turn-usage-panel").assertIsDisplayed()
-            screen.onNodeWithTag("usage-window-bar", useUnmergedTree = true).assertIsDisplayed()
-            text(resources.getString(R.string.turn_input)).assertIsDisplayed()
-            text("176").assertIsDisplayed()
             val insideUsage = hasAnyAncestor(hasTestTag("turn-usage-panel"))
-            for (value in listOf(resources.getString(R.string.turn_millis, 750),
-                resources.getString(R.string.turn_tps_value, 64.0), resources.getString(R.string.thread_not_recorded))) {
-                screen.onNode(insideUsage and hasText(value), useUnmergedTree = true).assertIsDisplayed()
+            val progress = screen.onNode(insideUsage and SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo),
+                useUnmergedTree = true).assertIsDisplayed().assert(hasTestTag("usage-input-bar"))
+            val range = progress.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo]
+            assertEquals(0f..1f, range.range)
+            assertEquals(32f / 176f, range.current, 0.00001f)
+
+            fun usageRow(label: Int, vararg values: String) {
+                val row = screen.onNode(insideUsage and hasText(resources.getString(label))).assertIsDisplayed()
+                values.forEach { value -> row.assert(hasText(value)) }
             }
+            val window = resources.getString(R.string.context_used_of, "176", "1024")
+            usageRow(R.string.turn_total, "224")
+            usageRow(R.string.thread_context, resources.getString(R.string.context_used_share, window, "17.2%"))
+            usageRow(R.string.turn_input, "176")
+            usageRow(R.string.turn_cached, "32", "18.2%")
+            usageRow(R.string.turn_uncached, "144", "81.8%")
+            usageRow(R.string.turn_output, "48")
+            usageRow(R.string.turn_reasoning, "8", "16.7%")
+            usageRow(R.string.turn_usage_other_output, "40", "83.3%")
+            usageRow(R.string.turn_elapsed, resources.getString(R.string.turn_millis, 750))
+            usageRow(R.string.turn_tps, resources.getString(R.string.turn_tps_value, 64.0))
+            usageRow(R.string.turn_first_response, resources.getString(R.string.thread_not_recorded))
             val popupFrame = frame("$locale-usage")
             try {
                 // Sample the actual composited screen, including the distinct Popup window.
@@ -113,6 +137,7 @@ class ChatStepRenderTest : PlainChatFixture() {
                     android.graphics.Rect(params.x, params.y, params.x + popup.width, params.y + popup.height)
                 }
                 assertTrue("Usage popup is on screen", bounds.intersect(0, 0, popupFrame.width, popupFrame.height))
+                checkCacheBarPixels(progress, popupFrame, bounds)
                 var changed = 0
                 for (y in bounds.top until bounds.bottom step 4) {
                     for (x in bounds.left until bounds.right step 4) {
@@ -122,6 +147,38 @@ class ChatStepRenderTest : PlainChatFixture() {
                 assertTrue("Usage popup must be painted over the chat", changed > bounds.width() * bounds.height() / 400)
             } finally { popupFrame.recycle() }
         } finally { chatFrame.recycle() }
+    }
+
+    private fun checkCacheBarPixels(bar: SemanticsNodeInteraction, frame: Bitmap, popup: android.graphics.Rect) {
+        val box = bar.fetchSemanticsNode().boundsInRoot
+        val width = box.width.roundToInt()
+        val height = box.height.roundToInt()
+        val left = popup.left + box.left.roundToInt()
+        val top = popup.top + box.top.roundToInt()
+        fun pixel(x: Int, y: Int) = frame.getPixel(left + x, top + y)
+        assertEquals(with(screen.density) { 8.dp.roundToPx() }, height)
+        val gap = with(screen.density) { 2.dp.roundToPx() }
+        val mid = height / 2
+        val panel = pixel(-gap, mid)
+        val hit = pixel(width / 12, mid)
+        val miss = pixel(width / 2, mid)
+        assertEquals("Cache hits use the blue legend color", 0xffacc8f9.toInt(), hit)
+        assertNotEquals("Cache misses have their own fill", hit, miss)
+        assertNotEquals("The miss segment is painted above the panel", panel, miss)
+
+        val lastHit = (0 until width / 2).last { pixel(it, mid) == hit }
+        val firstMiss = (0..width / 2).first { pixel(it, mid) == miss }
+        val uncovered = (lastHit + 1 until firstMiss).count { pixel(it, mid) == panel }
+        // Fractional endpoints can antialias one pixel of the exposed gap.
+        assertTrue("Expected a ${gap}px panel-colored gap; found $uncovered", uncovered in gap - 1..gap)
+        assertEquals("Two ends meet around the measured cache ratio",
+            width * (32f / 176f), (lastHit + firstMiss) / 2f, 2f)
+        for (y in listOf(0, height - 1)) {
+            assertEquals("Hit cap curves back from the gap", panel, pixel(lastHit - 1, y))
+            assertEquals("Miss cap curves back from the gap", panel, pixel(firstMiss + 1, y))
+            assertEquals("Hit segment fills the full height", hit, pixel(width / 12, y))
+            assertEquals("Miss segment fills the full height", miss, pixel(width / 2, y))
+        }
     }
 
     private fun frame(name: String): Bitmap {

@@ -868,6 +868,64 @@ class ReplyBubbleInteractionTest {
             R.string.turn_first_response to label(R.string.thread_not_recorded), R.string.turn_elapsed to "0 ms")
     }
 
+    @Test fun zeroTotalInputShowsBothZeroCountsWithoutACachePercentage() {
+        open(initial = usageChat(answer.copy(usage = TokenUsage(inputTokens = 0, cachedInputTokens = 0, outputTokens = 12))))
+        screen.onNodeWithTag("turn-usage-button").performClick()
+        assertUsageRows(R.string.turn_total to "12", R.string.turn_input to "0", R.string.turn_cached to "0",
+            R.string.turn_uncached to "0")
+        assertNoCachePercentage()
+    }
+
+    @Test fun aKnownContextWindowCannotSubstituteForMissingCacheUsage() {
+        open(initial = usageChat(answer.copy(parameters = mapOf("context_window_tokens" to "200"),
+            usage = TokenUsage(inputTokens = 80, outputTokens = 20))))
+        screen.onNodeWithTag("turn-usage-button").performClick()
+        val missing = label(R.string.context_usage_not_reported)
+        assertUsageRows(R.string.thread_context to screen.activity.getString(R.string.context_used_share, "80 / 200", "40%"),
+            R.string.turn_input to "80", R.string.turn_cached to missing, R.string.turn_uncached to missing)
+        assertNoCachePercentage()
+    }
+
+    private fun assertNoCachePercentage() {
+        val panel = hasAnyAncestor(hasTestTag("turn-usage-panel"))
+        screen.onAllNodes(panel and SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo),
+            useUnmergedTree = true).assertCountEquals(0)
+        screen.onNodeWithTag("usage-input-bar", useUnmergedTree = true).assertDoesNotExist()
+        for (id in listOf(R.string.turn_cached, R.string.turn_uncached))
+            screen.onNode(panel and hasText(label(id)) and hasText("%", substring = true)).assertDoesNotExist()
+    }
+
+    @Test fun noCacheHitsPaintOneUnbrokenMissSegment() = checkCacheTrackPixels(hits = 0)
+    @Test fun allCacheHitsPaintOneUnbrokenHitSegment() = checkCacheTrackPixels(hits = 64)
+    @Test fun oneCacheHitDoesNotGrowToTheWidthOfARoundCap() = checkCacheTrackPixels(hits = 1)
+
+    private fun checkCacheTrackPixels(hits: Int) {
+        open(initial = usageChat(answer.copy(usage = TokenUsage(inputTokens = 64, cachedInputTokens = hits.toLong()))))
+        screen.onNodeWithTag("turn-usage-button").performClick()
+        assertUsageRows(R.string.turn_input to "64", R.string.turn_cached to hits.toString(),
+            R.string.turn_uncached to (64 - hits).toString())
+        val bar = screen.onNodeWithTag("usage-input-bar", useUnmergedTree = true).fetchSemanticsNode()
+        assertEquals(hits / 64f, bar.config[SemanticsProperties.ProgressBarRangeInfo].current, 0f)
+        val row = screen.runOnIdle {
+            val image = WindowInspector.getGlobalWindowViews().last().drawToBitmap()
+            val bounds = bar.boundsInRoot
+            try {
+                IntArray(bounds.width.roundToInt()) { x -> image.getPixel(bounds.left.roundToInt() + x, bounds.center.y.toInt()) }
+            } finally { image.recycle() }
+        }
+        val hitColors = setOf(parseColor("#ACC8F9"), parseColor("#415E92"))
+        if (hits == 1) {
+            val hitPixels = row.count { it in hitColors }
+            assertTrue("A small recorded share stays proportional: $hitPixels of ${row.size}",
+                kotlin.math.abs(hitPixels - row.size / 64f) <= 2f)
+        } else {
+            val fill = row[row.size / 2]
+            assertEquals(hits == 64, fill in hitColors)
+            // Ignore only the antialiased outermost pixel at either end.
+            assertTrue((1 until row.lastIndex).all { row[it] == fill })
+        }
+    }
+
     @Test fun zeroOutputOverPositiveElapsedTimeShowsAZeroRate() {
         val reply = answer.copy(usage = TokenUsage(outputTokens = 0), timing = ReplyTiming(null, null, 1005))
         open(initial = usageChat(reply))
@@ -888,14 +946,15 @@ class ReplyBubbleInteractionTest {
         open(initial = usageChat(reply))
         assertEquals(firstResponseLabel, label(R.string.turn_first_response))
         screen.onNodeWithText("273.46k tokens").assertHasClickAction().performTouchInput { click() }
-        assertUsageRows(R.string.turn_total to "273.46k", R.string.turn_input to "123.46k",
-            R.string.turn_cached to "100.00k", R.string.turn_output to "150.00k", R.string.turn_reasoning to "99999",
+        assertUsageRows(R.string.turn_total to "273456", R.string.turn_input to "123456",
+            R.string.turn_cached to "100000", R.string.turn_output to "150000", R.string.turn_reasoning to "99999",
             R.string.turn_uncached to "23456", R.string.turn_usage_reply_text to "50001",
             R.string.thread_context to screen.activity.getString(R.string.context_used_share, "123.46k / 1000.00k", "12.3%"),
             R.string.turn_tps to "120000.0 tok/s", R.string.turn_first_response to label(R.string.thread_not_recorded),
             R.string.turn_elapsed to "1.25 s")
-        for (tag in listOf("usage-total-bar", "usage-window-bar", "usage-input-bar", "usage-output-bar"))
-            screen.onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed()
+        screen.onNodeWithTag("usage-input-bar", useUnmergedTree = true).assertIsDisplayed()
+        for (tag in listOf("usage-total-bar", "usage-window-bar", "usage-output-bar"))
+            screen.onNodeWithTag(tag, useUnmergedTree = true).assertDoesNotExist()
     }
 
     @OptIn(ExperimentalComposeUiApi::class, ExperimentalTestApi::class)
