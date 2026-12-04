@@ -1,15 +1,24 @@
 package io.hydrion.hub.provider
 
+import android.app.Application
 import android.os.Looper
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.model.HubViewModel
 import io.hydrion.hub.model.Mode
 import io.hydrion.hub.model.RemoteModel
 import io.hydrion.hub.model.WorkspaceLoad
+import io.hydrion.hub.ui.HydrionApp
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,6 +30,9 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35], qualifiers = "en-rUS-w393dp-h880dp-xhdpi")
 class ChatModelFavoritesTest {
     @get:Rule val screen = createAndroidComposeRule<MainActivity>()
+    private val owner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+
+    @After fun closeWorkspace() { screen.runOnUiThread { owner.viewModelStore.clear() } }
 
     private fun node(tag: String) = screen.onNodeWithTag(tag)
     private val results get() = node("chat-model-results")
@@ -33,7 +45,16 @@ class ChatModelFavoritesTest {
     }
 
     @Test fun favoritesFromTheChatPickerSurviveReloadWithoutChoosingOrEditingTheModel() {
-        val vm = screen.runOnIdle { ViewModelProvider(screen.activity)[HubViewModel::class.java] }
+        val vm = screen.runOnIdle {
+            val activity = screen.activity
+            // A Robolectric worker can run several Applications. The picker and its fresh reader
+            // must both use this Activity's preferences.
+            val factory = ViewModelProvider.AndroidViewModelFactory(activity.application)
+            val model = ViewModelProvider(owner, factory)[HubViewModel::class.java]
+            activity.setContent { CompositionLocalProvider(LocalViewModelStoreOwner provides owner) { HydrionApp() } }
+            model
+        }
+        assertSame(screen.activity.application, vm.getApplication<Application>())
         screen.waitUntil(10_000) {
             shadowOf(Looper.getMainLooper()).idle()
             vm.workspaceLoad.value != WorkspaceLoad.Reading

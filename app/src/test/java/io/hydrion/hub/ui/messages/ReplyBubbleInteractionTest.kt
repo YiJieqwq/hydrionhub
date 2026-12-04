@@ -67,6 +67,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowDialog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "en-rUS-h915dp")
@@ -874,11 +875,16 @@ class ReplyBubbleInteractionTest {
         }
         more()
         tap(R.string.turn_web_preview)
-        fun preview() = WindowInspector.getGlobalWindowViews().asSequence()
-            .flatMap { it.allViews }.filterIsInstance<WebView>().firstOrNull()
-        awaitHost { preview() != null }
+        val dialog = hasAnyAncestor(isDialog())
+        screen.onNode(dialog and hasText(label(R.string.turn_web_preview)) and !hasClickAction()).assertIsDisplayed()
+        val loading = dialog and SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)
+        screen.waitUntil("The selected reply's preview payload is rendered", 10_000) {
+            screen.onAllNodes(loading, useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
+        }
+        screen.onNode(dialog and hasText(label(R.string.turn_web_unavailable))).assertDoesNotExist()
         val web = screen.runOnIdle {
-            val view = requireNotNull(preview())
+            val window = requireNotNull(ShadowDialog.getLatestDialog()?.window)
+            val view = window.decorView.allViews.filterIsInstance<WebView>().single()
             assertFalse(view.settings.javaScriptEnabled)
             assertFalse(view.settings.allowFileAccess)
             assertFalse(view.settings.allowContentAccess)
