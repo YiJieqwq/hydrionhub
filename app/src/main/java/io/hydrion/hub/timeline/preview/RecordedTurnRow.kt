@@ -20,6 +20,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -113,6 +114,7 @@ private fun Outcome?.label() = when (this) {
 @Composable
 private fun PreviewTurnCard(card: StoredTurnCard, expanded: Boolean, version: String?, showRecordedStatus: Boolean, onSelect: (Int) -> Unit, toggle: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val fill = if (colors.surface.luminance() < colors.onSurface.luminance()) Color(0xFF1B2023) else colors.surfaceContainerHigh
     val style = MaterialTheme.typography
     val id = card.turn.id
     val status = stringResource(if (expanded) R.string.turn_expanded else R.string.turn_collapsed)
@@ -125,7 +127,7 @@ private fun PreviewTurnCard(card: StoredTurnCard, expanded: Boolean, version: St
         R.string.timeline_preview_overlap else R.string.timeline_preview_no_time) else null
     Box(Modifier.fillMaxWidth().testTag("preview-rail:$id").cardRail(card).padding(start = 24.dp)) {
         Column(Modifier.fillMaxWidth().testTag("preview-card:$id")
-            .background(colors.surfaceContainerHigh, HubShapes.Small).animateContentSize()) {
+            .background(fill, HubShapes.Small).animateContentSize()) {
             Box(Modifier.fillMaxWidth().testTag("preview-toggle:$id").clickable(role = Role.Button, onClick = toggle)
                 .semantics { stateDescription = status }.padding(horizontal = 14.dp, vertical = 12.dp)) {
                 Column(Modifier.fillMaxWidth().pageSearchTarget(id), verticalArrangement = Arrangement.spacedBy(5.dp)) {

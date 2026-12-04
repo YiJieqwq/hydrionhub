@@ -1,22 +1,101 @@
 package io.hydrion.hub.timeline
 
+import android.graphics.Bitmap
 import android.os.Looper
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.core.view.drawToBitmap
 import io.hydrion.hub.R
 import io.hydrion.hub.model.*
 import io.hydrion.hub.timeline.preview.StepMeasure
 import io.hydrion.hub.timeline.preview.TurnWindow
 import io.hydrion.hub.timeline.preview.page
 import io.hydrion.hub.ui.openConversationTimeline
+import io.hydrion.hub.ui.messages.MessageStyleStore
+import io.hydrion.hub.ui.messages.MessageTone
+import java.io.File
 import java.time.ZoneOffset
+import kotlin.math.roundToInt
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 class ChatTimelineReadingTest : PlainChatFixture() {
+    @Test @Config(qualifiers = "en-rUS-w393dp-h851dp-night-xhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun recordedTurnFillIsScopedToEachCardInBothThemes() {
+        val app = isolatedApp()
+        val store = ThreadChatStore(AppRestoreStore.current(app).threads(app.filesDir))
+        val rows = listOf("Basil", "Parsley", "Rosemary").flatMap { herb ->
+            val question = Message(role = Role.User, text = "Check the $herb bed")
+            listOf(question, Message(role = Role.Assistant, text = "$herb is ready to water.", replyTo = question.id))
+        }
+        val chat = Conversation(title = "Greenhouse journal", messages = rows)
+        assertTrue(store.write(HistoryChanges().full(SavedWorkspace(history = listOf(chat)))))
+        for ((user, reply) in rows.chunked(2)) runBlocking {
+            val dispatch = ChatDispatch(store, chat.id, reply) { true }
+            dispatch.inputs = listOf(user)
+            dispatch.beforeWrite(local = true)
+            dispatch.finish(Outcome.COMPLETED)
+        }
+        val vm = attach(app, null, ResponsesTransport { error("Displaying recorded cards opened a transport") })
+        val styles = MessageStyleStore.shared(screen.activity)
+        val original = styles.style.value
+        val turns = rows.filter { it.role == Role.User }.map { it.chatTurnId() }
+        fun card(id: String) = screen.onNodeWithTag("preview-card:$id", useUnmergedTree = true)
+        fun verify(name: String, expected: Int, page: Int) {
+            val bounds = turns.map { card(it).assertIsDisplayed().fetchSemanticsNode().boundsInWindow }
+            val density = screen.activity.resources.displayMetrics.density
+            val bitmap = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
+            try {
+                for ((index, box) in bounds.withIndex()) {
+                    // The right inset is inside the fill and outside all text, icons and corners.
+                    val midY = box.center.y.roundToInt()
+                    assertEquals("$name turn ${index + 1}", expected,
+                        bitmap.getPixel((box.right - 5 * density).roundToInt(), midY))
+                    assertEquals("$name gutter beside turn ${index + 1}", page,
+                        bitmap.getPixel((box.left - 4 * density).roundToInt(), midY))
+                }
+                System.getenv("HYDRION_CHAT_STEP_PREVIEW_DIR")?.let { path ->
+                    val directory = File(path)
+                    check(directory.isDirectory || directory.mkdirs())
+                    File(directory, "timeline-$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+        try {
+            screen.runOnIdle {
+                styles.update { it.copy(tone = MessageTone.Dark) }
+                vm.openConversation(chat.id)
+            }
+            screen.openConversationTimeline()
+            screen.waitUntil(15_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                turns.all { screen.onAllNodesWithTag("preview-card:$it", true).fetchSemanticsNodes().isNotEmpty() }
+            }
+            verify("dark-collapsed", 0xff1b2023.toInt(), android.graphics.Color.BLACK)
+            screen.onNodeWithTag("preview-toggle:${turns[1]}").performClick()
+            screen.onNode(hasText("Parsley is ready to water.", substring = true) and
+                hasAnyAncestor(hasTestTag("preview-card:${turns[1]}")), useUnmergedTree = true).assertIsDisplayed()
+            verify("dark-expanded", 0xff1b2023.toInt(), android.graphics.Color.BLACK)
+            screen.runOnIdle { styles.update { it.copy(tone = MessageTone.Light) } }
+            verify("light-expanded", lightColorScheme().surfaceContainerHigh.toArgb(), android.graphics.Color.WHITE)
+        } finally {
+            screen.runOnUiThread {
+                styles.update { original }
+                owner.viewModelStore.clear()
+            }
+        }
+    }
+
     @Test fun regularPagesShareTheVisibleTurnAcrossPageWindowsAndForks() {
         val app = isolatedApp()
         val store = ThreadChatStore(AppRestoreStore.current(app).threads(app.filesDir))
