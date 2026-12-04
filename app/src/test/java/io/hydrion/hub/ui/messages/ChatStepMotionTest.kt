@@ -358,20 +358,40 @@ class ChatStepMotionTest : PlainChatFixture() {
         assertTrue(reply.replySteps.all { it.liveTime == null && it.observedMs == null })
         tagged("step-thought-preview:0").assertIsDisplayed()
         item(0, "reasoning", "completed", true)
-        screen.waitUntil(12_000) {
-            shadowOf(Looper.getMainLooper()).idle()
-            screen.mainClock.advanceTimeBy(32)
-            screen.onAllNodes(turn and hasTestTag("step-thought-preview:0"), useUnmergedTree = true)
-                .fetchSemanticsNodes().isEmpty()
+        awaitReply { message ->
+            message.status == Generation.Generating && (message.replySteps.singleOrNull() as? ReplyStep.Thought)?.endObserved == true
         }
-        assertTrue("Only the thinking item ended", reply.status.isActive)
-        tagged("step-thought-indeterminate").assertDoesNotExist()
-        tagged("step-thought-time:0").assertDoesNotExist()
-        bars().assertCountEquals(0)
-        tagged("step-thought-header:0").performClick()
-        settle()
-        tagged("step-thought-full:0").assertIsDisplayed()
-        text(thought).assertIsDisplayed()
+
+        // The transport clock remains at 9500. Let Compose finish its own collapse and the user's tap animation.
+        screen.mainClock.autoAdvance = true
+        try {
+            screen.waitForIdle()
+            assertTrue("Only the thinking item ended", reply.status.isActive)
+            tagged("step-thought-preview:0").assertDoesNotExist()
+            tagged("step-thought-indeterminate").assertDoesNotExist()
+            tagged("step-thought-time:0").assertDoesNotExist()
+            bars().assertCountEquals(0)
+
+            val header = tagged("step-thought-header:0").performScrollTo().assertIsDisplayed().assertHasClickAction()
+            fun state(label: Int) = SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription,
+                screen.activity.getString(label))
+            header.assert(state(R.string.turn_collapsed))
+            val tapY = bounds(header).centerY()
+            val top = bounds(screen.onNodeWithTag("floating-header", useUnmergedTree = true)).bottom
+            val bottom = bounds(screen.onNodeWithTag("composer-capsule", useUnmergedTree = true)).top
+            assertTrue("The title tap at $tapY must be between the floating header ($top) and composer ($bottom)", tapY in top until bottom)
+            header.performTouchInput { click(center) }
+
+            header.assert(state(R.string.turn_expanded))
+            val full = bounds(tagged("step-thought-full:0"))
+            val content = screen.onNode(turn and hasAnyAncestor(hasTestTag("step-thought-full:0")) and hasText(thought),
+                useUnmergedTree = true)
+            val body = bounds(content.assertTextEquals(thought))
+            assertTrue("The full recorded text must be visible inside $full and between $top and $bottom: $body",
+                body.height() > 0 && full.contains(body) && body.top >= top && body.bottom <= bottom)
+        } finally {
+            screen.mainClock.autoAdvance = false
+        }
         assertTrue("The end event cannot recover a missing start", reply.replySteps.all { it.observedMs == null })
         respond("failed")
         awaitReply { it.status == Generation.Error }
