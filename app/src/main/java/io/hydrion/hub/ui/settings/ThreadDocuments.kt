@@ -14,15 +14,20 @@ import io.hydrion.hub.R
 import io.hydrion.hub.model.*
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Only SAF URIs cross this boundary. The codec receives a bounded, app-owned file. */
+private fun checkExternalDocument(uri: Uri, packageName: String) {
+    val authority = uri.authority?.substringAfterLast('@')
+    require(uri.scheme == ContentResolver.SCHEME_CONTENT && !authority.isNullOrBlank() && authority != "$packageName.images")
+}
+
 @Composable
-private fun threadDocumentResult(vm: HubViewModel, importing: Boolean): (Uri, String?) -> Unit {
-    val context = LocalContext.current
+private fun rememberThreadDocumentTask(importing: Boolean): (suspend () -> Int) -> Unit {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var message by rememberSaveable { mutableStateOf(0) }
@@ -35,32 +40,14 @@ private fun threadDocumentResult(vm: HubViewModel, importing: Boolean): (Uri, St
             },
             confirmButton = { if (!busy) TextButton(onClick = { message = 0 }) { Text(stringResource(android.R.string.ok)) } })
     }
-    return { uri, id ->
+    return { task ->
         if (!busy) {
             busy = true
             scope.launch {
                 try {
-                    withContext(Dispatchers.IO) {
-                        val authority = uri.authority?.substringAfterLast('@')
-                        require(uri.scheme == ContentResolver.SCHEME_CONTENT &&
-                            !authority.isNullOrBlank() && authority != context.packageName + ".images")
-                        val dir = Files.createTempDirectory(context.cacheDir.toPath(), "thread-document-").toFile()
-                        try {
-                            val file = File(dir, "thread.zip")
-                            if (importing) {
-                                requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
-                                    file.outputStream().use { input.copyLimited(it, ThreadPackage.MAX_FILE_BYTES) }
-                                }
-                                vm.importThread(file)
-                            } else {
-                                vm.exportThread(requireNotNull(id), file)
-                                requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { output ->
-                                    file.inputStream().use { it.copyLimited(output, ThreadPackage.MAX_FILE_BYTES) }
-                                }
-                            }
-                        } finally { dir.deleteRecursively() }
-                    }
-                    message = if (importing) R.string.thread_import_done else R.string.thread_export_done
+                    message = task()
+                } catch (_: ActivityNotFoundException) {
+                    message = R.string.thread_transfer_no_picker
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: ThreadCommitUncertain) {
@@ -71,8 +58,12 @@ private fun threadDocumentResult(vm: HubViewModel, importing: Boolean): (Uri, St
                     message = R.string.thread_import_conflict
                 } catch (_: MissingThreadAssistant) {
                     message = R.string.thread_import_missing_agent
-                } catch (_: ThreadAttachmentUnavailable) {
-                    message = R.string.thread_transfer_missing_asset
+                } catch (error: ThreadAttachmentUnavailable) {
+                    message = when (error.reason) {
+                        ThreadAttachmentUnavailable.Reason.MissingPermission -> R.string.thread_transfer_asset_permission
+                        ThreadAttachmentUnavailable.Reason.UnsupportedSource -> R.string.thread_transfer_asset_source
+                        ThreadAttachmentUnavailable.Reason.MissingOriginal -> R.string.thread_transfer_missing_asset
+                    }
                 } catch (_: Exception) {
                     message = if (importing) R.string.thread_import_failed else R.string.thread_export_failed
                 } finally { busy = false }
@@ -83,20 +74,45 @@ private fun threadDocumentResult(vm: HubViewModel, importing: Boolean): (Uri, St
 
 @Composable
 internal fun rememberThreadExport(vm: HubViewModel): (String) -> Unit {
-    var id by rememberSaveable { mutableStateOf<String?>(null) }
-    var pickerMissing by remember { mutableStateOf(false) }
-    val finish = threadDocumentResult(vm, importing = false)
+    val context = LocalContext.current
+    var prepared by rememberSaveable { mutableStateOf<String?>(null) }
+    val run = rememberThreadDocumentTask(importing = false)
+    fun snapshot(token: String) = File(context.cacheDir, "thread-choice-" + UUID.fromString(token) + ".zip")
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        val requested = id
-        id = null
-        if (uri != null && requested != null) finish(uri, requested)
+        val token = prepared
+        prepared = null
+        if (token != null) {
+            val file = snapshot(token)
+            if (uri == null) file.delete() else run {
+                try {
+                    withContext(Dispatchers.IO) {
+                        checkExternalDocument(uri, context.packageName)
+                        check(Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) && file.length() in 1..ThreadPackage.MAX_FILE_BYTES)
+                        file.inputStream().use { input ->
+                            requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { output ->
+                                input.copyLimited(output, ThreadPackage.MAX_FILE_BYTES)
+                            }
+                        }
+                    }
+                    R.string.thread_export_done
+                } finally { file.delete() }
+            }
+        } else if (uri != null) run { R.string.thread_export_failed }
     }
-    if (pickerMissing) PickerUnavailable { pickerMissing = false }
     return { requested ->
-        if (id == null) {
-            id = requested
-            try { picker.launch("HydrionHub-thread.zip") }
-            catch (_: ActivityNotFoundException) { id = null; pickerMissing = true }
+        if (prepared == null) run {
+            val token = UUID.randomUUID().toString()
+            val file = snapshot(token)
+            var launched = false
+            try {
+                vm.exportThread(requested, file)
+                prepared = token
+                picker.launch("HydrionHub-thread.zip")
+                launched = true
+                0
+            } finally {
+                if (!launched) { prepared = null; file.delete() }
+            }
         }
     }
 }
@@ -104,12 +120,26 @@ internal fun rememberThreadExport(vm: HubViewModel): (String) -> Unit {
 @Composable
 internal fun ThreadImportButton(vm: HubViewModel, enabled: Boolean) {
     if (vm.threadStore == null) return
-    val finish = threadDocumentResult(vm, importing = true)
+    val context = LocalContext.current
+    val run = rememberThreadDocumentTask(importing = true)
     var choosing by rememberSaveable { mutableStateOf(false) }
     var pickerMissing by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         choosing = false
-        if (uri != null) finish(uri, null)
+        if (uri != null) run {
+            withContext(Dispatchers.IO) {
+                checkExternalDocument(uri, context.packageName)
+                val dir = Files.createTempDirectory(context.cacheDir.toPath(), "thread-document-").toFile()
+                try {
+                    val file = File(dir, "thread.zip")
+                    requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                        file.outputStream().use { input.copyLimited(it, ThreadPackage.MAX_FILE_BYTES) }
+                    }
+                    vm.importThread(file)
+                } finally { dir.deleteRecursively() }
+            }
+            R.string.thread_import_done
+        }
     }
     if (pickerMissing) PickerUnavailable { pickerMissing = false }
     OutlinedButton(enabled = enabled && !choosing, onClick = {

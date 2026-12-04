@@ -1,4 +1,6 @@
 <resources>
+    <string name="chat_picked_file">Attachment</string>
+    <string name="chat_pick_unreadable">Some selected files could not be read. Check the original files and their read permissions.</string>
     <string name="chat_attach_camera">Camera</string>
     <string name="chat_attach_images">Images</string>
     <string name="chat_camera_unavailable">Could not capture the photo.</string>

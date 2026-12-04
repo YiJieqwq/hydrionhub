@@ -8,6 +8,8 @@
     <string name="thread_import_conflict">A thread with this ID already exists. Your existing thread was kept.</string>
     <string name="thread_import_missing_agent">This thread belongs to an assistant that is unavailable on this device. The thread was not imported.</string>
     <string name="thread_transfer_missing_asset">A required attachment is unavailable or cannot be read. Check the file and its access permission.</string>
+    <string name="thread_transfer_asset_permission">Read access to a required attachment has been lost. The thread could not be exported.</string>
+    <string name="thread_transfer_asset_source">A required attachment is not a supported individual file. The thread could not be exported.</string>
     <string name="thread_import_failed">Could not import the thread. Check that the file is a complete HydrionHub thread archive and that there is enough free space.</string>
     <string name="thread_export_failed">Could not finish exporting the thread. Check available storage and access to the selected document.</string>
     <string name="thread_transfer_no_picker">No document picker is available on this device.</string>

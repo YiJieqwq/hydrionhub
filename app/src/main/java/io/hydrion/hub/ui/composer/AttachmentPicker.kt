@@ -1,10 +1,7 @@
 package io.hydrion.hub.ui.composer
 
 import android.content.ActivityNotFoundException
-import android.content.ContentResolver
-import android.content.Intent
-import android.net.Uri
-import android.provider.OpenableColumns
+import android.app.Application
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -20,36 +17,44 @@ import androidx.core.content.FileProvider
 import io.hydrion.hub.R
 import java.io.File
 import java.io.IOException
-import kotlinx.coroutines.Dispatchers
+import io.hydrion.hub.model.importPickedAttachment
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @Composable
 internal fun rememberAttachmentPicker(
     vm: HubViewModel,
     onError: (String) -> Unit,
 ): (String) -> Unit {
-    val resolver = LocalContext.current.contentResolver
+    val app = vm.getApplication<Application>()
     val scope = rememberCoroutineScope()
     var targetId by rememberSaveable { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val conversationId = targetId
         targetId = null
         if (uris.isNotEmpty() && conversationId == vm.state.value.current.id) {
+            val lastMessage = vm.state.value.current.messages.lastOrNull()?.id
             scope.launch {
-                val imported = withContext(Dispatchers.IO) {
-                    uris.distinct().map { uri ->
-                        try {
-                            resolver.readAttachment(uri)
-                        } catch (_: RuntimeException) {
-                            null
+                var unreadable = false
+                for (uri in uris.distinct()) {
+                    if (vm.state.value.current.id != conversationId) break
+                    try {
+                        importPickedAttachment(app, uri) { file ->
+                            val state = vm.state.value
+                            if (state.current.id != conversationId || state.current.messages.lastOrNull()?.id != lastMessage ||
+                                state.draft.attachments.any { it.id == file.id || it.id == uri.toString() }) false
+                            else { vm.addAttachment(file); true }
                         }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: IOException) {
+                        unreadable = true
+                    } catch (_: RuntimeException) {
+                        unreadable = true
                     }
                 }
-                if (vm.state.value.current.id == conversationId) {
-                    imported.filterNotNull().forEach(vm::addAttachment)
-                    if (null in imported) onError("部分附件无法读取，请重新选择。")
-                }
+                if (unreadable && vm.state.value.current.id == conversationId)
+                    onError(app.getString(R.string.chat_pick_unreadable))
             }
         }
     }
@@ -104,20 +109,4 @@ internal fun rememberAttachmentCamera(vm: HubViewModel, onError: (String) -> Uni
             onError(context.getString(R.string.chat_camera_unavailable))
         }
     }
-}
-
-private fun ContentResolver.readAttachment(uri: Uri): Attachment {
-    val name = query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-        if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
-    }
-    val mime = getType(uri)
-    // OpenDocument grants access to this selected file, including after an app restart.
-    takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    return Attachment(
-        id = uri.toString(),
-        name = name?.takeIf { it.isNotBlank() } ?: "附件",
-        uri = uri.toString(),
-        mimeType = mime,
-    )
 }

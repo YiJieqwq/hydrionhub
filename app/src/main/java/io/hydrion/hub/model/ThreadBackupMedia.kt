@@ -26,7 +26,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
-private const val maxBlob = 32L * 1024 * 1024
 private const val maxMedia = 256L * 1024 * 1024
 
 internal class ThreadAttachmentUnavailable(val reason: Reason) : IOException(reason.name) {
@@ -54,7 +53,7 @@ private fun openThreadAttachment(context: Context, raw: String): InputStream {
             "camera" -> File(context.filesDir, "camera-attachments").takeIf { name.matches(Regex("Photo-[A-Za-z0-9_-]+\\.jpg")) }
             "generated" -> File(context.cacheDir, "copies").takeIf { name.matches(Regex("HydrionHub-[A-Za-z0-9_-]+\\.png")) }
             "restored" -> File(context.filesDir, "restored-attachments").takeIf {
-                threadMediaHash.matches(name) || name.matches(Regex("thread-[A-Za-z0-9_-]+\\.asset"))
+                threadMediaHash.matches(name) || pickedAttachmentName.matches(name) || name.matches(Regex("thread-[A-Za-z0-9_-]+\\.asset"))
             }
             else -> null
         } ?: unsupported()
@@ -86,7 +85,7 @@ private suspend fun <T> original(block: suspend () -> T): T = try {
 private fun MessageDigest.finishHash() = digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 255) }
 
 private suspend fun readVerifiedMedia(file: File, sum: String, output: OutputStream) {
-    require(Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) && file.length() <= maxBlob)
+    require(Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) && file.length() <= MAX_THREAD_ATTACHMENT_BYTES)
     val hash = MessageDigest.getInstance("SHA-256")
     var size = 0L
     Files.newInputStream(file.toPath(), READ, NOFOLLOW_LINKS).use { input ->
@@ -96,7 +95,7 @@ private suspend fun readVerifiedMedia(file: File, sum: String, output: OutputStr
             val count = input.read(buffer)
             if (count < 0) break
             size += count
-            require(size <= maxBlob)
+            require(size <= MAX_THREAD_ATTACHMENT_BYTES)
             hash.update(buffer, 0, count)
             output.write(buffer, 0, count)
         }
@@ -150,7 +149,7 @@ internal class ThreadBackupMedia(
                         override fun write(b: ByteArray, offset: Int, length: Int) {
                             context.ensureActive()
                             bytes += length
-                            require(bytes <= maxBlob) { "Attachment exceeds the size limit" }
+                            require(bytes <= MAX_THREAD_ATTACHMENT_BYTES) { "Attachment exceeds the size limit" }
                             writer.write(b, offset, length)
                         }
                     }
@@ -199,7 +198,7 @@ internal class ThreadBackupMedia(
         var total = 0L
         for (blob in blobs.values) {
             currentCoroutineContext().ensureActive()
-            require(Files.isRegularFile(blob.toPath(), NOFOLLOW_LINKS) && blob.length() <= maxBlob)
+            require(Files.isRegularFile(blob.toPath(), NOFOLLOW_LINKS) && blob.length() <= MAX_THREAD_ATTACHMENT_BYTES)
             total += blob.length()
             require(total <= maxMedia)
         }

@@ -1,5 +1,12 @@
 package io.hydrion.hub.model
 
+import android.app.Application
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.pm.PackageManager
+import android.database.MatrixCursor
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -9,6 +16,9 @@ import androidx.compose.ui.test.*
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.hydrion.hub.R
 import io.hydrion.hub.timeline.PlainChatFixture
+import io.hydrion.hub.timeline.digest
+import io.hydrion.hub.provider.Provider
+import io.hydrion.hub.provider.ProviderModel
 import io.hydrion.hub.ui.openConversationTimeline
 import io.hydrion.hub.ui.settings.BackupSettings
 import java.io.ByteArrayOutputStream
@@ -16,6 +26,8 @@ import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.nio.file.Files
+import java.util.zip.ZipFile
+import org.robolectric.shadows.ShadowContentResolver
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
@@ -43,6 +55,17 @@ class ThreadDocumentFlowTest : PlainChatFixture() {
         }
     }
 
+    private fun nextIntent(): Intent {
+        val host = shadowOf(screen.activity)
+        var result: Intent? = null
+        screen.waitUntil(20_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            result = host.nextStartedActivityForResult?.intent
+            result != null
+        }
+        return requireNotNull(result)
+    }
+
     private fun importDocument(bytes: ByteArray) {
         screen.onNodeWithText("Import thread").performScrollTo().performClick()
         val host = shadowOf(screen.activity)
@@ -67,7 +90,7 @@ class ThreadDocumentFlowTest : PlainChatFixture() {
             screen.onNodeWithContentDescription("Thread data management").performClick()
             screen.onNodeWithText("Export current thread").performClick()
             val host = shadowOf(screen.activity)
-            val create = requireNotNull(host.nextStartedActivityForResult).intent
+            val create = nextIntent()
             assertEquals(Intent.ACTION_CREATE_DOCUMENT, create.action)
             screen.runOnIdle {
                 shadowOf(screen.activity.contentResolver).registerOutputStream(uri, output)
@@ -114,6 +137,159 @@ class ThreadDocumentFlowTest : PlainChatFixture() {
         importDocument(output.toByteArray())
         waitFor(R.string.thread_import_conflict)
         assertEquals(listOf(selected.id), targetVm.state.value.history.map { it.id })
+    }
+
+    @Test fun pickedFileSurvivesRevokedGrantColdOpenAndPortableExport() {
+        val base = screen.activity.application
+        val selected = Uri.parse("content://pick-fixture/openable/one")
+        var granted = true
+        var opens = 0
+        val app = object : Application() {
+            init { attachBaseContext(base) }
+            override fun checkUriPermission(uri: Uri, pid: Int, uid: Int, modeFlags: Int): Int =
+                if (uri == selected && granted && modeFlags == Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    PackageManager.PERMISSION_GRANTED else PackageManager.PERMISSION_DENIED
+        }
+        val bytes = ByteArray(69) { (it % 26 + 65).toByte() }
+        val original = File.createTempFile("source-", ".txt", base.cacheDir).apply { writeBytes(bytes) }
+        val provider = object : ContentProvider() {
+            override fun onCreate() = true
+            override fun getType(uri: Uri) = "text/plain"
+            override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+                selectionArgs: Array<out String>?, sortOrder: String?) =
+                MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply {
+                    addRow(arrayOf<Any>("beacon-66.txt", bytes.size))
+                }
+            override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                check(uri == selected && granted && mode == "r")
+                opens++
+                return ParcelFileDescriptor.open(original, ParcelFileDescriptor.MODE_READ_ONLY)
+            }
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = error("read-only fixture")
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = error("read-only fixture")
+            override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = error("read-only fixture")
+        }
+        provider.attachInfo(base, android.content.pm.ProviderInfo().apply { authority = selected.authority })
+        ShadowContentResolver.registerProviderInternal(selected.authority!!, provider)
+        val offline = ResponsesTransport { error("The local chat must remain offline") }
+        val vm = attach(app, null, offline)
+        screen.runOnIdle {
+            val model = ProviderModel("local-chat", "Local fixture")
+            vm.providers.save(Provider("demo-chat", Mode.Chat, "Fixture", "local",
+                "https://fixture.invalid", listOf(model)), "", model.id)
+        }
+        screen.onNodeWithContentDescription("消息输入框").performClick().performTextReplacement("Picked document")
+        screen.onNodeWithTag("chat-composer-attach").performClick()
+        screen.onNodeWithText("Upload file").performClick()
+        val select = nextIntent()
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, select.action)
+        screen.runOnIdle {
+            shadowOf(screen.activity).receiveResult(select, Activity.RESULT_OK,
+                Intent().setData(selected).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        }
+        screen.waitUntil(15_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            vm.state.value.draft.attachments.singleOrNull()?.name == "beacon-66.txt"
+        }
+        screen.onNodeWithContentDescription("发送消息").performClick()
+        screen.waitUntil(20_000) {
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(150))
+            vm.threadStore!!.load().history.singleOrNull()?.messages?.lastOrNull()?.status == Generation.Completed
+        }
+        val store = requireNotNull(vm.threadStore)
+        val before = store.load()
+        val chat = before.history.single()
+        val attachment = chat.messages.first().attachments.single()
+        assertEquals("text/plain", attachment.mimeType)
+        granted = false
+        screen.runOnIdle { owner.viewModelStore.clear() }
+        val fresh = attach(app, null, offline)
+        screen.runOnIdle { fresh.openConversation(chat.id) }
+        screen.openConversationTimeline()
+        screen.onNodeWithContentDescription("Thread data management").performClick()
+        screen.onNodeWithText("Export current thread").performClick()
+        val create = nextIntent()
+        assertEquals(Intent.ACTION_CREATE_DOCUMENT, create.action)
+        val copied = ByteArrayOutputStream()
+        screen.runOnIdle {
+            shadowOf(screen.activity.contentResolver).registerOutputStream(uri, copied)
+            shadowOf(screen.activity).receiveResult(create, Activity.RESULT_OK, Intent().setData(uri))
+        }
+        screen.waitUntil(20_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            listOf(R.string.thread_export_done, R.string.thread_transfer_missing_asset, R.string.thread_transfer_asset_source,
+                R.string.thread_transfer_asset_permission, R.string.thread_export_failed).any { label ->
+                screen.onAllNodesWithText(base.getString(label)).fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+        assertTrue("A thread with a selected file must export after the external read grant expires",
+            screen.onAllNodesWithText(base.getString(R.string.thread_export_done)).fetchSemanticsNodes().isNotEmpty())
+        val zip = File.createTempFile("thread-roundtrip-", ".zip", base.cacheDir).apply { writeBytes(copied.toByteArray()) }
+        ZipFile(zip).use { z ->
+            assertEquals(listOf("assets/" + digest(bytes)), z.entries().asSequence().map { it.name }.filter { it.startsWith("assets/") }.toList())
+            assertArrayEquals(bytes, z.getInputStream(z.getEntry("assets/" + digest(bytes))).use { it.readBytes() })
+        }
+        val destination = ThreadChatStore(Files.createTempDirectory(base.cacheDir.toPath(), "fresh-").toFile())
+        runBlocking { ThreadTransfer(app, destination).importThread(zip) }
+        val restored = destination.load().history.single()
+        assertEquals(chat.id, restored.id)
+        val restoredFile = restored.messages.first().attachments.single()
+        assertEquals(attachment.name, restoredFile.name)
+        assertEquals(attachment.mimeType, restoredFile.mimeType)
+        assertArrayEquals(bytes, app.contentResolver.openInputStream(Uri.parse(restoredFile.uri))!!.use { it.readBytes() })
+        assertEquals(before, fresh.threadStore!!.load())
+        assertArrayEquals(bytes, original.readBytes())
+        assertEquals(1, opens)
+    }
+
+    @Test fun pickerRejectsUngrantableAndWorkspaceReferencesWithoutReadingThem() {
+        val base = screen.activity.application
+        val requested = mutableListOf<Uri>()
+        val app = object : Application() {
+            init { attachBaseContext(base) }
+            override fun checkUriPermission(uri: Uri, pid: Int, uid: Int, modeFlags: Int): Int {
+                requested += uri
+                return PackageManager.PERMISSION_DENIED
+            }
+        }
+        val vm = attach(app, null, ResponsesTransport { error("Offline fixture") })
+        screen.runOnIdle { vm.setDraft("Retain draft") }
+        val denied = Uri.parse("content://pick-fixture/ungranted")
+        val directory = File(app.filesDir, "restored-attachments")
+        val before = directory.list().orEmpty().toSet()
+        screen.onNodeWithTag("chat-composer-attach").performClick()
+        screen.onNodeWithText("Upload file").performClick()
+        val select = nextIntent()
+        val items = android.content.ClipData.newRawUri("synthetic", denied).apply {
+            addItem(android.content.ClipData.Item(Uri.parse("content://pick-fixture/tree/root")))
+            addItem(android.content.ClipData.Item(Uri.parse("content://pick-fixture/document/root/children")))
+            addItem(android.content.ClipData.Item(Uri.parse("file:///workspace/project/note.txt")))
+        }
+        screen.runOnIdle {
+            shadowOf(screen.activity).receiveResult(select, Activity.RESULT_OK, Intent().apply { clipData = items })
+        }
+        waitFor(R.string.chat_pick_unreadable)
+        assertEquals(listOf(denied), requested)
+        assertEquals(before, directory.list().orEmpty().toSet())
+        assertEquals(Draft("Retain draft"), vm.state.value.draft)
+    }
+
+    @Test fun missingHistoricalAttachmentStopsBeforeCreatingAnExternalDocument() {
+        val app = isolatedApp()
+        val stale = "content://missing-fixture/individual"
+        val chat = Conversation(messages = listOf(Message(role = Role.User, text = "Saved",
+            attachments = listOf(Attachment(stale, "saved.txt", stale)))))
+        val expected = SavedWorkspace(history = listOf(chat))
+        val store = ThreadChatStore(AppRestoreStore.current(app).threads(app.filesDir))
+        assertTrue(store.write(HistoryChanges().full(expected)))
+        val vm = attach(app, null, ResponsesTransport { error("Offline fixture") })
+        screen.runOnIdle { vm.openConversation(chat.id) }
+        screen.openConversationTimeline()
+        screen.onNodeWithContentDescription("Thread data management").performClick()
+        screen.onNodeWithText("Export current thread").performClick()
+        waitFor(R.string.thread_transfer_asset_source)
+        assertNull(shadowOf(screen.activity).nextStartedActivityForResult)
+        assertEquals(expected.history, store.load().history)
     }
 
     @Test fun settingsRejectsAnUnknownAssistantBeforePublishingTheThread() {
