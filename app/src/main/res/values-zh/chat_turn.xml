@@ -64,6 +64,13 @@
     <string name="turn_tokens">%1$s tokens</string>
     <string name="turn_count_thousands">%1$.2fk</string>
     <string name="turn_usage">Token 用量</string>
+    <string name="turn_usage_popup_title">用量</string>
+    <string name="turn_usage_request_steps">请求轮数</string>
+    <string name="turn_usage_popup_context">%1$s / %2$s · %3$s</string>
+    <string name="turn_usage_cached_short">已缓存</string>
+    <string name="turn_usage_breakdown_incomplete">词元明细未完整记录</string>
+    <string name="turn_usage_ttft_short">TTFT</string>
+    <string name="turn_usage_duration_seconds">%1$.1fs</string>
     <string name="turn_input_tokens">输入：%1$d</string>
     <string name="turn_output_tokens">输出：%1$d</string>
     <string name="turn_no_text">无文本</string>

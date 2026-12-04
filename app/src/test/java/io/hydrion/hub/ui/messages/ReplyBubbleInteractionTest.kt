@@ -336,13 +336,52 @@ class ReplyBubbleInteractionTest {
 
     private fun assertUsageRows(vararg expected: Pair<Int, String>) {
         screen.onNodeWithTag("turn-usage-panel").assertIsDisplayed()
-        val row = hasAnyAncestor(hasTestTag("turn-usage-panel")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
-        // The two cache legend rows form one accessible description of the same graphic.
-        screen.onAllNodes(row).assertCountEquals(10)
-        screen.onNode(row and hasText(label(R.string.turn_first_body))).assertDoesNotExist()
-        screen.onNode(row and hasText(label(R.string.turn_ttft))).assertDoesNotExist()
+        val panel = hasAnyAncestor(hasTestTag("turn-usage-panel"))
+        screen.onNode(panel and hasText(label(R.string.turn_usage_popup_title))).assertIsDisplayed()
+        screen.onAllNodes(panel and SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)).assertCountEquals(0)
+        for (id in listOf(R.string.thread_context, R.string.turn_tps, R.string.turn_elapsed, R.string.turn_usage_ttft_short)) {
+            screen.onNode(panel and hasText(label(id))).assertExists()
+        }
+        for (id in listOf(R.string.turn_first_response, R.string.turn_first_body, R.string.turn_total, R.string.turn_reasoning)) {
+            screen.onNode(panel and hasText(label(id))).assertDoesNotExist()
+        }
         expected.forEach { (labelId, value) ->
-            screen.onNode(row and hasText(label(labelId)) and hasText(value)).assertIsDisplayed()
+            screen.onNode(panel and hasText(label(labelId))).assertTextEquals(label(labelId), value).assertIsDisplayed()
+        }
+    }
+
+    private fun assertUsageLegend(vararg entries: Pair<Int, String>) {
+        val legend = hasTestTag("usage-context-legend")
+        if (entries.isEmpty()) {
+            screen.onNode(legend).assertDoesNotExist()
+            return
+        }
+        val items = screen.onAllNodes(hasAnyAncestor(legend) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text))
+        items.assertCountEquals(entries.size)
+        entries.forEachIndexed { index, (resourceId, count) ->
+            items[index].assertTextEquals(label(resourceId), count).assertIsDisplayed()
+        }
+    }
+
+    private fun openUsageAtItsAnchor() {
+        val trigger = screen.onNodeWithTag("turn-usage-button").performScrollTo().assertIsDisplayed().assertHasClickAction()
+        val anchor = trigger.fetchSemanticsNode().boundsInWindow
+        trigger.performTouchInput { click(center) }
+        screen.onNodeWithTag("turn-usage-panel").assertIsDisplayed()
+        screen.runOnIdle {
+            val decor = screen.activity.window.decorView
+            val window = WindowInspector.getGlobalWindowViews().last()
+            assertNotSame("Usage opens in its own popup window", decor, window)
+            val params = window.layoutParams as android.view.WindowManager.LayoutParams
+            val viewport = android.graphics.Rect().also(decor::getWindowVisibleDisplayFrame)
+            val gap = (8 * screen.density.density).roundToInt()
+            val rightLimit = (viewport.width() - window.width - gap).coerceAtLeast(gap)
+            val bottomLimit = (viewport.height() - window.height - gap).coerceAtLeast(gap)
+            val above = anchor.top.roundToInt() - gap - window.height
+            val y = if (above >= gap) above else anchor.bottom.roundToInt() + gap
+            assertEquals("Horizontal anchor", anchor.left.roundToInt().coerceIn(gap, rightLimit), params.x)
+            assertEquals("Vertical anchor", y.coerceIn(gap, bottomLimit), params.y)
+            assertTrue(window.width <= viewport.width() && window.height <= viewport.height())
         }
     }
 
@@ -688,7 +727,7 @@ class ReplyBubbleInteractionTest {
         next.performClick()
         screen.onNodeWithText("Last revision").assertIsDisplayed()
         usage.performScrollTo().performClick()
-        assertUsageRows(R.string.turn_first_response to label(R.string.thread_not_recorded))
+        assertUsageRows(R.string.turn_usage_ttft_short to label(R.string.thread_not_recorded))
     }
 
     @Test fun deletingMiddleVersionKeepsContextAndForkCopiesOnlyTheSurvivingVisibleRevision() {
@@ -860,84 +899,101 @@ class ReplyBubbleInteractionTest {
         screen.onNodeWithText("0 tokens").assertDoesNotExist()
         next.performClick()
         screen.onNodeWithText("99999 tokens").assertHasClickAction().performClick()
-        assertUsageRows(R.string.turn_total to "99999", R.string.turn_input to label(R.string.context_usage_not_reported),
-            R.string.turn_first_response to label(R.string.thread_not_recorded))
+        val missing = label(R.string.thread_not_recorded)
+        assertUsageRows(R.string.thread_context to missing, R.string.turn_usage_ttft_short to missing)
+        assertUsageLegend()
+        assertIncompleteUsage()
     }
 
     @Test fun partialUsageShowsMeasuredZerosAndOmitsAnUnmeasurableRate() {
         val reply = answer.copy(usage = TokenUsage(outputTokens = 0), timing = ReplyTiming(0, null, 0))
         open(initial = usageChat(reply))
         confirm(R.string.turn_usage)
-        assertUsageRows(R.string.turn_output to "0", R.string.turn_tps to label(R.string.thread_not_recorded),
-            R.string.turn_first_response to label(R.string.thread_not_recorded), R.string.turn_elapsed to "0 ms")
+        val missing = label(R.string.thread_not_recorded)
+        assertUsageRows(R.string.thread_context to missing, R.string.turn_tps to missing,
+            R.string.turn_usage_ttft_short to missing, R.string.turn_elapsed to "0.0s")
+        assertUsageLegend()
+        assertIncompleteUsage()
     }
 
-    @Test fun zeroTotalInputShowsBothZeroCountsWithoutACachePercentage() {
+    @Test fun zeroInputLeavesOneMeasuredOutputSegmentWithoutAWindowPercentage() {
         open(initial = usageChat(answer.copy(usage = TokenUsage(inputTokens = 0, cachedInputTokens = 0, outputTokens = 12))))
         screen.onNodeWithTag("turn-usage-button").performClick()
-        assertUsageRows(R.string.turn_total to "12", R.string.turn_input to "0", R.string.turn_cached to "0",
-            R.string.turn_uncached to "0")
-        assertNoCachePercentage()
+        assertUsageRows(R.string.thread_context to "12")
+        assertUsageLegend(R.string.turn_output to "12")
+        val pixels = usageBarPixels()
+        assertTrue("Output fills the bar when it is the only measured category",
+            (1 until pixels.lastIndex).all { pixels[it] == pixels[pixels.size / 2] })
+    }
+
+    @Test fun zeroUsageWithAKnownWindowHasOnlyAnEmptyTrack() {
+        open(initial = usageChat(answer.copy(parameters = mapOf("context_window_tokens" to "200"),
+            usage = TokenUsage(inputTokens = 0, cachedInputTokens = 0, outputTokens = 0))))
+        setStyle(MessageStyle(tone = MessageTone.Dark))
+        openUsageAtItsAnchor()
+        assertUsageRows(R.string.thread_context to "0 / 200 · 0%")
+        assertUsageLegend()
+        val pixels = usageBarPixels()
+        assertTrue("A zero receipt paints the neutral window only",
+            (1 until pixels.lastIndex).all { pixels[it] == parseColor("#393939") })
     }
 
     @Test fun aKnownContextWindowCannotSubstituteForMissingCacheUsage() {
         open(initial = usageChat(answer.copy(parameters = mapOf("context_window_tokens" to "200"),
             usage = TokenUsage(inputTokens = 80, outputTokens = 20))))
         screen.onNodeWithTag("turn-usage-button").performClick()
-        val missing = label(R.string.context_usage_not_reported)
-        assertUsageRows(R.string.thread_context to screen.activity.getString(R.string.context_used_share, "80 / 200", "40%"),
-            R.string.turn_input to "80", R.string.turn_cached to missing, R.string.turn_uncached to missing)
-        assertNoCachePercentage()
+        assertUsageRows(R.string.thread_context to "100 / 200 · 50%")
+        assertUsageLegend(R.string.turn_output to "20")
+        assertIncompleteUsage()
     }
 
-    private fun assertNoCachePercentage() {
-        val panel = hasAnyAncestor(hasTestTag("turn-usage-panel"))
-        screen.onAllNodes(panel and SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo),
-            useUnmergedTree = true).assertCountEquals(0)
-        screen.onNodeWithTag("usage-input-bar", useUnmergedTree = true).assertDoesNotExist()
-        for (id in listOf(R.string.turn_cached, R.string.turn_uncached))
-            screen.onNode(panel and hasText(label(id)) and hasText("%", substring = true)).assertDoesNotExist()
+    private fun assertIncompleteUsage() {
+        screen.onNodeWithTag("usage-context-bar", useUnmergedTree = true).assertDoesNotExist()
+        screen.onNode(hasAnyAncestor(hasTestTag("turn-usage-panel")) and
+            hasText(label(R.string.turn_usage_breakdown_incomplete))).assertIsDisplayed()
     }
 
-    @Test fun noCacheHitsPaintOneUnbrokenMissSegment() = checkCacheTrackPixels(hits = 0)
-    @Test fun allCacheHitsPaintOneUnbrokenHitSegment() = checkCacheTrackPixels(hits = 64)
-    @Test fun oneCacheHitDoesNotGrowToTheWidthOfARoundCap() = checkCacheTrackPixels(hits = 1)
-    @Test fun subpixelCacheHitLeavesNoFullPixelSegmentOrFixedGap() = checkCacheTrackPixels(hits = 1, total = 1_000_000)
-
-    private fun checkCacheTrackPixels(hits: Int, total: Int = 64) {
-        open(initial = usageChat(answer.copy(usage = TokenUsage(inputTokens = total.toLong(), cachedInputTokens = hits.toLong()))))
-        screen.onNodeWithTag("turn-usage-button").performClick()
-        assertUsageRows(R.string.turn_input to total.toString(), R.string.turn_cached to hits.toString(),
-            R.string.turn_uncached to (total - hits).toString())
-        val bar = screen.onNodeWithTag("usage-input-bar", useUnmergedTree = true).fetchSemanticsNode()
-        val inPanel = hasAnyAncestor(hasTestTag("turn-usage-panel"))
-        screen.onAllNodes(inPanel and SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)).assertCountEquals(0)
-        val percentages = java.text.NumberFormat.getPercentInstance(screen.activity.resources.configuration.locales[0])
-            .apply { maximumFractionDigits = 1 }
-        screen.onNodeWithTag("usage-input-breakdown").assertTextEquals(label(R.string.turn_cached),
-            percentages.format(hits.toDouble() / total), hits.toString(), label(R.string.turn_uncached),
-            percentages.format((total - hits).toDouble() / total), (total - hits).toString())
-        val row = screen.runOnIdle {
+    private fun usageBarPixels(): IntArray {
+        val bars = screen.onAllNodesWithTag("usage-context-bar", useUnmergedTree = true)
+        val bounds = bars.assertCountEquals(1)[0].assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        return screen.runOnIdle {
             val image = WindowInspector.getGlobalWindowViews().last().drawToBitmap()
-            val bounds = bar.boundsInRoot
             try {
                 IntArray(bounds.width.roundToInt()) { x -> image.getPixel(bounds.left.roundToInt() + x, bounds.center.y.toInt()) }
             } finally { image.recycle() }
         }
-        val hitColors = setOf(parseColor("#ACC8F9"), parseColor("#415E92"))
+    }
+
+    @Test fun noCacheHitsPaintOneUnbrokenMissSegment() = checkCacheTrackPixels(hits = 0)
+    @Test fun allCacheHitsPaintOneUnbrokenHitSegment() = checkCacheTrackPixels(hits = 64)
+    @Test fun oneCacheHitHasAVisibleMarkerAndAnExactLegendCount() = checkCacheTrackPixels(hits = 1)
+    @Test fun aSubpixelShareStillHasOneVisibleMarkerAndOneGap() = checkCacheTrackPixels(hits = 1, total = 1_000_000)
+
+    private fun checkCacheTrackPixels(hits: Int, total: Int = 64) {
+        open(initial = usageChat(answer.copy(usage = TokenUsage(inputTokens = total.toLong(),
+            cachedInputTokens = hits.toLong(), outputTokens = 0))))
+        setStyle(MessageStyle(tone = MessageTone.Dark))
+        screen.onNodeWithTag("turn-usage-button").performClick()
+        val numbers = java.text.NumberFormat.getIntegerInstance(screen.activity.resources.configuration.locales[0])
+        assertUsageRows(R.string.thread_context to numbers.format(total))
+        val entries = buildList {
+            if (hits > 0) add(R.string.turn_usage_cached_short to numbers.format(hits))
+            if (total > hits) add(R.string.turn_input to numbers.format(total - hits))
+        }
+        assertUsageLegend(*entries.toTypedArray())
+        val row = usageBarPixels()
+        val hitColor = io.hydrion.hub.ui.theme.HubStyle.Blue.toArgb()
         if (hits == 1) {
-            val hitPixels = row.count { it in hitColors }
-            assertTrue("A small recorded share stays proportional: $hitPixels of ${row.size}",
-                kotlin.math.abs(hitPixels - row.size.toFloat() / total) <= 2f)
-            if (row.size.toDouble() / total < .01) {
-                assertEquals(0, hitPixels)
-                val miss = row[row.size / 2]
-                assertTrue("No gap inside the miss segment", (1 until row.lastIndex).all { row[it] == miss })
-            }
+            val firstMiss = row.indexOf(row[row.size / 2])
+            val lastHit = row.lastIndexOf(hitColor)
+            assertEquals("Small positive categories retain an 8dp marker", 8 * screen.density.density,
+                row.count { it == hitColor }.toFloat(), 2f)
+            assertEquals("There is a single 2dp gap", 2 * screen.density.density, (firstMiss - lastHit - 1).toFloat(), 2f)
+            assertTrue("Uncached input occupies the rest of the bar",
+                (firstMiss until row.lastIndex).all { row[it] == row[row.size / 2] })
         } else {
             val fill = row[row.size / 2]
-            assertEquals(hits == total, fill in hitColors)
-            // Ignore only the antialiased outermost pixel at either end.
+            assertEquals(hits == total, fill == hitColor)
             assertTrue((1 until row.lastIndex).all { row[it] == fill })
         }
     }
@@ -946,31 +1002,90 @@ class ReplyBubbleInteractionTest {
         val reply = answer.copy(usage = TokenUsage(outputTokens = 0), timing = ReplyTiming(null, null, 1005))
         open(initial = usageChat(reply))
         confirm(R.string.turn_usage)
-        assertUsageRows(R.string.turn_output to "0", R.string.turn_tps to "0.0 tok/s", R.string.turn_elapsed to "1.01 s")
+        assertUsageRows(R.string.turn_tps to "0.0 tok/s", R.string.turn_elapsed to "1.0s")
+        assertUsageLegend()
     }
 
-    @Test fun englishUsageBriefShowsMeasuredPartitionsAndScope() = checkUsageBrief("First response")
+    @Test fun englishUsageBriefShowsMeasuredPartitionsAndScope() = checkUsageBrief("Usage", twoRequests = false)
 
     @Test @Config(qualifiers = "zh-rCN-h915dp")
-    fun chineseUsageBriefShowsMeasuredPartitionsAndScope() = checkUsageBrief("首次响应")
+    fun chineseUsageBriefShowsMeasuredPartitionsAndScope() = checkUsageBrief("用量", twoRequests = true)
 
-    private fun checkUsageBrief(firstResponseLabel: String) {
-        val reply = answer.copy(parameters = mapOf("context_window_tokens" to "1000000"),
-            usage = TokenUsage(inputTokens = 123_456, cachedInputTokens = 100_000,
-            outputTokens = 150_000, reasoningTokens = 99_999, totalTokens = 273_456),
-            timing = ReplyTiming(firstTokenMs = 999, firstBodyMs = 1000, elapsedMs = 1250))
+    private fun checkUsageBrief(title: String, twoRequests: Boolean) {
+        val rounds = buildList {
+            if (twoRequests) add(RequestTimeline(1, startedMs = 500, toolMs = listOf(550), endedMs = 750))
+            add(RequestTimeline(if (twoRequests) 2 else 1, startedMs = 1000, firstBodyMs = 1200, endedMs = 1750))
+        }
+        val reply = answer.copy(parameters = mapOf("context_window_tokens" to "1024"),
+            usage = TokenUsage(inputTokens = 176, cachedInputTokens = 32, outputTokens = 48, totalTokens = 224),
+            requestTimeline = rounds)
         open(initial = usageChat(reply))
-        assertEquals(firstResponseLabel, label(R.string.turn_first_response))
-        screen.onNodeWithText("273.46k tokens").assertHasClickAction().performTouchInput { click() }
-        assertUsageRows(R.string.turn_total to "273456", R.string.turn_input to "123456",
-            R.string.turn_cached to "100000", R.string.turn_output to "150000", R.string.turn_reasoning to "99999",
-            R.string.turn_uncached to "23456", R.string.turn_usage_reply_text to "50001",
-            R.string.thread_context to screen.activity.getString(R.string.context_used_share, "123.46k / 1000.00k", "12.3%"),
-            R.string.turn_tps to "120000.0 tok/s", R.string.turn_first_response to label(R.string.thread_not_recorded),
-            R.string.turn_elapsed to "1.25 s")
-        screen.onNodeWithTag("usage-input-bar", useUnmergedTree = true).assertIsDisplayed()
-        for (tag in listOf("usage-total-bar", "usage-window-bar", "usage-output-bar"))
+        setStyle(MessageStyle(tone = MessageTone.Dark))
+        screen.onNodeWithText("224 tokens").assertHasClickAction()
+        openUsageAtItsAnchor()
+        assertEquals(title, label(R.string.turn_usage_popup_title))
+        assertUsageRows(R.string.thread_context to "224 / 1.0K · 22%", R.string.turn_tps to "64.0 tok/s",
+            R.string.turn_elapsed to "0.8s", R.string.turn_usage_ttft_short to label(R.string.thread_not_recorded))
+        val steps = screen.onNode(hasAnyAncestor(hasTestTag("turn-usage-panel")) and hasText(label(R.string.turn_usage_request_steps)))
+        if (twoRequests) steps.assertTextEquals(label(R.string.turn_usage_request_steps), "2") else steps.assertDoesNotExist()
+        assertUsageLegend(R.string.turn_usage_cached_short to "32", R.string.turn_input to "144", R.string.turn_output to "48")
+        val row = usageBarPixels()
+        val gap = 2 * screen.density.density
+        val paint = row.size - 3 * gap
+        val marker = 8 * screen.density.density
+        val cached = maxOf(marker, paint * 32 / 1024)
+        val input = maxOf(marker, paint * 144 / 1024)
+        val output = maxOf(marker, paint * 48 / 1024)
+        val widths = listOf(cached, input, output, paint - cached - input - output)
+        var left = 0f
+        val fills = widths.map { width ->
+            val color = row[(left + width / 2).toInt()]
+            assertEquals("Segment start", left, row.indexOf(color).toFloat(), 2f)
+            assertEquals("Segment end", left + width, row.lastIndexOf(color) + 1f, 2f)
+            left += width + gap
+            color
+        }
+        assertEquals(4, fills.distinct().size)
+        assertEquals(io.hydrion.hub.ui.theme.HubStyle.Blue.toArgb(), fills.first())
+        assertEquals(parseColor("#393939"), fills.last())
+        val legendBounds = listOf("cached", "input", "output").map {
+            screen.onNodeWithTag("usage-legend-$it").fetchSemanticsNode().boundsInRoot
+        }
+        val swatches = screen.runOnIdle {
+            val image = WindowInspector.getGlobalWindowViews().last().drawToBitmap()
+            try {
+                legendBounds.map { box -> image.getPixel((box.left + 3 * screen.density.density).toInt(), box.center.y.toInt()) }
+            } finally { image.recycle() }
+        }
+        assertEquals("Each legend marker identifies its matching segment", fills.take(3), swatches)
+        for (tag in listOf("usage-input-bar", "usage-window-bar", "usage-output-bar"))
             screen.onNodeWithTag(tag, useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w260dp-h915dp-xhdpi")
+    fun narrowLargeTextUsageLegendWrapsAndKeepsEachExactCount() {
+        val reply = answer.copy(usage = TokenUsage(inputTokens = 123_456, cachedInputTokens = 100_000,
+            outputTokens = 150_000, totalTokens = 273_456))
+        open(width = 224.dp, fontScale = 1.8f, initial = usageChat(reply))
+        openUsageAtItsAnchor()
+        assertUsageRows(R.string.thread_context to "273,456")
+        val entries = listOf(R.string.turn_usage_cached_short to "100,000", R.string.turn_input to "23,456",
+            R.string.turn_output to "150,000")
+        assertUsageLegend(*entries.toTypedArray())
+        val inside = hasAnyAncestor(hasTestTag("usage-context-legend"))
+        val boxes = entries.map { (labelId, count) ->
+            val text = screen.onNode(inside and hasText(count), useUnmergedTree = true)
+            val item = screen.onNode(inside and hasText(label(labelId))).getUnclippedBoundsInRoot()
+            val result = layoutOf(text)
+            val last = result.getBoundingBox(count.lastIndex)
+            val measured = "$count in $item, text=${result.size}, lines=${result.lineCount}, " +
+                "overflowWidth=${result.didOverflowWidth}, overflowHeight=${result.didOverflowHeight}, last=$last"
+            assertFalse(measured, result.hasVisualOverflow)
+            assertEquals(measured, 1, result.lineCount)
+            assertTrue(measured, last.right <= result.size.width && last.bottom <= result.size.height)
+            item
+        }
+        assertTrue("Legend items wrap inside the popup", boxes.last().top >= boxes.first().bottom)
     }
 
     @OptIn(ExperimentalComposeUiApi::class, ExperimentalTestApi::class)
@@ -1277,10 +1392,9 @@ class ReplyBubbleInteractionTest {
         screen.onNodeWithContentDescription(label(R.string.turn_close_details)).performClick()
         screen.onNodeWithText(label(R.string.turn_tool_before_body)).assertDoesNotExist()
         screen.onNodeWithText("30 tokens").performClick()
-        assertUsageRows(R.string.turn_input to "20", R.string.turn_cached to "0", R.string.turn_output to "10",
-            R.string.turn_reasoning to "4", R.string.turn_usage_other_output to "6",
-            R.string.turn_first_response to label(R.string.thread_not_recorded),
-            R.string.turn_elapsed to "200 ms", R.string.turn_tps to label(R.string.thread_not_recorded))
+        assertUsageRows(R.string.thread_context to "30", R.string.turn_usage_ttft_short to label(R.string.thread_not_recorded),
+            R.string.turn_elapsed to "0.2s", R.string.turn_tps to label(R.string.thread_not_recorded))
+        assertUsageLegend(R.string.turn_input to "20", R.string.turn_output to "10")
     }
 
     @Test @Config(qualifiers = "en-rUS-w407dp-h915dp-xxhdpi")

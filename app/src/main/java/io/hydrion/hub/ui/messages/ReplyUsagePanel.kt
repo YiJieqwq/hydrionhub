@@ -14,17 +14,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.hydrion.hub.R
 import io.hydrion.hub.ui.theme.HubShapes
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.text.NumberFormat
 
 @Composable
@@ -37,84 +36,133 @@ internal fun replyUsagePercent(value: Double): String {
 
 @Composable
 internal fun ReplyUsagePanel(usage: ReplyUsageReading) {
-    val scheme = MaterialTheme.colorScheme
-    val dark = scheme.surface.luminance() < .5f
-    val inputColor = if (dark) Color(0xFFACC8F9) else Color(0xFF415E92)
-    val outputColor = if (dark) Color(0xFFE2B6E8) else Color(0xFF885292)
-    val secondary = scheme.onSurface.copy(alpha = .3f)
+    val colors = MaterialTheme.colorScheme
+    val shares = usage.contextShares
+    val bands = listOf(
+        UsageBand("cached", R.string.turn_usage_cached_short, usage.input.subset, shares?.cached, colors.primary),
+        UsageBand("input", R.string.turn_input, usage.input.remainder, shares?.uncached, colors.primary.copy(alpha = .45f)),
+        UsageBand("output", R.string.turn_output, usage.output.total, shares?.output, colors.tertiary),
+        UsageBand("free", null, null, shares?.remaining, colors.surfaceContainerHighest)
+    )
     val unrecorded = stringResource(R.string.thread_not_recorded)
     val config = LocalConfiguration.current
+    val locale = config.locales[0]
+    val numbers = remember(locale) { NumberFormat.getIntegerInstance(locale) }
+    val total = usage.contextTotal
+    val ratio = usage.contextFraction
+    val context = when {
+        total == null -> unrecorded
+        usage.window == null || ratio == null -> numbers.format(total)
+        else -> {
+            val percent = remember(locale, ratio) {
+                NumberFormat.getPercentInstance(locale).apply {
+                    maximumFractionDigits = 0
+                    roundingMode = RoundingMode.HALF_UP
+                }.format(ratio)
+            }
+            stringResource(R.string.turn_usage_popup_context, compactContextCount(total),
+                compactContextCount(usage.window.toLong()), percent)
+        }
+    }
     Surface(modifier = Modifier.testTag("turn-usage-panel"), shape = HubShapes.Small,
-        color = scheme.surface, shadowElevation = 4.dp) {
+        color = colors.surface, shadowElevation = 4.dp) {
         Column(Modifier.widthIn(max = (config.screenWidthDp - 16).coerceAtLeast(1).dp).width(246.dp)
             .heightIn(max = (config.screenHeightDp - 16).coerceAtLeast(1).dp)
             .verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            UsageValue(R.string.turn_total, count(usage.total), strong = true)
-            val measured = usage.windowUsed
-            val context = if (usage.input.total == null && usage.window == null) unrecorded else {
-                val ratio = stringResource(R.string.context_used_of,
-                    usage.input.total?.let { formatBriefTokenCount(it) } ?: "—",
-                    usage.window?.let { formatBriefTokenCount(it.toLong()) } ?: "—")
-                if (measured == null) ratio else stringResource(R.string.context_used_share, ratio, replyUsagePercent(measured))
+            verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(stringResource(R.string.turn_usage_popup_title), style = MaterialTheme.typography.titleSmall)
+            UsageMetric(R.string.thread_context, context, modifier = Modifier.testTag("usage-context-row"),
+                valueColor = if ((ratio ?: 0.0) >= .9) colors.error else colors.onSurface)
+            val painted = bands.filter { (it.share ?: 0.0) > 0 }
+            if (painted.isNotEmpty()) ContextBar(painted)
+            val named = bands.filter { it.label != null && (it.count ?: 0) > 0 }
+            if (named.isNotEmpty()) ContextLegend(named, numbers)
+            val hasTokenRecord = usage.total != null || usage.input.total != null || usage.input.subset != null ||
+                usage.output.total != null || usage.output.subset != null
+            if (hasTokenRecord && (total == null || usage.input.remainder == null)) {
+                Text(stringResource(R.string.turn_usage_breakdown_incomplete), style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant)
             }
-            UsageValue(R.string.thread_context, context)
+            HorizontalDivider(Modifier.padding(vertical = 2.dp), color = colors.outlineVariant)
+            usage.recordedSteps?.let { UsageMetric(R.string.turn_usage_request_steps, numbers.format(it)) }
+            UsageMetric(R.string.turn_tps, usage.tokensPerSecond?.let { stringResource(R.string.turn_tps_value, it) } ?: unrecorded)
+            UsageMetric(R.string.turn_elapsed, usage.durationMs?.let {
+                stringResource(R.string.turn_usage_duration_seconds, BigDecimal.valueOf(it, 3))
+            } ?: unrecorded)
+            UsageMetric(R.string.turn_usage_ttft_short, usage.ttftMs?.let { localizedDuration(it) } ?: unrecorded)
+        }
+    }
+}
 
-            UsageValue(R.string.turn_input, count(usage.input.total), strong = true)
-            // The two legend rows describe one static composition, including its exact counts.
-            Column(Modifier.fillMaxWidth().testTag("usage-input-breakdown").semantics(mergeDescendants = true) {},
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                usage.input.fraction?.let { fraction -> InputCacheBar(fraction, inputColor, secondary) }
-                UsageBreakdown(usage.input, R.string.turn_cached, R.string.turn_uncached, inputColor, secondary, mergeRows = false)
+private data class UsageBand(val key: String, val label: Int?, val count: Long?, val share: Double?, val color: Color)
+
+@Composable
+private fun compactContextCount(count: Long): String {
+    val locale = LocalConfiguration.current.locales[0]
+    return remember(count, locale) {
+        val (unit, suffix) = when {
+            count >= 1_000_000_000L -> 1_000_000_000L to "B"
+            count >= 1_000_000L -> 1_000_000L to "M"
+            count >= 1_000L -> 1_000L to "K"
+            else -> 1L to ""
+        }
+        NumberFormat.getNumberInstance(locale).apply {
+            isGroupingUsed = false
+            maximumFractionDigits = if (count % unit == 0L) 0 else 1
+            minimumFractionDigits = maximumFractionDigits
+            roundingMode = RoundingMode.HALF_UP
+        }.format(BigDecimal.valueOf(count).divide(BigDecimal.valueOf(unit))) + suffix
+    }
+}
+
+@Composable
+private fun ContextBar(bands: List<UsageBand>) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height(8.dp).testTag("usage-context-bar").clearAndSetSemantics {}) {
+        if (maxWidth <= 0.dp) return@BoxWithConstraints
+        val gap = minOf(2.dp / maxWidth, .5f / bands.size)
+        val paint = 1f - gap * (bands.size - 1)
+        val dot = minOf(8.dp / maxWidth, paint / bands.size)
+        // Keep a real nonzero category visible. Reserve space for later categories before sizing this one.
+        val minimums = bands.map { band ->
+            if (band.label == null) minOf(dot, band.share!!.toFloat() * paint) else dot
+        }
+        var remainingMinimum = minimums.sum()
+        var remaining = paint
+        var left = 0f
+        bands.forEachIndexed { index, band ->
+            remainingMinimum = (remainingMinimum - minimums[index]).coerceAtLeast(0f)
+            val desired = maxOf(minimums[index], band.share!!.toFloat() * paint)
+            val width = if (index == bands.lastIndex) remaining else minOf(desired, (remaining - remainingMinimum).coerceAtLeast(0f))
+            MeasuredBarSegment(band.color, Modifier.matchParentSize().testTag("usage-segment-${band.key}"), left, width)
+            remaining = (remaining - width).coerceAtLeast(0f)
+            left += width + gap
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ContextLegend(bands: List<UsageBand>, numbers: NumberFormat) {
+    FlowRow(Modifier.fillMaxWidth().testTag("usage-context-legend"),
+        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        bands.forEach { band ->
+            Row(Modifier.width(IntrinsicSize.Max).testTag("usage-legend-${band.key}").semantics(mergeDescendants = true) {},
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Box(Modifier.size(6.dp).background(band.color, CircleShape))
+                Text(stringResource(band.label!!), style = MaterialTheme.typography.labelSmall)
+                Text(numbers.format(band.count), style = MaterialTheme.typography.labelSmall)
             }
-            UsageValue(R.string.turn_output, count(usage.output.total), strong = true)
-            UsageBreakdown(usage.output, R.string.turn_reasoning,
-                if (usage.textOnly) R.string.turn_usage_reply_text else R.string.turn_usage_other_output,
-                outputColor, secondary)
-
-            HorizontalDivider(Modifier.padding(vertical = 2.dp), color = scheme.outlineVariant)
-            UsageValue(R.string.turn_elapsed, usage.durationMs?.let { localizedDuration(it) } ?: unrecorded)
-            UsageValue(R.string.turn_tps, usage.tokensPerSecond?.let { stringResource(R.string.turn_tps_value, it) } ?: unrecorded)
-            UsageValue(R.string.turn_first_response, usage.firstResponseMs?.let { localizedDuration(it) } ?: unrecorded)
         }
     }
 }
 
 @Composable
-private fun count(value: Long?) = value?.toString() ?: stringResource(R.string.context_usage_not_reported)
-
-@Composable
-private fun UsageBreakdown(partition: UsagePartition, firstLabel: Int, secondLabel: Int,
-    color: Color, secondary: Color, mergeRows: Boolean = true) {
-    UsageValue(firstLabel, count(partition.subset), dot = color, share = partition.fraction, mergeRow = mergeRows)
-    UsageValue(secondLabel, count(partition.remainder), dot = secondary,
-        share = partition.fraction?.let { 1.0 - it }, mergeRow = mergeRows)
-}
-
-@Composable
-private fun InputCacheBar(hitFraction: Double, hitColor: Color, missColor: Color) {
-    BoxWithConstraints(Modifier.fillMaxWidth().height(8.dp).testTag("usage-input-bar").clearAndSetSemantics {}) {
-        val missFraction = 1.0 - hitFraction
-        val gap = minOf(2.dp.value / maxWidth.value.toDouble(), hitFraction, missFraction)
-        val available = 1.0 - gap
-        val hitWidth = hitFraction * available
-        MeasuredBarSegment(hitColor, Modifier.matchParentSize(), lengthFraction = hitWidth.toFloat())
-        MeasuredBarSegment(missColor, Modifier.matchParentSize(), (hitWidth + gap).toFloat(), (missFraction * available).toFloat())
-    }
-}
-
-@Composable
-private fun UsageValue(label: Int, value: String, strong: Boolean = false, dot: Color? = null,
-    share: Double? = null, mergeRow: Boolean = true) {
-    val ink = MaterialTheme.colorScheme.onSurface
-    Row(Modifier.fillMaxWidth().semantics(mergeDescendants = mergeRow) {},
-        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (dot != null) Box(Modifier.size(6.dp).background(dot, CircleShape))
-        Text(stringResource(label), Modifier.weight(1f), color = ink.copy(alpha = if (strong) 1f else .78f),
-            fontSize = 12.sp, lineHeight = 15.sp, letterSpacing = 0.sp,
-            fontWeight = if (strong) FontWeight.Medium else FontWeight.Normal)
-        share?.let { Text(replyUsagePercent(it), color = ink.copy(alpha = .65f), fontSize = 11.sp,
-            lineHeight = 15.sp, letterSpacing = 0.sp) }
-        Text(value, color = ink, fontSize = 12.sp, lineHeight = 15.sp, letterSpacing = 0.sp)
+private fun UsageMetric(label: Int, value: String, modifier: Modifier = Modifier,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface) {
+    Row(modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(label), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.labelMedium, color = valueColor)
     }
 }

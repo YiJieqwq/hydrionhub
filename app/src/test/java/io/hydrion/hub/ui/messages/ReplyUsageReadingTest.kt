@@ -7,6 +7,59 @@ import org.junit.Test
 class ReplyUsageReadingTest {
     private val reply = Message(role = Role.Assistant, text = "Hello")
 
+    @Test fun contextBarScalesTheLastReceiptsCachedUncachedAndOutputAgainstItsOwnWindow() {
+        val last = TokenUsage(inputTokens = 8580, outputTokens = 69, cachedInputTokens = 3712)
+        val rounds = listOf(RequestTimeline(1, 100, toolMs = listOf(200), endedMs = 300),
+            RequestTimeline(2, 500, firstBodyMs = 600, endedMs = 1250))
+        fun read(window: Int?) = requireNotNull(replyUsageReading(reply.copy(usage = last,
+            parameters = window?.let { mapOf("context_window_tokens" to it.toString()) }.orEmpty(),
+            requestTimeline = rounds)))
+        val large = read(1_000_000)
+        assertEquals(8649L, large.contextTotal)
+        assertEquals(.008649, large.contextFraction!!, 1e-9)
+        assertEquals(.00858, large.windowUsed!!, 1e-9)
+        assertEquals(4868L, large.input.remainder)
+        assertEquals(ContextTokenShares(.003712, .004868, .000069, .991351), large.contextShares)
+        assertEquals(750L, large.durationMs)
+        assertEquals(2, large.recordedSteps)
+        assertEquals(92.0, large.tokensPerSecond!!, 0.0)
+        assertNull(large.ttftMs)
+
+        val unbounded = read(null)
+        assertNull(unbounded.contextFraction)
+        val occupied = ContextTokenShares(3712.0 / 8649, 4868.0 / 8649, 69.0 / 8649, 0.0)
+        assertEquals(occupied, unbounded.contextShares)
+        val full = read(2000)
+        assertEquals(8649.0 / 2000, full.contextFraction!!, 1e-9)
+        assertEquals(occupied, full.contextShares)
+    }
+
+    @Test fun partialReceiptsAndInconsistentSplitsDoNotInventSegments() {
+        fun read(usage: TokenUsage, window: Int? = 100) = requireNotNull(replyUsageReading(reply.copy(usage = usage,
+            parameters = window?.let { mapOf("context_window_tokens" to it.toString()) }.orEmpty())))
+        val totalOnly = read(TokenUsage(totalTokens = 30))
+        assertEquals(30L, totalOnly.total)
+        assertNull(totalOnly.contextTotal)
+        assertNull(totalOnly.contextFraction)
+        assertNull(totalOnly.contextShares)
+        val noCache = read(TokenUsage(inputTokens = 24, outputTokens = 6))
+        assertEquals(30L, noCache.contextTotal)
+        assertNull(noCache.input.subset)
+        assertNull(noCache.contextShares)
+        assertNull(read(TokenUsage(inputTokens = 15)).contextTotal)
+        assertNull(read(TokenUsage(24, 6, cachedInputTokens = 25)).contextShares)
+        val inconsistent = read(TokenUsage(24, 6, totalTokens = 70, cachedInputTokens = 5))
+        assertEquals(70L, inconsistent.total)
+        assertNull(inconsistent.contextTotal)
+        assertNull(inconsistent.contextFraction)
+        assertNull(inconsistent.contextShares)
+        assertNull(read(TokenUsage(Long.MAX_VALUE, 1, cachedInputTokens = 4)).contextShares)
+        assertEquals(ContextTokenShares(.0, .24, .06, .7), read(TokenUsage(24, 6, cachedInputTokens = 0)).contextShares)
+        val zero = TokenUsage(0, 0, cachedInputTokens = 0)
+        assertEquals(ContextTokenShares(.0, .0, .0, 1.0), read(zero).contextShares)
+        assertNull(read(zero, null).contextShares)
+    }
+
     @Test fun partitionsNeverDoubleCountAndUnknownIsDifferentFromZero() {
         val reading = requireNotNull(replyUsageReading(reply.copy(
             parameters = mapOf("context_window_tokens" to "200"),
@@ -55,12 +108,12 @@ class ReplyUsageReadingTest {
         val saved = generation.record(complete, true).copy(requestTimeline = meter.finishTimeline())
         assertEquals(1000L, saved.timing!!.firstTokenMs)
         assertEquals(1600L, saved.requestTimeline.single().firstBodyMs)
-        // Actual first response was 600 ms. The wire stores no first-reasoning instant.
-        assertNull(requireNotNull(replyUsageReading(saved)).firstResponseMs)
+        // The wire stores neither an instant for the first reasoning delta nor a first model token.
+        assertNull(requireNotNull(replyUsageReading(saved)).ttftMs)
         assertEquals(1600L, requireNotNull(replyUsageReading(saved)).durationMs)
     }
 
-    @Test fun oneCompletedWireWithObservedTextOrToolCanReportFirstResponse() {
+    @Test fun wireAndGenerationSnapshotTimesAreNeverReportedAsFirstModelToken() {
         var now = 400L
         val meter = RequestInputMeter(reply) { now }
         meter.begin("fixture")
@@ -77,14 +130,20 @@ class ReplyUsageReadingTest {
         wire.observe(complete)
         val row = complete.copy(requestTimeline = meter.finishTimeline())
         val reading = requireNotNull(replyUsageReading(row))
-        assertEquals(600L, reading.firstResponseMs)
+        assertNull(reading.ttftMs)
         assertEquals(10.0, reading.tokensPerSecond!!, 1e-9)
-        assertFalse(reading.textOnly)
+        assertNull(reading.recordedSteps)
         val first = row.requestTimeline.single()
         val textOnly = reply.copy(requestTimeline = listOf(first.copy(toolMs = emptyList())))
-        assertEquals(1200L, requireNotNull(replyUsageReading(textOnly)).firstResponseMs)
-        assertNull(requireNotNull(replyUsageReading(row.copy(status = Generation.Stopped))).firstResponseMs)
-        assertNull(requireNotNull(replyUsageReading(row.copy(requestTimeline = listOf(first, first.copy(number = 2))))).firstResponseMs)
+        assertEquals(1600L, first.firstBodyMs)
+        assertNull(requireNotNull(replyUsageReading(textOnly)).ttftMs)
+        assertNull(requireNotNull(replyUsageReading(textOnly.copy(timing = ReplyTiming(1200, 1200, 1200)))).ttftMs)
+        assertNull(requireNotNull(replyUsageReading(textOnly.copy(requestTimeline =
+            listOf(first.copy(firstBodyMs = first.startedMs, toolMs = emptyList()))))).ttftMs)
+        assertNull(requireNotNull(replyUsageReading(textOnly.copy(timing = ReplyTiming(50, 650, 1000)))).ttftMs)
+        assertNull(requireNotNull(replyUsageReading(textOnly.copy(text = "   Hello"))).ttftMs)
+        assertNull(requireNotNull(replyUsageReading(row.copy(status = Generation.Stopped))).ttftMs)
+        assertNull(requireNotNull(replyUsageReading(row.copy(requestTimeline = listOf(first, first.copy(number = 2))))).ttftMs)
     }
     @Test fun aLegacyToolOrInterruptedContinuationCannotBorrowThePreviousRequestsRate() {
         val receipt = TokenUsage(100, 20, 120)
@@ -100,6 +159,8 @@ class ReplyUsageReadingTest {
             val stopped = requireNotNull(replyUsageReading(legacy.copy(status = status, requestTimeline = rounds)))
             assertNull(stopped.total)
             assertNull(stopped.output.total)
+            assertNull(stopped.contextTotal)
+            assertNull(stopped.contextShares)
             assertNull(stopped.tokensPerSecond)
             assertEquals(400L, stopped.durationMs)
         }
@@ -108,6 +169,7 @@ class ReplyUsageReadingTest {
         val openLast = requireNotNull(replyUsageReading(legacy.copy(requestTimeline =
             listOf(rounds.first(), rounds.last().copy(endedMs = null)))))
         assertNull(openLast.durationMs)
+        assertNull(openLast.recordedSteps)
         assertNull(openLast.tokensPerSecond)
     }
 

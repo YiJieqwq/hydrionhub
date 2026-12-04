@@ -66,6 +66,13 @@
     <string name="turn_tokens">%1$s tokens</string>
     <string name="turn_count_thousands">%1$.2fk</string>
     <string name="turn_usage">Token usage</string>
+    <string name="turn_usage_popup_title">Usage</string>
+    <string name="turn_usage_request_steps">Steps</string>
+    <string name="turn_usage_popup_context">%1$s / %2$s · %3$s</string>
+    <string name="turn_usage_cached_short">Cached</string>
+    <string name="turn_usage_breakdown_incomplete">Token breakdown partially recorded</string>
+    <string name="turn_usage_ttft_short">TTFT</string>
+    <string name="turn_usage_duration_seconds">%1$.1fs</string>
     <string name="turn_input_tokens">Input: %1$d</string>
     <string name="turn_output_tokens">Output: %1$d</string>
     <string name="turn_no_text">No text</string>

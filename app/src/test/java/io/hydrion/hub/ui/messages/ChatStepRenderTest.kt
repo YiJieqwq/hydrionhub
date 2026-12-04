@@ -15,6 +15,7 @@ import io.hydrion.hub.model.*
 import io.hydrion.hub.provider.CONTEXT_WINDOW_PARAMETER
 import io.hydrion.hub.timeline.PlainChatFixture
 import java.io.File
+import java.text.NumberFormat
 import kotlin.math.roundToInt
 import org.json.JSONObject
 import org.junit.After
@@ -39,6 +40,30 @@ class ChatStepRenderTest : PlainChatFixture() {
     @Test @Config(qualifiers = "zh-rCN-w320dp-h851dp-night-xhdpi")
     fun chineseNarrowChatStepsAndAnchoredUsage() = inspectChat(chinese = true)
 
+    @Test @Config(qualifiers = "zh-rCN-w393dp-h851dp-night-xhdpi")
+    fun singleRequestKeepsOnlyContextAndTiming() {
+        val question = Message(role = Role.User, text = "两块苗床的温差是多少？")
+        val answer = Message(role = Role.Assistant, replyTo = question.id, text = "番茄苗床比罗勒苗床高 2 °C。",
+            parameters = mapOf(CONTEXT_WINDOW_PARAMETER to "1000000"),
+            usage = TokenUsage(inputTokens = 8_580, outputTokens = 69, cachedInputTokens = 3_712),
+            requestTimeline = listOf(RequestTimeline(1, startedMs = 400, firstBodyMs = 1_600, endedMs = 2_400)))
+        openChat(Conversation(title = "温室观察记录", messages = listOf(question, answer)))
+        screen.onNodeWithTag("turn-usage-button").performClick()
+        screen.onNodeWithTag("turn-usage-panel").assertIsDisplayed()
+        screen.onNodeWithTag("usage-context-row").assert(hasText("8.6K / 1M · 1%"))
+        screen.onNodeWithText(screen.activity.getString(R.string.turn_usage_request_steps)).assertDoesNotExist()
+        frame("zh-393-single-request").recycle()
+    }
+
+    private fun openChat(chat: Conversation) {
+        val app = isolatedApp()
+        val store = ThreadChatStore(AppRestoreStore.current(app).threads(app.filesDir))
+        assertTrue(store.write(HistoryChanges().full(SavedWorkspace(history = listOf(chat),
+            lastThreads = mapOf(chat.assistantId to chat.id)))))
+        val vm = attach(app, null, ResponsesTransport { error("Rendering saved records must stay offline") })
+        screen.runOnIdle { vm.openConversation(chat.id) }
+    }
+
     private fun inspectChat(chinese: Boolean) {
         fun local(en: String, zh: String) = if (chinese) zh else en
         val question = Message(id = "greenhouse-question", role = Role.User, createdAt = 1_795_500_000_000L,
@@ -56,23 +81,18 @@ class ChatStepRenderTest : PlainChatFixture() {
             result = JSONObject().put("stdout", output).put("exitCode", 0).toString())
         val reply = Message(id = "greenhouse-answer", role = Role.Assistant, replyTo = question.id,
             createdAt = question.createdAt + 3_340, thought = thought,
-            parameters = mapOf(CONTEXT_WINDOW_PARAMETER to "1024"),
+            parameters = mapOf(CONTEXT_WINDOW_PARAMETER to "1000000"),
             text = local("The basil bed reached 22 °C and the tomatoes reached 24 °C.", "罗勒苗床升到了 22 °C，番茄苗床升到了 24 °C。"),
             toolCalls = listOf(search, shell), replySteps = listOf(ReplyStep.Thought(0, 0, 0, thought.length, 820),
                 ReplyStep.Tool(1, 1_320), ReplyStep.Tool(2, 460)),
-            usage = TokenUsage(176, 48, 224, 32, 8), timing = ReplyTiming(120, 2_700, 3_340),
+            usage = TokenUsage(inputTokens = 8_580, outputTokens = 69, totalTokens = 8_649,
+                cachedInputTokens = 3_712), timing = ReplyTiming(120, 2_700, 3_340),
             requestTimeline = listOf(
                 RequestTimeline(1, startedMs = 20_000, toolMs = listOf(20_840, 20_880), endedMs = 20_900),
                 RequestTimeline(2, startedMs = 22_590, firstBodyMs = 22_700, endedMs = 23_340)))
         val chat = Conversation(title = local("Greenhouse journal", "温室观察记录"), messages = listOf(question, reply),
             updatedAt = reply.createdAt)
-        val app = isolatedApp()
-        val store = ThreadChatStore(AppRestoreStore.current(app).threads(app.filesDir))
-        assertTrue(store.write(HistoryChanges().full(SavedWorkspace(history = listOf(chat),
-            lastThreads = mapOf(chat.assistantId to chat.id)))))
-        val vm = attach(app, null, ResponsesTransport { error("Rendering saved records must stay offline") })
-        screen.runOnIdle { vm.openConversation(chat.id) }
-
+        openChat(chat)
         val resources = screen.activity.resources
         val locale = local("en-", "zh-") + resources.configuration.screenWidthDp
         fun text(value: String) = screen.onNodeWithText(value, useUnmergedTree = true)
@@ -113,28 +133,27 @@ class ChatStepRenderTest : PlainChatFixture() {
             usage.performClick()
             screen.onNodeWithTag("turn-usage-panel").assertIsDisplayed()
             val insideUsage = hasAnyAncestor(hasTestTag("turn-usage-panel"))
-            val composition = screen.onNodeWithTag("usage-input-bar", useUnmergedTree = true).assertIsDisplayed()
-            screen.onAllNodes(insideUsage and SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo))
-                .assertCountEquals(0)
-            screen.onNodeWithTag("usage-input-breakdown").assertTextEquals(resources.getString(R.string.turn_cached),
-                "18.2%", "32", resources.getString(R.string.turn_uncached), "81.8%", "144")
+            val composition = screen.onNodeWithTag("usage-context-bar", useUnmergedTree = true).assertIsDisplayed()
+            for (old in listOf("usage-total-bar", "usage-window-bar", "usage-input-bar", "usage-output-bar"))
+                screen.onNodeWithTag(old, useUnmergedTree = true).assertDoesNotExist()
+            screen.onAllNodes(insideUsage and SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo),
+                useUnmergedTree = true).assertCountEquals(0)
 
-            fun usageRow(label: Int, vararg values: String) {
-                val row = screen.onNode(insideUsage and hasText(resources.getString(label))).assertIsDisplayed()
-                values.forEach { value -> row.assert(hasText(value)) }
+            val grouped = NumberFormat.getIntegerInstance(resources.configuration.locales[0])
+            for ((tag, count) in listOf("cached" to 3_712, "input" to 4_868, "output" to 69)) {
+                screen.onNodeWithTag("usage-legend-$tag").assertIsDisplayed()
+                    .assert(hasText(grouped.format(count), substring = true))
             }
-            val window = resources.getString(R.string.context_used_of, "176", "1024")
-            usageRow(R.string.turn_total, "224")
-            usageRow(R.string.thread_context, resources.getString(R.string.context_used_share, window, "17.2%"))
-            usageRow(R.string.turn_input, "176")
-            usageRow(R.string.turn_cached, "32", "18.2%")
-            usageRow(R.string.turn_uncached, "144", "81.8%")
-            usageRow(R.string.turn_output, "48")
-            usageRow(R.string.turn_reasoning, "8", "16.7%")
-            usageRow(R.string.turn_usage_other_output, "40", "83.3%")
-            usageRow(R.string.turn_elapsed, resources.getString(R.string.turn_millis, 750))
-            usageRow(R.string.turn_tps, resources.getString(R.string.turn_tps_value, 64.0))
-            usageRow(R.string.turn_first_response, resources.getString(R.string.thread_not_recorded))
+            screen.onNodeWithTag("usage-legend-free").assertDoesNotExist()
+            fun usageRow(label: Int, value: String) {
+                screen.onNode(insideUsage and hasText(resources.getString(label)))
+                    .assertIsDisplayed().assert(hasText(value))
+            }
+            usageRow(R.string.thread_context, "8.6K / 1M · 1%")
+            usageRow(R.string.turn_usage_request_steps, "2")
+            usageRow(R.string.turn_elapsed, "0.8s")
+            usageRow(R.string.turn_tps, resources.getString(R.string.turn_tps_value, 92.0))
+            usageRow(R.string.turn_usage_ttft_short, resources.getString(R.string.thread_not_recorded))
             val popupFrame = frame("$locale-usage")
             try {
                 // Sample the actual composited screen, including the distinct Popup window.
@@ -145,7 +164,7 @@ class ChatStepRenderTest : PlainChatFixture() {
                     android.graphics.Rect(params.x, params.y, params.x + popup.width, params.y + popup.height)
                 }
                 assertTrue("Usage popup is on screen", bounds.intersect(0, 0, popupFrame.width, popupFrame.height))
-                checkCacheBarPixels(composition, popupFrame, bounds)
+                checkContextBarPixels(composition, popupFrame, bounds)
                 var changed = 0
                 for (y in bounds.top until bounds.bottom step 4) {
                     for (x in bounds.left until bounds.right step 4) {
@@ -194,7 +213,7 @@ class ChatStepRenderTest : PlainChatFixture() {
         }
     }
 
-    private fun checkCacheBarPixels(bar: SemanticsNodeInteraction, frame: Bitmap, popup: android.graphics.Rect) {
+    private fun checkContextBarPixels(bar: SemanticsNodeInteraction, frame: Bitmap, popup: android.graphics.Rect) {
         val box = bar.fetchSemanticsNode().boundsInRoot
         val width = box.width.roundToInt()
         val height = box.height.roundToInt()
@@ -203,27 +222,49 @@ class ChatStepRenderTest : PlainChatFixture() {
         fun pixel(x: Int, y: Int) = frame.getPixel(left + x, top + y)
         assertEquals(with(screen.density) { 8.dp.roundToPx() }, height)
         val gap = with(screen.density) { 2.dp.roundToPx() }
-        val mid = height / 2
-        val panel = pixel(-gap, mid)
-        val hit = pixel(width / 12, mid)
-        val miss = pixel(width / 2, mid)
-        assertEquals("Cache hits use the blue legend color", 0xffacc8f9.toInt(), hit)
-        assertNotEquals("Cache misses have their own fill", hit, miss)
-        assertNotEquals("The miss segment is painted above the panel", panel, miss)
+        val panel = pixel(-gap, height / 2)
 
-        val lastHit = (0 until width / 2).last { pixel(it, mid) == hit }
-        val firstMiss = (0..width / 2).first { pixel(it, mid) == miss }
-        val uncovered = (lastHit + 1 until firstMiss).count { pixel(it, mid) == panel }
-        // Fractional endpoints can antialias one pixel of the exposed gap.
-        assertTrue("Expected a ${gap}px panel-colored gap; found $uncovered", uncovered in gap - 1..gap)
-        assertEquals("Two ends meet around the measured cache ratio",
-            width * (32f / 176f), (lastHit + firstMiss) / 2f, 2f)
-        for (y in listOf(0, height - 1)) {
-            assertEquals("Hit cap curves back from the gap", panel, pixel(lastHit - 1, y))
-            assertEquals("Miss cap curves back from the gap", panel, pixel(firstMiss + 1, y))
-            assertEquals("Hit segment fills the full height", hit, pixel(width / 12, y))
-            assertEquals("Miss segment fills the full height", miss, pixel(width / 2, y))
+        // Read painted pixels from the middle of the composed Popup. Anti-aliased boundaries
+        // may contribute a single transitional pixel; each opaque dot must occupy its own run.
+        val runs = mutableListOf<Pair<IntRange, Int>>()
+        var start = 0
+        var color = pixel(0, height / 2)
+        for (x in 1..width) {
+            val next = if (x < width) pixel(x, height / 2) else panel
+            if (next != color || x == width) {
+                if (color != panel && x - start >= 3) runs += (start until x) to color
+                start = x
+                color = next
+            }
         }
+        assertEquals("Three recorded categories followed by unused capacity", 4, runs.size)
+        val dots = runs.take(3)
+        assertEquals("Each legend category has its own color", 3, dots.map { it.second }.distinct().size)
+        assertTrue("Cached tokens use the blue accent", Color.blue(dots.first().second) > Color.red(dots.first().second))
+        for ((i, tag) in listOf("cached", "input", "output").withIndex()) {
+            val (span, ink) = dots[i]
+            assertEquals("A small positive $tag value stays visible as an 8 dp dot", height.toFloat(),
+                (span.last - span.first + 1).toFloat(), 2f)
+            assertEquals("$tag cap rounds inward", panel, pixel(span.first, 0))
+            assertEquals("$tag reaches the full track height", ink, pixel((span.first + span.last) / 2, 1))
+            val legend = screen.onNodeWithTag("usage-legend-$tag").fetchSemanticsNode().boundsInRoot
+            val centerY = popup.top + legend.center.y.roundToInt()
+            val iconStart = popup.left + legend.left.roundToInt()
+            val iconEnd = minOf(popup.left + legend.right.roundToInt(),
+                iconStart + with(screen.density) { 14.dp.roundToPx() })
+            assertTrue("The $tag legend carries the same dot color as the track",
+                (iconStart until iconEnd).any { frame.getPixel(it, centerY) == ink })
+        }
+        for ((previous, next) in runs.zipWithNext()) {
+            val between = (previous.first.last + 1 until next.first.first)
+            val uncovered = between.count { pixel(it, height / 2) == panel }
+            assertTrue("Expected a ${gap}px panel-colored gap, found $uncovered", uncovered in (gap - 1)..gap)
+        }
+        val (free, neutral) = runs.last()
+        assertTrue("Most of the 1M window remains available", free.last - free.first > width * .8)
+        assertTrue("Remaining capacity uses a neutral tone",
+            maxOf(Color.red(neutral), Color.green(neutral), Color.blue(neutral)) -
+                minOf(Color.red(neutral), Color.green(neutral), Color.blue(neutral)) <= 3)
     }
 
     private fun frame(name: String): Bitmap {
