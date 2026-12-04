@@ -564,7 +564,8 @@ class ChatRevisionFlowTest {
 
     @Test
     @Config(qualifiers = "en-rUS-w393dp-h842dp-night-xhdpi")
-    fun sentStepsShareTheirRecordedScaleWhileTheSecondRuns() {
+    fun sentStepsShareTheirRecordedScaleWhileTheSecondRuns() = withStepTestMotion(0f) {
+        // Pixel-exact straight intervals remain the reduced-motion representation during a live request.
         val clock = AtomicLong(1_000)
         val finishStep = CompletableDeferred<Unit>()
         val finishReply = CompletableDeferred<Unit>()
@@ -757,7 +758,7 @@ class ChatRevisionFlowTest {
         val shellBar = bars()[1].getUnclippedBoundsInRoot()
         assertEquals(titleBox.left, shellBar.left)
         assertEquals(header.bottom, shellBar.top)
-        assertEquals(8.dp, shellBar.bottom - shellBar.top)
+        assertEquals(10.dp, shellBar.bottom - shellBar.top)
         val divider = screen.onNode(hasTestTag("step-detail-divider") and hasAnyAncestor(hasTestTag("step-inline-detail:tool:3")),
             useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertEquals(shellBar.left, divider.left)

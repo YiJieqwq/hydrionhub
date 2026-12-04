@@ -192,23 +192,31 @@ class ChatStepRenderTest : PlainChatFixture() {
             assertEquals("Track end", track.right, box.right, 0f)
             val width = box.width.roundToInt()
             val height = box.height.roundToInt()
-            assertEquals("Step track height", with(screen.density) { 8.dp.roundToPx() }, height)
+            assertEquals("Step slot height", with(screen.density) { 10.dp.roundToPx() }, height)
             val left = box.left.roundToInt()
             val top = box.top.roundToInt()
             val start = width * (startMs / 2_600f)
             val end = width * (endMs / 2_600f)
-            val fill = frame.getPixel(left + ((start + end) / 2).toInt(), top + height / 2)
+            val fillX = ((start + end) / 2).toInt()
+            val fill = frame.getPixel(left + fillX, top + height / 2)
             val trackX = if (startMs == 0) width - height else height
             val trackColor = frame.getPixel(left + trackX, top + height / 2)
             val background = frame.getPixel(left - 2, top + height / 2)
             assertNotEquals("The full comparison track remains visible", background, trackColor)
             assertTrue("Measured interval is brighter than its remaining track", Color.luminance(fill) > Color.luminance(trackColor))
+            val thickness = with(screen.density) { 4.dp.roundToPx() }
+            val firstInkRow = (height - thickness) / 2
+            val expectedRows = firstInkRow until firstInkRow + thickness
+            for (x in listOf(fillX, trackX)) {
+                val paintedRows = (0 until height).filter { frame.getPixel(left + x, top + it) != background }
+                assertEquals("Completed fill and quiet track share a centered 4dp stroke", expectedRows.toList(), paintedRows)
+            }
             fun solidPixels(y: Int) = (0 until width).filter { frame.getPixel(left + it, top + y) == fill }
             val middle = solidPixels(height / 2)
             assertEquals("Measured interval start", start, middle.first().toFloat(), 1.5f)
             assertEquals("Measured interval end", end, middle.last() + 1f, 1.5f)
             assertEquals("A step has one contiguous interval", middle.last() - middle.first() + 1, middle.size)
-            for (edge in listOf(0, height - 1)) {
+            for (edge in listOf(expectedRows.first, expectedRows.last)) {
                 val cap = solidPixels(edge)
                 assertTrue("The two ends curve back at the edge",
                     cap.first() > middle.first() + 1 && cap.last() < middle.last() - 1)
