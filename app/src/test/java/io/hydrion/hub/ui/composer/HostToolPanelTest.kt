@@ -632,9 +632,10 @@ class HostToolPanelTest {
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             return layouts.single().layoutInput.style.color.toArgb()
         }
-        val darkFill = composerFill()
-        assertEquals("Default composer backing", android.graphics.Color.rgb(48, 48, 48), darkFill)
+        assertEquals("Dark chat editor backing", 0xFF262B2D.toInt(), composerFill())
         open()
+        val darkFill = composerFill()
+        assertEquals("Tools panel backing", 0xFF303030.toInt(), darkFill)
         screen.onNodeWithTag("chat-tools-card:environment", true).assertDoesNotExist()
         screen.onNodeWithTag("chat-tools-group:workspace").performScrollTo().assertIsDisplayed()
         fun sectionFill(id: String): Int {
@@ -699,6 +700,7 @@ class HostToolPanelTest {
         try {
             screen.runOnIdle { styles.update { it.copy(tone = MessageTone.Light) } }
             val lightFill = sectionFill("image")
+            assertEquals("Tools panel backing after the tone change", darkFill, lightFill)
             for (id in listOf("web", "shell", "workspace", "agent-tools")) assertEquals(lightFill, sectionFill(id))
             checkScrolledFeather(lightFill)
             val selectedInk = textInk(R.string.panel_time)

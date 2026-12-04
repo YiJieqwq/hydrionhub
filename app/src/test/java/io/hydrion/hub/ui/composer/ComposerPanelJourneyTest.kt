@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
 import android.view.View
+import android.view.Window
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
@@ -53,6 +54,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 @RunWith(RobolectricTestRunner::class)
@@ -126,10 +130,10 @@ class ComposerPanelJourneyTest {
     }
 
     private var pixels: Bitmap? = null
-    private fun windowFrame(): Bitmap {
+    private fun windowFrame(dialog: Window? = null): Bitmap {
         val status = AtomicInteger(-1)
         val frame = ui.runOnUiThread {
-            val window = ui.activity.window
+            val window = dialog ?: ui.activity.window
             val view = window.decorView
             val frame = pixels?.takeIf { it.width == view.width && it.height == view.height }
                 ?: Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { pixels = it }
@@ -141,8 +145,8 @@ class ComposerPanelJourneyTest {
         return frame
     }
 
-    private fun capture(name: String, sampled: Bitmap? = null) {
-        val path = System.getenv("HYDRION_PANEL_PREVIEW_DIR") ?: return
+    private fun capture(name: String, sampled: Bitmap? = null, directory: String = "HYDRION_PANEL_PREVIEW_DIR") {
+        val path = System.getenv(directory)?.let { File(it).apply { mkdirs() } } ?: return
         val frame = sampled ?: windowFrame()
         File(path, "$name.png").outputStream().use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
@@ -150,8 +154,17 @@ class ComposerPanelJourneyTest {
     private fun backingPixel(box: Rect, frame: Bitmap = windowFrame()): Int = frame.getPixel(
         (box.left + 4 * ui.density.density).roundToInt(), box.center.y.roundToInt())
 
-    private val editorBacking = 0xFF1B2026.toInt()
+    private val editorBacking = 0xFF262B2D.toInt()
     private val panelBacking = 0xFF303030.toInt()
+    private val editorRim = 0xFFB1B570.toInt()
+    private val editorHint = 0xFFA7AB64.toInt()
+    private val panelRim = 0xFF4F4F4F.toInt()
+
+    private fun textColor(node: SemanticsNodeInteraction): Int {
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        return layouts.single().layoutInput.style.color.toArgb()
+    }
 
     private fun expectedBacking(openFraction: Float) = when {
         openFraction <= 0f -> editorBacking
@@ -1137,6 +1150,56 @@ class ComposerPanelJourneyTest {
         }
     }
 
+    @Test fun darkChatComposerUsesTwoPhysicalPixelsAtXhdpi() = checkChatOutline("xhdpi")
+
+    @Test @Config(qualifiers = "en-rUS-w393dp-h851dp-night-mdpi")
+    fun darkChatComposerUsesTwoPhysicalPixelsAtMdpi() = checkChatOutline("mdpi")
+
+    private fun checkChatOutline(density: String) {
+        val hint = ui.activity.getString(R.string.chat_message_hint, vm.state.value.composerAssistantName)
+        fun checkDock(name: String, empty: Boolean): Rect {
+            val bounds = shell
+            val frame = windowFrame()
+            val x = bounds.center.x.roundToInt()
+            val top = bounds.top.roundToInt()
+            for (dy in 0..1) assertEquals("$density $name outline at pixel $dy", editorRim, frame.getPixel(x, top + dy))
+            assertEquals("$density $name fill at the third pixel", editorBacking, frame.getPixel(x, top + 2))
+            if (empty) {
+                val label = ui.onNodeWithText(hint, useUnmergedTree = true).assertIsDisplayed()
+                assertEquals("$name placeholder ink", editorHint, textColor(label))
+            } else {
+                ui.onNodeWithText(hint, useUnmergedTree = true).assertDoesNotExist()
+                assertEquals("Typed draft ink", 0xFFF5F5F5.toInt(), textColor(editor.assertTextEquals(draft)))
+            }
+            capture("composer-$density-$name", frame, "HYDRION_COMPOSER_OUTLINE_FRAMES")
+            return bounds
+        }
+
+        ui.runOnIdle { vm.setDraft("") }
+        val folded = checkDock("folded", empty = true)
+        editor.performClick()
+        keyboard(260)
+        val raised = checkDock("ime", empty = true)
+        editor.performTextReplacement(draft)
+        keyboard(0)
+        val parked = checkDock("parked-draft", empty = false)
+        assertTrue("The IME widens the dock", raised.width > parked.width)
+        assertTrue("Parking a draft keeps its toolbar", parked.height > folded.height)
+
+        val styles = MessageStyleStore.shared(ui.activity)
+        val original = styles.style.value
+        try {
+            ui.runOnIdle { styles.update { it.copy(tone = MessageTone.Light) } }
+            val current = shell
+            val frame = windowFrame()
+            val x = current.center.x.roundToInt()
+            val y = current.top.roundToInt()
+            val standardWidth = ceil(.66f * ui.density.density).toInt()
+            for (dy in 0 until standardWidth) assertEquals("$density light chat outline", panelRim, frame.getPixel(x, y + dy))
+            assertEquals("$density light chat's original fill", panelBacking, frame.getPixel(x, y + standardWidth))
+        } finally { ui.runOnIdle { styles.update { original } } }
+    }
+
     @Test fun toolsAndModelsSharePaintedCornersAndClearTheNavigationBar() {
         val dp = ui.density.density
         val navDp = 24
@@ -1146,8 +1209,8 @@ class ComposerPanelJourneyTest {
             keyboard(260, navDp)
             ui.waitForIdle()
             val invoking = shell
-            val stroke = 0xFF4F4F4F.toInt()
-            assertEquals("Borderless chat edge before $panel", editorBacking,
+            val stroke = panelRim
+            assertEquals("Chat outline before $panel", editorRim,
                 windowFrame().getPixel(invoking.left.roundToInt(), invoking.center.y.roundToInt()))
             if (panel == "model") {
                 tag("chat-model-trigger").performClick()
@@ -1162,8 +1225,15 @@ class ComposerPanelJourneyTest {
             val gap = (frame.height - box.bottom) / dp - navDp
             assertEquals("$panel gap above the visible navigation bar", 8f, gap, .5f)
             assertEquals("$panel retains its original fill", panelBacking, backingPixel(box, frame))
+            if (panel == "model") {
+                val hint = ui.onNodeWithText(ui.activity.getString(R.string.chat_panel_model_search_hint), useUnmergedTree = true)
+                assertEquals("Model search keeps its original hint", 0xFFBFBFBF.toInt(), textColor(hint.assertIsDisplayed()))
+            }
             val bottom = box.bottom.roundToInt() - 1
-            assertEquals("$panel painted bottom stroke", stroke, frame.getPixel(box.center.x.roundToInt(), bottom))
+            val panelStrokeWidth = ceil(.66f * dp).toInt()
+            val centerX = box.center.x.roundToInt()
+            for (dy in 0 until panelStrokeWidth) assertEquals("$panel original stroke", stroke, frame.getPixel(centerX, bottom - dy))
+            assertEquals("$panel fill after the original stroke", panelBacking, frame.getPixel(centerX, bottom - panelStrokeWidth))
             // Three dp into a 24 dp corner, the outer arc starts about 12.4 dp from the side.
             val depth = (3f * dp).roundToInt()
             val corners = listOf(box.top.roundToInt() + depth, bottom - depth).flatMap { y ->
@@ -1192,6 +1262,12 @@ class ComposerPanelJourneyTest {
                 assertEquals("The list keeps its bottom padding below the touch target", 16f * dp, viewport.bottom - hit.bottom, 1f)
                 tag("panel-action:Permissions").performScrollTo().performTouchInput { click() }
                 ui.onNode(hasText(ui.activity.getString(R.string.panel_permission_note)) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+                val dialogWindow = ui.runOnUiThread { requireNotNull(ShadowDialog.getLatestDialog()?.window) }
+                val dialog = windowFrame(dialogWindow)
+                assertEquals("Captured the dialog surface", 255, Color.alpha(dialog.getPixel(dialog.width / 2, dialog.height / 2)))
+                assertFalse("Permission dialog has no chat editor outline",
+                    (0 until dialog.width).any { dialog.getPixel(it, dialog.height / 2) == editorRim } ||
+                        (0 until dialog.height).any { dialog.getPixel(dialog.width / 2, it) == editorRim })
                 ui.onNode(hasText(ui.activity.getString(android.R.string.ok)) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
             }
             back()
@@ -1329,7 +1405,7 @@ class ComposerPanelJourneyTest {
         val wide = shell
         keyboard(0)
         val parked = shell
-        assertEquals("Borderless parked chat surface", editorBacking, backingPixel(parked))
+        assertEquals("Parked chat fill", editorBacking, backingPixel(parked))
         assertTrue(parked.width < wide.width)
         val titleChip = bounds("conversation-chip")
         val restingActions = drawn("composer-action-row")
@@ -1348,15 +1424,21 @@ class ComposerPanelJourneyTest {
         fun frames(name: String, start: Rect, opening: Boolean): List<Rect> {
             val path = mutableListOf(start)
             var previousRailScale: Float? = null
+            var previousRim = if (opening) editorRim else panelRim
             var middleInk: Int? = null
             var fullInk: Int? = null
             repeat(26) { i ->
                 clock.advanceTimeByFrame()
                 ui.waitForIdle()
-                val sampled = if (i == 8 || i == 25) windowFrame() else null
+                val sampled = windowFrame()
                 capture("$name-" + (i + 1).toString().padStart(2, '0'), sampled)
                 val current = shell
-                if (sampled != null) {
+                // The floating model controls cast a shadow above the editor. The bottom stroke stays unobscured.
+                val rim = sampled.getPixel(current.center.x.roundToInt(), current.bottom.roundToInt() - 1)
+                val change = Color.green(rim) - Color.green(previousRim)
+                assertTrue("$name rim reverses at frame $i", if (opening) change <= 0 else change >= 0)
+                previousRim = rim
+                if (i == 8 || i == 25) {
                     // With the keyboard parked, the toolbar scales on the same clock as the shell.
                     // Its floating-point transform retains the travel lost in rounded layout widths.
                     val progress = if (i == 8) {
@@ -1365,6 +1447,11 @@ class ComposerPanelJourneyTest {
                         (1f - scale) / .36f
                     } else if (opening) 1f else 0f
                     assertEquals("$name backing at frame $i", expectedBacking(progress), backingPixel(current, sampled))
+                    val expected = lerp(ComposeColor(panelRim), ComposeColor(editorRim), 1f - progress).toArgb()
+                    assertTrue("$name outline at frame $i",
+                        abs(Color.red(expected) - Color.red(rim)) <= 1 && abs(Color.green(expected) - Color.green(rim)) <= 1 &&
+                            abs(Color.blue(expected) - Color.blue(rim)) <= 1)
+                    capture("$name-" + if (i == 8) "moving" else "settled", sampled, "HYDRION_COMPOSER_OUTLINE_FRAMES")
                 }
                 val prev = path.last()
                 assertEquals("$name frame $i bottom", parked.bottom, current.bottom, 1f)
@@ -1413,6 +1500,8 @@ class ComposerPanelJourneyTest {
             if (id == "model") {
                 tag("chat-model-trigger").performClick()
                 tag("chat-model-select").assertIsDisplayed()
+                assertEquals("The floating selector keeps the editor outline until the shell moves", editorRim,
+                    windowFrame().getPixel(parked.center.x.roundToInt(), parked.bottom.roundToInt() - 1))
             }
             ui.waitForIdle()
             clock.autoAdvance = false

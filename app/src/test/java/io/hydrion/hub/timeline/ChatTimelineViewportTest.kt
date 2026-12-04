@@ -18,11 +18,13 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.drawToBitmap
+import io.hydrion.hub.R
 import io.hydrion.hub.model.*
 import io.hydrion.hub.ui.openConversationTimeline
 import kotlinx.coroutines.runBlocking
@@ -125,6 +127,11 @@ class ChatTimelineViewportTest : PlainChatFixture() {
         screen.openConversationTimeline()
         rail()
         val search = tag("page-search-editor")
+        val timelineHint = screen.activity.getString(R.string.timeline_search_hint)
+        val hintLayouts = mutableListOf<TextLayoutResult>()
+        screen.onNodeWithText(timelineHint, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(hintLayouts) }
+        assertEquals("Timeline keeps its search placeholder ink", 0xFFAFAFAF.toInt(), hintLayouts.single().layoutInput.style.color.toArgb())
         search.assertIsFocused().performTextReplacement("Observation")
         val selectedMatch = screen.onNode(SemanticsMatcher("Highlighted Timeline search result") {
             it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("page-match:") == true
@@ -343,6 +350,7 @@ class ChatTimelineViewportTest : PlainChatFixture() {
                 ime(260)
             }
             val dock = rect("composer-capsule")
+            checkRim(0f)
             val hides = hideRequests
             val y = rect("conversation-pages").height * .36f
             val start = width * .96f
@@ -395,8 +403,9 @@ class ChatTimelineViewportTest : PlainChatFixture() {
             try {
                 val x = r.center.x.roundToInt()
                 val y = r.top.roundToInt()
-                val fill = lerp(Color(0xFF303030), Color(0xFF1B2026), 1f - timelineFraction)
-                val rim = Color(0xFF4F4F4F).copy(alpha = timelineFraction).compositeOver(fill)
+                val home = 1f - timelineFraction
+                val fill = lerp(Color(0xFF303030), Color(0xFF262B2D), home)
+                val rim = lerp(Color(0xFF4F4F4F), Color(0xFFB1B570), home)
                 fun sample(expected: Color, row: Int) {
                     val pixel = bitmap.getPixel(x, row)
                     if (timelineFraction == 1f || timelineFraction == 0f) assertEquals(expected.toArgb(), pixel)
@@ -407,8 +416,11 @@ class ChatTimelineViewportTest : PlainChatFixture() {
                             abs(actual.blue - expected.blue) <= .008f)
                     }
                 }
-                sample(fill, y + 4)
                 sample(rim, y)
+                // At mdpi only the chat editor owns a second pixel. It fades into the backing
+                // during a held swipe and exactly restores Timeline's single-pixel edge.
+                sample(rim.copy(alpha = home).compositeOver(fill), y + 1)
+                sample(fill, y + 2)
                 bitmap.getPixel(x, y - 1) != android.graphics.Color.BLACK
             } finally { bitmap.recycle() }
         }

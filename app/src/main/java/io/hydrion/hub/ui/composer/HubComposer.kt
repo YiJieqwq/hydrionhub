@@ -73,9 +73,11 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -104,6 +106,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.IntRect
@@ -145,6 +148,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 private data class PanelEditorReturn(val value: TextFieldValue, val imeHeight: Int)
@@ -163,10 +167,28 @@ private val OpenTextTop = 16.dp
 private val TextBottom = 4.dp
 
 private val ComposerSecondary = Color(0xFFAFAFAF)
+private val ChatEditorOutline = Color(0xFFB1B570)
+private val ChatEditorHint = Color(0xFFA7AB64)
 private val ComposerGlyphSize = 18.dp
 private val ComposerGlyphStroke = 2.dp
 private val ComposerGlyphFineStroke = 1.5.dp
 private val ToolbarGlyphGapReduction = 3.dp
+
+private fun Modifier.chatEditorBorder(shape: Shape, homeFraction: Float, density: Density): Modifier {
+    val standard = 0.66.dp
+    if (homeFraction <= 0f) return border(standard, HubStyle.ComposerBorder, shape)
+    val twoPixels = with(density) { 2.toDp() }
+    if (homeFraction >= 1f) return border(twoPixels, ChatEditorOutline, shape)
+    val ink = lerpColor(HubStyle.ComposerBorder, ChatEditorOutline, homeFraction)
+    // Compose rounds positive border widths up. Fade only the extra pixel(s) when the two
+    // faces have different physical widths, so a held or reversed drag has no width step.
+    val standardPixels = with(density) { ceil(standard.toPx()).toInt() }
+    return when {
+        standardPixels == 2 -> border(twoPixels, ink, shape)
+        standardPixels < 2 -> border(standard, ink, shape).border(twoPixels, ink.copy(alpha = homeFraction), shape)
+        else -> border(twoPixels, ink, shape).border(standard, ink.copy(alpha = 1f - homeFraction), shape)
+    }
+}
 
 internal data class ComposerMotionInput(
     val height: Int, val source: Int, val target: Int, val editing: Boolean, val hardwareOnly: Boolean,
@@ -565,23 +587,21 @@ internal fun HubComposer(
             }
         }
         val shape = if (!morphingEditor && (dictating || toolbar == 0f)) CircleShape else HubShapes.Large
-        val panelCover = when {
-            morphingEditor -> panelClock?.progress ?: 1f
-            pickerOpen || tools?.active == true -> 1f
-            else -> 0f
-        }
-        val homeFraction = if (chat && darkComposer && LocalMessageStyle.current.tone == MessageTone.Dark)
-            (1f - timelineFraction.coerceIn(0f, 1f)) * (1f - panelCover.coerceIn(0f, 1f)) else 0f
+        // The floating model controls leave the editor in place. Its colors follow the shell's
+        // actual travel into a panel or Timeline, including a drag that reverses midway.
+        val editorFraction = if (chat) (1f - timelineFraction.coerceIn(0f, 1f)) * (1f - pageProgress.coerceIn(0f, 1f)) else 0f
+        val coveredByPicker = !morphingEditor && (pickerOpen || tools?.active == true)
+        val darkEditorFraction = if (darkComposer && LocalMessageStyle.current.tone == MessageTone.Dark) editorFraction else 0f
+        val fillFraction = if (coveredByPicker) 0f else darkEditorFraction
         MorphingComposerSurface(
             modifier = Modifier.fillMaxWidth().testTag("composer-capsule")
                 .then(if (chatPicker != null) Modifier.pickerCapsuleBounds() else Modifier)
                 .then(if (chatPicker == null) Modifier else Modifier.onGloballyPositioned {
                     chatPicker.composerBounds = IntRect(it.positionInWindow().round(), it.size)
                 })
-                .then(if (homeFraction >= 1f) Modifier else
-                    Modifier.border(0.66.dp, HubStyle.ComposerBorder.copy(alpha = 1f - homeFraction), shape)),
+                .chatEditorBorder(shape, darkEditorFraction, density),
             shape = shape,
-            color = HubStyle.chatControlFill(colors.surfaceContainerHigh, homeFraction),
+            color = HubStyle.chatControlFill(colors.surfaceContainerHigh, fillFraction),
             fraction = timelineFraction,
             searching = pageSearch != null,
             hasSearch = timelineSearch != null,
@@ -696,7 +716,8 @@ internal fun HubComposer(
                                                     y = 3.dp * timelineFraction * toolbar).panelPromptOrigin(), contentAlignment = Alignment.CenterStart) {
                                                 if (editorValue.text.isEmpty()) {
                                                     val hintStyle = if (chat) editorTextStyle else editorTextStyle.copy(fontSize = 17.sp)
-                                                    PanelPromptText(inputHint, color = HubStyle.ComposerHint, style = hintStyle, fromEditor = true)
+                                                    PanelPromptText(inputHint, color = lerpColor(HubStyle.ComposerHint, ChatEditorHint, editorFraction),
+                                                        style = hintStyle, fromEditor = true)
                                                 }
                                                 editor()
                                             }

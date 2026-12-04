@@ -67,7 +67,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 // Seed only Robolectric's private app directory before the normal Activity restores its workspace.
-class ContextWindowFixture : Application() {
+open class ContextWindowFixture : Application() {
     override fun onCreate() {
         super.onCreate()
         val base = deepSeekProvider.models.first()
@@ -123,8 +123,20 @@ class ContextWindowFixture : Application() {
             versions = mapOf(chosen.id to MessageVersions(1, listOf(chosen.copy(text = "Archived revision")))))
         val lost = sample.copy(id = "missing-binding", title = "Missing binding", environmentId = "00000000-0000-4000-8000-000000000001")
         val owner = LocalAssistant.Default.copy(chatModel = sample.modelRoutes?.get(Mode.Chat))
-        HistoryFile(this).save(SavedWorkspace(history = listOf(sample, over, unknown, totalOnly, axis, lost, longThread, searchable, rail),
+        seed(SavedWorkspace(history = listOf(sample, over, unknown, totalOnly, axis, lost, longThread, searchable, rail),
             drafts = mapOf(sample.id to Draft(text = "Existing draft")), assistants = listOf(owner), lastThreads = mapOf(owner.id to sample.id)))
+    }
+
+    internal open fun seed(workspace: SavedWorkspace) { HistoryFile(this).save(workspace) }
+}
+
+class SqliteHeaderFixture : ContextWindowFixture() {
+    internal override fun seed(workspace: SavedWorkspace) {
+        val original = workspace.history.single { it.title == "Axis fixture" }
+        val chat = original.copy(messages = original.messages.map { it.copy(sourceId = it.id) })
+        val store = ThreadChatStore(AppRestoreStore.current(this).threads(filesDir))
+        check(store.write(HistoryChanges().full(SavedWorkspace(history = listOf(chat),
+            assistants = workspace.assistants, lastThreads = mapOf(chat.assistantId to chat.id)))))
     }
 }
 
@@ -1194,7 +1206,7 @@ class ContextWindowInteractionTest {
         tag("drawer-conversation-list").assertIsDisplayed()
     }
 
-    @Test @Config(qualifiers = "zh-rCN-w407dp-h915dp-mdpi")
+    @Test @Config(application = SqliteHeaderFixture::class, qualifiers = "zh-rCN-w407dp-h915dp-mdpi")
     fun longReplyScrollsBehindAnOpaqueSubtitleWithAndWithoutTheKeyboard() {
         openFixture("axis-thread-long-0123456789-1234567890")
         val styles = MessageStyleStore.shared(screen.activity)
@@ -1263,14 +1275,29 @@ class ContextWindowInteractionTest {
             tag("context-usage-icon").assert(hasStateDescription("This request’s input · Server reported · 200 / 1000"))
             child("200").assertIsDisplayed()
             assertEquals(0xFFFFFFFF.toInt(), ink("Reading"))
-            assertEquals(0xFFD6D6D6.toInt(), ink("Not bound"))
-            assertEquals(0xFFD6D6D6.toInt(), ink("200"))
-            for (name in listOf("conversation-chip", "header-drawer-capsule", "header-actions-capsule", "composer-capsule")) {
-                checkPlate(0xFF1B2026.toInt(), 0xFF1B2026.toInt(), name)
+            assertEquals(0xFFFFFFFF.toInt(), ink("Not bound"))
+            assertEquals(0xFFFFFFFF.toInt(), ink("200"))
+            for (name in listOf("conversation-chip", "header-drawer-capsule", "header-actions-capsule")) {
+                checkPlate(0xFF262B2D.toInt(), 0xFF262B2D.toInt(), name)
+            }
+            val iconBounds = listOf("header-drawer-capsule", "context-usage-icon", "header-actions-capsule").map {
+                tag(it).fetchSemanticsNode().boundsInWindow.roundToIntRect()
+            }
+            val composer = tag("composer-capsule").fetchSemanticsNode().boundsInWindow.roundToIntRect()
+            paintedFrame { pixels ->
+                for (icon in iconBounds) {
+                    assertTrue("Home icons use the chat accent", (icon.left until icon.right).any { x ->
+                        (icon.top until icon.bottom).any { y -> pixels.getPixel(x, y) == 0xFF227478.toInt() }
+                    })
+                }
+                assertEquals(0xFFB1B570.toInt(), pixels.getPixel(composer.center.x, composer.top))
+                assertEquals(0xFFB1B570.toInt(), pixels.getPixel(composer.center.x, composer.top + 1))
+                assertEquals(0xFF262B2D.toInt(), pixels.getPixel(composer.center.x, composer.top + 2))
             }
             screen.openConversationTimeline()
             val left = tag("header-previous-page")
             checkPlate(0xFF303030.toInt(), 0xFF4F4F4F.toInt())
+            assertEquals(0xFFD6D6D6.toInt(), ink("Not bound"))
             checkSideTitle("timeline")
             screen.onNodeWithText("Home").assertDoesNotExist()
             screen.onNodeWithContentDescription("Home").assertHasClickAction()
