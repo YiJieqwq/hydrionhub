@@ -194,7 +194,7 @@ class ReplyBubbleInteractionTest {
         val dark = tone == MessageTone.Dark
         val fill = parseColor(if (dark) "#000000" else "#FAFAFB")
         val ink = parseColor(if (dark) "#B5CAD7" else "#202124")
-        val stepTitleInk = parseColor(if (dark) "#CCCCCC" else "#53565B")
+        val stepTitleInk = parseColor(if (dark) "#B4CAD6" else "#4D616C")
         val thought = label(R.string.turn_thinking)
         val thoughtHeader = hasTestTag("step-thought-header:0")
         val summary = screen.onNode(hasAnyAncestor(thoughtHeader) and hasText(reply.thought), useUnmergedTree = true)
@@ -224,10 +224,26 @@ class ReplyBubbleInteractionTest {
             fun railAt(y: Int) = (lineX - 1..lineX + 1).any { bitmap.getPixel(it, y) != fill }
             val center = second.center.y - card.top
             assertTrue("The next summary starts its own rail", railAt(joinY))
+            val outline = parseColor(if (dark) "#40484C" else "#C0C8CD")
+            assertTrue("The inter-step rail uses the Ocean outline variant",
+                (lineX - 1..lineX + 1).any { bitmap.getPixel(it, joinY) == outline })
             assertTrue(railAt((center - 11 * scale).roundToInt()))
             assertFalse(railAt((center - 9 * scale).roundToInt()))
         }
         checkCards()
+        // Verify that the theme role reaches the native glyphs on both light and dark chat.
+        val titleBounds = listOf(thought, tool).map {
+            screen.onNodeWithText(it, useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+        }
+        val page = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
+        try {
+            for (bounds in titleBounds) {
+                val hasSolidInk = (bounds.top.roundToInt() until bounds.bottom.roundToInt()).any { y ->
+                    (bounds.left.roundToInt() until bounds.right.roundToInt()).any { x -> page.getPixel(x, y) == stepTitleInk }
+                }
+                assertTrue("Step title uses the palette color on the chat surface", hasSolidInk)
+            }
+        } finally { page.recycle() }
         screen.onNode(thoughtHeader).assertHasClickAction().performClick()
         screen.onNodeWithText(tool).performClick()
         screen.onNodeWithText(position).assertIsDisplayed()

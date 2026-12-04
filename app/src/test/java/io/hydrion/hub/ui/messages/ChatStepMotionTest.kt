@@ -40,6 +40,10 @@ internal fun withStepTestMotion(scale: Float, block: () -> Unit) {
 @Config(sdk = [35], qualifiers = "en-rUS-w393dp-h851dp-night-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ChatStepMotionTest : PlainChatFixture() {
+    // The dark reference swatch matches the Ocean secondary role in both sRGB and the UI.
+    private val stepColor = Color.rgb(180, 202, 214)
+    // A 15% rail composited on the normal chat's opaque black surface.
+    private val trackColor = Color.rgb(27, 30, 32)
     private val measuredTime = AtomicLong(1_000)
     private val events = Channel<Pair<String, JSONObject>>(Channel.UNLIMITED)
     private lateinit var vm: HubViewModel
@@ -131,6 +135,12 @@ class ChatStepMotionTest : PlainChatFixture() {
         val y = bar.centerY()
         val interiorX = bar.left + (bar.width() * (from + to) / 2).toInt()
         val fill = pixels.getPixel(interiorX, y)
+        assertEquals("Recorded step interval uses #B4CAD6", stepColor, fill)
+        if (from > 0f || to < 1f) {
+            val unfilled = if (from > 0f) from / 2f else (1f + to) / 2f
+            val quiet = pixels.getPixel(bar.left + (bar.width() * unfilled).toInt(), y)
+            assertEquals("Unfilled interval uses the 15% track", trackColor, quiet)
+        }
         val thickness = with(screen.density) { 4.dp.roundToPx() }
         val top = bar.top + (bar.height() - thickness) / 2
         val background = pixels.getPixel(bar.left - 2, y)
@@ -200,6 +210,13 @@ class ChatStepMotionTest : PlainChatFixture() {
                     }
                     if (peak - bg < 20 || bright.size !in columns.size / 10..columns.size * 4 / 5 ||
                         neutralTrack < columns.size / 10) return@repeat
+                    // Check interiors away from antialiasing in each accepted travelling phase.
+                    val solidColumns = bright.count { x ->
+                        (wave.top until wave.bottom).any { y -> image.getPixel(x, y) == stepColor }
+                    }
+                    val quietColumns = columns.keys.count { x -> image.getPixel(x, wave.centerY()) == trackColor }
+                    assertTrue("$kind native wave contains the reference #B4CAD6 ink", solidColumns > 4)
+                    assertTrue("$kind rail contains the 15% reference tint", quietColumns > 4)
                     val centers = bright.map { x ->
                         (wave.top until wave.bottom).filter { y -> Color.green(image.getPixel(x, y)) > threshold }.average()
                     }
@@ -216,7 +233,15 @@ class ChatStepMotionTest : PlainChatFixture() {
             }
         } finally { first.recycle() }
         assertTrue("Two distinct short, curved, travelling strokes against a visible neutral track", distinctPhases)
-        if (activity != null) assertTrue("Tool dot changes brightness across its breathing cycle", activityColors.size > 2)
+        if (activity != null) {
+            assertTrue("Tool dot changes brightness across its breathing cycle", activityColors.size > 2)
+            // Its opacity varies, but the Ocean primary hue remains on the black surface.
+            for (argb in activityColors) {
+                val blue = Color.blue(argb).toFloat()
+                assertEquals("Activity dot primary red/blue", blue * 139f / 239f, Color.red(argb).toFloat(), 1.5f)
+                assertEquals("Activity dot primary green/blue", blue * 208f / 239f, Color.green(argb).toFloat(), 1.5f)
+            }
+        }
         assertTrue("Active title keeps its highlight", titleChanged)
         assertTrue("The known duration keeps its highlight", timerChanged)
     }
@@ -344,6 +369,22 @@ class ChatStepMotionTest : PlainChatFixture() {
         measuredAt(6_000)
         text("5.0s").assertIsDisplayed()
         assertTrue(reply.status.isActive)
+
+        item(0, "mcp_call", "failed", true)
+        awaitReply { it.toolCalls.single().state == ToolCallState.Failed }
+        settle()
+        val failed = bounds(bars()[0])
+        val timer = bounds(text("5.0s"))
+        val pixels = frame("tool-recorded-failure")
+        try {
+            val track = pixels.getPixel(failed.centerX(), failed.centerY())
+            assertEquals("15% error red", 255 * .15f, Color.red(track).toFloat(), 1f)
+            assertEquals("15% error green", 180 * .15f, Color.green(track).toFloat(), 1f)
+            assertEquals("15% error blue", 171 * .15f, Color.blue(track).toFloat(), 1f)
+            assertTrue("Confirmed failure time uses Ocean error", (timer.top until timer.bottom).any { y ->
+                (timer.left until timer.right).any { x -> pixels.getPixel(x, y) == Color.rgb(255, 180, 171) }
+            })
+        } finally { pixels.recycle() }
     }
 
     @Test fun aRunningThoughtWithoutARecordedStartNeverInventsAnElapsedTime() = withStepTestMotion(1f) {
@@ -420,6 +461,7 @@ class ChatStepMotionTest : PlainChatFixture() {
             val middle = image.getPixel(track.centerX(), track.centerY())
             val outside = image.getPixel(track.centerX(), track.top - 1)
             assertNotEquals("Neutral track is visible", middle, outside)
+            assertEquals("An incomplete or motion-reduced interval has only the 15% track", trackColor, middle)
             for (x in track.left + track.height() until track.right - track.height())
                 assertEquals("No implied completed fraction", middle, image.getPixel(x, track.centerY()))
         } finally { image.recycle() }

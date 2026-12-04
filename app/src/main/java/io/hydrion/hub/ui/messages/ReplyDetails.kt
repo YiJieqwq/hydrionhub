@@ -527,16 +527,21 @@ private fun ThoughtDetail(value: String, query: String) {
 
 @Composable
 private fun ChainFoldControl(expanded: Boolean, hidden: Int, connected: Boolean, toggle: () -> Unit) {
-    val ink = if (LocalMessageStyle.current.tone == MessageTone.Dark) Color(0xFF91D0EE) else MaterialTheme.colorScheme.primary
+    val dark = LocalMessageStyle.current.tone == MessageTone.Dark
+    val colors = chatStepColors(dark)
+    val ink = when {
+        connected -> colors.primary
+        dark -> Color(0xFF91D0EE)
+        else -> MaterialTheme.colorScheme.primary
+    }
     val state = stringResource(if (expanded) R.string.turn_expanded else R.string.turn_collapsed)
     val label = if (expanded) stringResource(R.string.turn_collapse_steps)
         else pluralStringResource(R.plurals.turn_show_steps, hidden, hidden)
-    val line = LocalContentColor.current.copy(alpha = .16f)
     Row(Modifier.fillMaxWidth().testTag("steps-fold-control").drawBehind {
         if (connected) {
             val x = stepAxisX()
             val from = (size.height / 2 + 8.dp.toPx()).coerceAtMost(size.height)
-            drawLine(line, Offset(x, from), Offset(x, size.height), 1.dp.toPx())
+            drawLine(colors.outlineVariant, Offset(x, from), Offset(x, size.height), 1.dp.toPx())
         }
     }.clickable(interactionSource = null, indication = StepIndication, role = UiRole.Button, onClick = toggle)
         .semantics { stateDescription = state }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
@@ -555,9 +560,8 @@ private fun DrawScope.stepAxisX(): Float {
 }
 
 @Composable
-private fun Modifier.stepContinuation(continues: Boolean): Modifier {
+private fun Modifier.stepContinuation(continues: Boolean, line: Color = LocalContentColor.current.copy(alpha = .16f)): Modifier {
     if (!continues) return this
-    val line = LocalContentColor.current.copy(alpha = .16f)
     return drawBehind {
         val x = stepAxisX()
         drawLine(line, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
@@ -588,6 +592,20 @@ private fun ExpandingCardBody(visible: Boolean, content: @Composable () -> Unit)
 }
 
 private enum class ChatStepKind(val tag: String) { Thought("thought"), Tool("tool") }
+
+// Ocean role colors for chat step controls. The transcript and recorded detail keep their own ink.
+private data class ChatStepColors(val primary: Color, val secondary: Color, val error: Color,
+    val onSurface: Color, val onSurfaceVariant: Color, val outlineVariant: Color)
+
+private val darkChatSteps = ChatStepColors(
+    primary = Color(0xFF8BD0EF), secondary = Color(0xFFB4CAD6), error = Color(0xFFFFB4AB),
+    onSurface = Color(0xFFDFE3E7), onSurfaceVariant = Color(0xFFC0C8CD), outlineVariant = Color(0xFF40484C)
+)
+private val lightChatSteps = ChatStepColors(
+    primary = Color(0xFF116682), secondary = Color(0xFF4D616C), error = Color(0xFFBA1A1A),
+    onSurface = Color(0xFF171C1F), onSurfaceVariant = Color(0xFF40484C), outlineVariant = Color(0xFFC0C8CD)
+)
+private fun chatStepColors(dark: Boolean) = if (dark) darkChatSteps else lightChatSteps
 private data class ChatStepPresentation(val kind: ChatStepKind, val slot: Int, val running: Boolean,
     val failed: Boolean = false, val incomplete: Boolean = false, val summary: String? = null)
 
@@ -598,9 +616,10 @@ private fun TimelineStep(@DrawableRes icon: Int, label: String, query: String, i
     inlineToggle: (() -> Unit)? = null, inlineToggleTag: String = "",
     modifier: Modifier = Modifier, open: Boolean = false, toggle: (() -> Unit)? = null,
     chatStep: ChatStepPresentation? = null, timeColumn: Dp? = null) {
-    val ink = if (chatStep == null) LocalContentColor.current else MaterialTheme.colorScheme.secondary
     val dark = LocalMessageStyle.current.tone == MessageTone.Dark
-    val line = ink.copy(alpha = .16f)
+    val colors = chatStepColors(dark)
+    val ink = if (chatStep == null) LocalContentColor.current else colors.secondary
+    val line = if (chatStep == null) ink.copy(alpha = .16f) else colors.outlineVariant
     val stepMotion = chatStep != null && chatMotionEnabled() &&
         LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState().value.isAtLeast(Lifecycle.State.STARTED)
     val highlight = if (chatStep == null && reading.animate) {
@@ -629,14 +648,14 @@ private fun TimelineStep(@DrawableRes icon: Int, label: String, query: String, i
         Box(Modifier.size(width = stepIconColumn, height = stepNodeSize), contentAlignment = Alignment.Center) {
             val iconInk = when (chatStep?.kind) {
                 ChatStepKind.Thought -> ink
-                ChatStepKind.Tool -> LocalContentColor.current.copy(alpha = .7f)
+                ChatStepKind.Tool -> colors.onSurface.copy(alpha = .7f)
                 null -> ink.copy(alpha = .78f)
             }
             if (chatStep?.kind == ChatStepKind.Tool && chatStep.running) {
                 val opacity = if (!stepMotion) null else rememberInfiniteTransition(label = "Running tool")
                     .animateFloat(.3f, 1f, infiniteRepeatable(tween(600), RepeatMode.Reverse), label = "Tool activity opacity")
                 Spacer(Modifier.size(10.dp).testTag("step-tool-activity:${chatStep.slot}")
-                    .graphicsLayer { alpha = opacity?.value ?: .65f }.background(MaterialTheme.colorScheme.primary, CircleShape))
+                    .graphicsLayer { alpha = opacity?.value ?: .65f }.background(colors.primary, CircleShape))
             } else Icon(painterResource(icon), null, Modifier.size(14.dp), tint = iconInk)
         }
         val title: @Composable (Modifier) -> Unit = { textModifier ->
@@ -682,17 +701,17 @@ private fun TimelineStep(@DrawableRes icon: Int, label: String, query: String, i
                 role = UiRole.Button, onClickLabel = action, onClick = inlineToggle).semantics { stateDescription = state },
                 contentAlignment = Alignment.Center) {
                 Icon(painterResource(if (open) R.drawable.lucide_chevron_up else R.drawable.lucide_chevron_down),
-                    action, Modifier.size(16.dp), tint = ink.copy(alpha = .72f))
+                    action, Modifier.size(16.dp), tint = if (chatStep == null) ink.copy(alpha = .72f) else colors.onSurfaceVariant)
             }
         }
         if (toggle != null) Icon(painterResource(if (status != null) R.drawable.lucide_chevron_right
             else if (open) R.drawable.lucide_chevron_up else R.drawable.lucide_chevron_down),
-            null, Modifier.size(16.dp), tint = ink.copy(alpha = .55f))
+            null, Modifier.size(16.dp), tint = if (chatStep == null) ink.copy(alpha = .55f) else colors.onSurfaceVariant)
     }
     val noFraction = chatStep != null && (chatStep.running || chatStep.failed || chatStep.incomplete)
     if (noFraction || reading.interval != null || chatStep != null && duration != null) {
-        val progressInk = if (chatStep?.failed == true) MaterialTheme.colorScheme.error else ink
-        Row(Modifier.fillMaxWidth().stepContinuation(index + 1 < count)
+        val progressInk = if (chatStep?.failed == true) colors.error else ink
+        Row(Modifier.fillMaxWidth().stepContinuation(index + 1 < count, line)
             .padding(start = stepIconColumn + stepColumnGap, end = if (chatStep == null) 24.dp else 2.dp,
                 bottom = if (chatStep == null) 4.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
@@ -710,7 +729,7 @@ private fun TimelineStep(@DrawableRes icon: Int, label: String, query: String, i
     }
     ExpandingCardBody(open && detail != null) {
         if (detail == null) return@ExpandingCardBody
-        Box(Modifier.fillMaxWidth().stepContinuation(index + 1 < count).padding(stepBodyPadding)) {
+        Box(Modifier.fillMaxWidth().stepContinuation(index + 1 < count, line).padding(stepBodyPadding)) {
             val previewAction = Modifier.fillMaxWidth().clickable(interactionSource = null, indication = StepIndication,
                 role = UiRole.Button, onClickLabel = stringResource(R.string.turn_tool_details), onClick = { toggle?.invoke() })
             if (status == null) ThoughtDetail(detail, query) else if (shell != null) {
