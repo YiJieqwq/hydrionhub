@@ -45,6 +45,18 @@ import kotlin.math.abs
 
 internal val LocalTimelineBars = staticCompositionLocalOf<PaddingValues> { PaddingValues(0.dp) }
 
+/** Page zero is Home even when PagerState's nearest page changes in the middle of a drag. */
+internal val PagerState.chromeFraction get() = (-getOffsetDistanceInPages(0) * 2f - 1f).coerceIn(0f, 1f)
+internal val PagerState.changingPage get() = isScrollInProgress || currentPageOffsetFraction != 0f
+
+/** Intercept new hit tests over controls without consuming drags from the enclosing pager. */
+@Composable
+internal fun BoxScope.PageTouchShield(moving: Boolean) {
+    if (moving) Spacer(Modifier.matchParentSize().pointerInput(Unit) {
+        awaitPointerEventScope { while (true) awaitPointerEvent() }
+    })
+}
+
 /** A pointer stream can open the drawer only if it began on the stationary chat page. */
 internal class ChatSwipeOwner(private val pager: PagerState) {
     private var startedOnChat by mutableStateOf<Boolean?>(null)
@@ -91,7 +103,7 @@ internal fun Modifier.chatPageSwipe(pager: PagerState, enabled: Boolean): Modifi
                     while (true) {
                         val event = awaitPointerEvent()
                         val touch = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (touch.isConsumed || event.changes.count { it.pressed } > 1) break
+                        if (touch.isConsumed || (drag == null && event.changes.count { it.pressed } > 1)) break
                         val delta = touch.positionChange()
                         tracker.addPosition(touch.uptimeMillis, touch.position)
                         if (!touch.pressed) {
@@ -147,21 +159,24 @@ private fun PageContents(pager: PagerState, pagerSwipeEnabled: Boolean, bars: Pa
     HorizontalPager(state = pager, modifier = Modifier.fillMaxSize().testTag("conversation-pages"),
         beyondViewportPageCount = pager.pageCount - 1,
         userScrollEnabled = pagerSwipeEnabled) { index ->
-        if (index == 0) chat() else {
-            val visible by remember(pager, index) { derivedStateOf { abs(pager.getOffsetDistanceInPages(index)) < 1f } }
-            val holder = rememberSaveableStateHolder()
-            if (visible) holder.SaveableStateProvider(index) {
-                val tone = LocalMessageStyle.current.tone
-                val colors = timelineScheme(tone)
-                MaterialTheme(colorScheme = colors) {
-                    Surface(Modifier.fillMaxSize().testTag("thread-timeline"),
-                        color = if (tone == MessageTone.Dark) colors.background else colors.surface) {
-                        CompositionLocalProvider(LocalTimelineBars provides bars) {
-                            timeline()
+        Box(Modifier.fillMaxSize()) {
+            if (index == 0) chat() else {
+                val visible by remember(pager, index) { derivedStateOf { abs(pager.getOffsetDistanceInPages(index)) < 1f } }
+                val holder = rememberSaveableStateHolder()
+                if (visible) holder.SaveableStateProvider(index) {
+                    val tone = LocalMessageStyle.current.tone
+                    val colors = timelineScheme(tone)
+                    MaterialTheme(colorScheme = colors) {
+                        Surface(Modifier.fillMaxSize().testTag("thread-timeline"),
+                            color = if (tone == MessageTone.Dark) colors.background else colors.surface) {
+                            CompositionLocalProvider(LocalTimelineBars provides bars) {
+                                timeline()
+                            }
                         }
                     }
                 }
             }
+            PageTouchShield(pager.changingPage)
         }
     }
 }

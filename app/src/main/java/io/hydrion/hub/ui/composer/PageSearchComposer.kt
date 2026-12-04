@@ -12,12 +12,15 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.res.stringResource
@@ -35,6 +38,7 @@ import io.hydrion.hub.ui.theme.HubStyle
 import io.hydrion.hub.ui.theme.forChatText
 
 internal object ChatFieldMetrics {
+    val FoldedTextStart = 48.dp
     val SingleRowHeight = 48.dp
     const val MaxLines = 5
     fun restingInset(nonempty: Float) = lerp(34.dp, 35.dp, nonempty)
@@ -59,8 +63,8 @@ internal fun AdaptiveComposerField(value: TextFieldValue, style: TextStyle, mult
         val capacity = inline + widthToGain.roundToPx()
         val stack = value.text.isNotEmpty() && (value.text.contains('\n') || measurer.measure(value.text, style,
             maxLines = 1, overflow = TextOverflow.Ellipsis, constraints = Constraints(maxWidth = capacity)).hasVisualOverflow)
-        val textInset = if (stack) 8.dp.roundToPx() else 0
-        val textWidth = if (stack) (inner - 2 * textInset).coerceAtLeast(1) else inline
+        val textInset = if (stack) icon.width else 0
+        val textWidth = if (stack) (inner - textInset - pad).coerceAtLeast(1) else inline
         val top = if (stack) 10.dp.roundToPx() else 0
         val available = if (stack) (limits.maxHeight - row - top).coerceAtLeast(0) else row
         val field = subcompose(FieldSlot.Editor) { editor(if (stack && multiline) ChatFieldMetrics.MaxLines else 1) }
@@ -79,25 +83,12 @@ internal fun AdaptiveComposerField(value: TextFieldValue, style: TextStyle, mult
 internal fun PageSearchComposer(search: ThreadPageSearch, @StringRes hintRes: Int, totalItems: Int = search.items.size,
     transferFocus: Boolean = false) {
     val density = LocalDensity.current
-    val focus = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
-    val fieldFocus = remember { FocusRequester() }
     val nav = WindowInsets.navigationBars.getBottom(density)
     val ime = WindowInsets.ime
     val source = WindowInsets.imeAnimationSource
     val target = WindowInsets.imeAnimationTarget
     val visible = WindowInsets.isImeVisible
     val height = ime.getBottom(density) - nav
-    val keyboardShown = visible || height > 0
-    var sawIme by remember(search) { mutableStateOf(false) }
-    LaunchedEffect(search.focused, keyboardShown) {
-        if (!search.focused) sawIme = false
-        else if (keyboardShown) sawIme = true
-        else if (sawIme) focus.clearFocus()
-    }
-    DisposableEffect(search) { onDispose {
-        search.focused = false
-    } }
     val shape by rememberComposerShape { ComposerMotionInput(height.coerceAtLeast(0),
         (source.getBottom(density) - nav).coerceAtLeast(0), (target.getBottom(density) - nav).coerceAtLeast(0),
         search.focused, hardwareOnly = false, imeVisible = visible) }
@@ -106,49 +97,109 @@ internal fun PageSearchComposer(search: ThreadPageSearch, @StringRes hintRes: In
     val side = lerp(rest, HubStyle.ExpandedChatComposerInset, opened)
     val gap = lerp(ChatFieldMetrics.dockGap(rest, with(density) { nav.toDp() }), 12.25.dp, opened)
     val colors = MaterialTheme.colorScheme
-    val hint = stringResource(hintRes)
-    val style = MaterialTheme.typography.bodyLarge.forChatText().copy(letterSpacing = .1.sp, color = colors.onSurface)
     Box(Modifier.fillMaxWidth().padding(start = side, end = side, bottom = gap)) {
         Surface(Modifier.fillMaxWidth().testTag("composer-capsule").border(.66.dp, HubStyle.ComposerBorder, HubShapes.Large),
             shape = HubShapes.Large, color = colors.surfaceContainerHigh) {
-            AdaptiveComposerField(search.input, style, opened >= .99f,
-                if (height > 0) (side - HubStyle.ExpandedChatComposerInset) * 2 else 0.dp,
-                leading = {
-                    IconButton({ fieldFocus.requestFocus(); keyboard?.show() }, Modifier.size(36.dp, ChatFieldMetrics.SingleRowHeight)
-                        .testTag("page-search-icon")) {
-                        Icon(Icons.Outlined.Search, hint, Modifier.size(20.dp))
+            TimelineSearchField(search, hintRes, totalItems, opened, if (height > 0) (side - HubStyle.ExpandedChatComposerInset) * 2 else 0.dp,
+                active = true, transferFocus = transferFocus)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun TimelineSearchField(search: ThreadPageSearch, @StringRes hintRes: Int, totalItems: Int, opened: Float,
+    widthToGain: Dp, active: Boolean, transferFocus: Boolean) {
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val fieldFocus = remember { FocusRequester() }
+    val keyboardShown = WindowInsets.isImeVisible || WindowInsets.ime.getBottom(LocalDensity.current) >
+        WindowInsets.navigationBars.getBottom(LocalDensity.current)
+    var sawIme by remember(search) { mutableStateOf(false) }
+    LaunchedEffect(active, search.focused, keyboardShown) {
+        if (!active || !search.focused) sawIme = false
+        else if (keyboardShown) sawIme = true
+        else if (sawIme) focus.clearFocus()
+    }
+    DisposableEffect(search, active) { onDispose {
+        if (active) search.focused = false
+    } }
+    val colors = MaterialTheme.colorScheme
+    val hint = stringResource(hintRes)
+    val style = MaterialTheme.typography.bodyLarge.forChatText().copy(letterSpacing = .1.sp, color = colors.onSurface)
+    AdaptiveComposerField(search.input, style, opened >= .99f, widthToGain,
+        leading = {
+            IconButton({ fieldFocus.requestFocus(); keyboard?.show() }, Modifier.size(ChatFieldMetrics.FoldedTextStart - 8.dp, ChatFieldMetrics.SingleRowHeight)
+                .testTag("page-search-icon"), enabled = active) {
+                Icon(Icons.Outlined.Search, hint, Modifier.size(23.dp))
+            }
+        }, trailing = {
+            // A first visit binds the search index at settlement. An unbound count is not zero.
+            val showCount = active || search.items.isNotEmpty()
+            Row(Modifier.alpha(if (showCount) 1f else 0f), verticalAlignment = Alignment.CenterVertically) {
+                if (search.needle.isEmpty()) Text(totalItems.toString(), Modifier.padding(horizontal = 8.dp).testTag("page-search-count"),
+                    fontSize = 12.sp)
+                else {
+                    IconButton({ search.step(-1) }, Modifier.width(36.dp), enabled = active && search.matches.isNotEmpty()) {
+                        Icon(Icons.Outlined.KeyboardArrowUp, stringResource(R.string.page_search_previous))
                     }
-                }, trailing = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (search.needle.isEmpty()) Text(totalItems.toString(), Modifier.padding(horizontal = 8.dp).testTag("page-search-count"),
-                            fontSize = 12.sp)
-                        else {
-                            IconButton({ search.step(-1) }, Modifier.width(36.dp), enabled = search.matches.isNotEmpty()) {
-                                Icon(Icons.Outlined.KeyboardArrowUp, stringResource(R.string.page_search_previous))
-                            }
-                            Text("${search.position + 1}/${search.matches.size}", Modifier.testTag("page-search-count"),
-                                style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                            IconButton({ search.step(1) }, Modifier.width(36.dp), enabled = search.matches.isNotEmpty()) {
-                                Icon(Icons.Outlined.KeyboardArrowDown, stringResource(R.string.page_search_next))
-                            }
-                        }
-                        if (search.input.text.isNotEmpty()) IconButton({ search.edit(TextFieldValue()) }, Modifier.width(36.dp)) {
-                            Icon(Icons.Outlined.Close, stringResource(R.string.page_search_clear), Modifier.size(19.dp))
-                        }
+                    Text("${search.position + 1}/${search.matches.size}", Modifier.testTag("page-search-count"),
+                        style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    IconButton({ search.step(1) }, Modifier.width(36.dp), enabled = active && search.matches.isNotEmpty()) {
+                        Icon(Icons.Outlined.KeyboardArrowDown, stringResource(R.string.page_search_next))
                     }
-                }) { lines ->
-                LaunchedEffect(fieldFocus) { if (transferFocus) fieldFocus.requestFocus() }
-                BasicTextField(search.input, search::edit,
-                    Modifier.fillMaxWidth().testTag("page-search-editor").focusRequester(fieldFocus).onFocusChanged { search.focused = it.isFocused }
-                        .semantics { contentDescription = hint }, textStyle = style, maxLines = lines,
-                    cursorBrush = SolidColor(colors.primary), decorationBox = { input ->
-                        Box(Modifier.fillMaxWidth().heightIn(min = if (lines == 1) 40.dp else 24.dp),
-                            contentAlignment = Alignment.CenterStart) {
-                            if (search.input.text.isEmpty()) Text(hint, style = style, color = HubStyle.ComposerHint,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            input()
-                        }
-                    })
+                }
+                if (search.input.text.isNotEmpty()) IconButton({ search.edit(TextFieldValue()) }, Modifier.width(36.dp), enabled = active) {
+                    Icon(Icons.Outlined.Close, stringResource(R.string.page_search_clear), Modifier.size(19.dp))
+                }
+            }
+        }) { lines ->
+        LaunchedEffect(active) { if (active && transferFocus) fieldFocus.requestFocus() }
+        if (!active) {
+            Text(search.input.text.ifEmpty { hint }, Modifier.fillMaxWidth(), style = style,
+                color = if (search.input.text.isEmpty()) HubStyle.ComposerHint else colors.onSurface,
+                maxLines = lines, overflow = TextOverflow.Ellipsis)
+        } else BasicTextField(search.input, search::edit,
+            Modifier.fillMaxWidth().testTag("page-search-editor").focusRequester(fieldFocus).onFocusChanged { search.focused = it.isFocused }
+                .semantics { contentDescription = hint }, textStyle = style, maxLines = lines,
+            cursorBrush = SolidColor(colors.primary), decorationBox = { input ->
+                Box(Modifier.fillMaxWidth().heightIn(min = if (lines == 1) 40.dp else 24.dp),
+                    contentAlignment = Alignment.CenterStart) {
+                    if (search.input.text.isEmpty()) Text(hint, style = style, color = HubStyle.ComposerHint,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    input()
+                }
+            })
+    }
+}
+
+
+/** Measure both faces at the same width. Only the settled page owns the live input connection. */
+@Composable
+internal fun MorphingComposerSurface(modifier: Modifier, shape: Shape, fraction: Float, searching: Boolean,
+    hasSearch: Boolean, search: @Composable () -> Unit, home: @Composable () -> Unit) {
+    Surface(modifier, shape = shape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        if (!hasSearch) {
+            home()
+            return@Surface
+        }
+        val showHome = !searching || fraction < 1f
+        val showSearch = searching || fraction > 0f
+        Layout(content = {
+            if (showHome) Box(propagateMinConstraints = true) { home() }
+            if (showSearch) Box(propagateMinConstraints = true) { search() }
+        }) { children, limits ->
+            val editor = if (showHome) children.first().measure(limits) else null
+            val field = if (showSearch) children.last().measure(limits) else null
+            val height = when {
+                editor == null -> requireNotNull(field).height
+                field == null -> editor.height
+                else -> androidx.compose.ui.util.lerp(editor.height, field.height, fraction)
+            }
+            layout(limits.maxWidth, height) {
+                // Hand off the two captions late, without drawing two legible strings atop each other.
+                editor?.placeRelativeWithLayer(0, 0) { alpha = ((.88f - fraction) / .26f).coerceIn(0f, 1f) }
+                field?.placeRelativeWithLayer(0, height - field.height) { alpha = ((fraction - .84f) / .16f).coerceIn(0f, 1f) }
             }
         }
     }

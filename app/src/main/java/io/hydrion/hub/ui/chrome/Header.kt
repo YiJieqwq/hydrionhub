@@ -1,6 +1,5 @@
 package io.hydrion.hub.ui.chrome
 
-import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +16,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -38,6 +39,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.hydrion.hub.R
@@ -85,7 +88,7 @@ internal fun Header(
     mode: Mode, locked: Boolean, title: String, pinned: Boolean, contextUsage: ContextUsage, environmentName: String? = null,
     onMode: (Mode) -> Unit, onDrawer: () -> Unit, onNew: () -> Unit,
     onRename: () -> Unit, onPin: () -> Unit, onFind: () -> Unit, onDelete: () -> Unit,
-    contextWindow: ContextWindowState, page: Int = 0, onPage: (Int) -> Unit = {},
+    contextWindow: ContextWindowState, page: Int = 0, fraction: Float = page.toFloat(), onPage: (Int) -> Unit = {},
 ) {
     BoxWithConstraints(
         Modifier.fillMaxWidth().testTag("floating-header")
@@ -93,16 +96,21 @@ internal fun Header(
                 end = ChatHeaderLayout.SidePadding, bottom = 6.dp),
         contentAlignment = Alignment.CenterStart
     ) {
-        if (page != 0) {
-            // Reserve the same space on both sides, including when the timeline has no next action.
-            val navWidth = minOf(56.dp, maxWidth / 3)
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Box(Modifier.padding(horizontal = navWidth + 8.dp), contentAlignment = Alignment.Center) {
-                    ConversationChip(title, mode, environmentName, contextUsage, contextWindow, onRename)
+        if (mode == Mode.Chat) {
+            val left = lerp(44.dp, 56.dp, fraction)
+            val right = lerp(if (locked) 101.dp else 0.dp, 44.dp, fraction)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                SwipeHeaderStart(left, fraction, page, onDrawer) { onPage(0) }
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (locked || fraction > 0f) Box(Modifier.alpha(if (locked) 1f else fraction)) {
+                        ConversationChip(title, mode, environmentName, contextUsage, contextWindow, onRename)
+                    }
                 }
-                PageButton(stringResource(R.string.thread_home), R.drawable.lucide_message_circle_more,
-                    Modifier.align(Alignment.CenterStart).width(navWidth)) { onPage(0) }
+                Spacer(Modifier.width(6.dp))
+                if (right > 0.dp) SwipeHeaderEnd(right, fraction, page, locked, onNew) { onPage(1) }
             }
+            if (!locked && fraction < 1f) ModePicker(mode, onMode, Modifier.align(Alignment.Center).alpha(1f - fraction))
         } else if (locked) {
             // Keep the same minimum text space before showing both actions.
             val compactActions = maxWidth < 262.dp + 125.dp * (LocalDensity.current.fontScale - 1f)
@@ -114,7 +122,7 @@ internal fun Header(
                 }
                 Spacer(Modifier.width(6.dp))
                 ConversationActions(pinned, compactActions, onNew, onPin, onFind, onDelete,
-                    onTimeline = if (mode == Mode.Chat) ({ onPage(1) }) else null, beforeMenu = { contextWindow.open = false })
+                    beforeMenu = { contextWindow.open = false })
             }
         } else {
             DrawerButton(onDrawer)
@@ -124,22 +132,61 @@ internal fun Header(
 }
 
 @Composable
-private fun PageButton(label: String, @DrawableRes icon: Int, modifier: Modifier, onClick: () -> Unit) {
+private fun SwipeHeaderStart(width: Dp, f: Float, page: Int, onDrawer: () -> Unit, onHome: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(modifier.testTag("header-previous-page").headerEdge(colors),
+    val home = stringResource(R.string.thread_home)
+    val label = if (page == 0) "打开侧栏" else home
+    val tag = if (page == 0) "header-drawer-capsule" else "header-previous-page"
+    Surface(Modifier.size(width, ChatHeaderLayout.ActionSize).testTag(tag).headerEdge(colors),
         shape = CircleShape, color = colors.capsuleFill(colors.surfaceContainerHigh), contentColor = headerInk(colors.onSurface)) {
-        PageAction(label, icon, false, onClick)
+        Box(Modifier.fillMaxSize().clickable(role = Role.Button, onClick = if (page == 0) onDrawer else onHome)
+            .semantics { contentDescription = label }, contentAlignment = Alignment.CenterStart) {
+            if (f > 0f) Box(Modifier.offset(x = lerp((-12).dp, 9.dp, f)).alpha(f)) { PageArrow(false) }
+            Box(Modifier.offset(x = lerp(10.dp, 27.dp, f)).size(lerp(24.dp, 20.dp, f))) {
+                if (f < 1f) Icon(painterResource(R.drawable.ic_sidebar_menu), null, Modifier.fillMaxSize().alpha(1f - f))
+                if (f > 0f) Icon(painterResource(R.drawable.lucide_message_circle_more), null, Modifier.fillMaxSize().alpha(f))
+            }
+        }
     }
 }
 
 @Composable
-private fun PageAction(label: String, @DrawableRes icon: Int, forward: Boolean, onClick: () -> Unit) {
+private fun SwipeHeaderEnd(width: Dp, f: Float, page: Int, locked: Boolean,
+    onNew: () -> Unit, onTimeline: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val unavailable = stringResource(R.string.thread_data_unavailable)
+    val tag = if (page == 0) "header-actions-capsule" else "header-thread-data"
+    Surface(Modifier.size(width, ChatHeaderLayout.ActionSize).testTag(tag).headerEdge(colors),
+        shape = CircleShape, color = colors.capsuleFill(colors.surfaceContainerHigh), contentColor = headerInk(colors.onSurface)) {
+        Box(contentAlignment = Alignment.CenterStart) {
+            if (locked && f < 1f) {
+                Row(Modifier.wrapContentWidth(Alignment.Start, unbounded = true).alpha((1f - f / .8f).coerceAtLeast(0f)),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onNew, modifier = Modifier.size(ChatHeaderLayout.ActionSize)) {
+                        Icon(painterResource(R.drawable.ic_compose), stringResource(R.string.drawer_new), Modifier.size(22.dp))
+                    }
+                    Spacer(Modifier.size(1.dp, 16.dp).background(LocalContentColor.current.copy(alpha = .36f)).testTag("header-action-divider"))
+                    TimelineAction(onTimeline)
+                }
+            }
+            if (f > 0f) Box(Modifier.align(Alignment.CenterEnd).offset(x = lerp((-18).dp, 0.dp, f))
+                .size(44.dp).alpha(((f - .48f) / .52f).coerceIn(0f, 1f)).then(if (page == 1) Modifier.semantics {
+                    contentDescription = unavailable; disabled()
+                } else Modifier), contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.lucide_hard_drive), null, Modifier.size(21.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimelineAction(onClick: () -> Unit) {
+    val label = stringResource(R.string.conversation_timeline)
     Row(Modifier.height(ChatHeaderLayout.ActionSize).clickable(role = Role.Button, onClick = onClick)
         .semantics { contentDescription = label }.padding(horizontal = 9.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-        if (!forward) PageArrow(forward = false)
-        Icon(painterResource(icon), null, Modifier.size(20.dp))
-        if (forward) PageArrow(forward = true)
+        Icon(painterResource(R.drawable.ic_turn_timeline), null, Modifier.size(20.dp))
+        PageArrow(forward = true)
     }
 }
 
@@ -248,20 +295,17 @@ private fun ConversationChip(
 @Composable
 private fun ConversationActions(
     pinned: Boolean, compact: Boolean, onNew: () -> Unit, onPin: () -> Unit, onFind: () -> Unit, onDelete: () -> Unit,
-    onTimeline: (() -> Unit)?, beforeMenu: () -> Unit
+    beforeMenu: () -> Unit
 ) {
     var more by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     Surface(modifier = Modifier.testTag("header-actions-capsule").headerEdge(colors), shape = CircleShape,
         color = colors.capsuleFill(colors.surfaceContainerHigh), contentColor = colors.onSurface) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (onTimeline != null || !compact) IconButton(onClick = onNew, modifier = Modifier.size(ChatHeaderLayout.ActionSize)) {
+            if (!compact) IconButton(onClick = onNew, modifier = Modifier.size(ChatHeaderLayout.ActionSize)) {
                 Icon(painterResource(R.drawable.ic_compose), stringResource(R.string.drawer_new), Modifier.size(22.dp), tint = headerInk())
             }
-            if (onTimeline != null) {
-                Spacer(Modifier.size(1.dp, 16.dp).background(headerInk(colors.onSurface).copy(alpha = .36f)).testTag("header-action-divider"))
-                PageAction(stringResource(R.string.conversation_timeline), R.drawable.ic_turn_timeline, true, onTimeline)
-            } else Box {
+            Box {
                 val moreWidth = if (compact) 40.dp else ChatHeaderLayout.ActionSize
                 IconButton(onClick = { beforeMenu(); more = true }, modifier = Modifier.size(moreWidth, ChatHeaderLayout.ActionSize)) {
                     Icon(Icons.Outlined.MoreVert, "更多会话操作", Modifier.size(23.dp), tint = headerInk())

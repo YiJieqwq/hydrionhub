@@ -1,11 +1,13 @@
 package io.hydrion.hub.timeline
 
+import android.graphics.Bitmap
 import android.os.Looper
 import android.view.View
 import android.view.WindowInsetsAnimation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.semantics.SemanticsActions
@@ -26,6 +28,7 @@ import org.junit.Test
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.File
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalTestApi::class)
@@ -70,7 +73,7 @@ class ChatTimelineViewportTest : PlainChatFixture() {
         animation
     }
 
-    private fun open(): List<Message> {
+    private fun open(draft: String = "Original unsent draft"): List<Message> {
         val app = isolatedApp()
         val store = ThreadChatStore(AppRestoreStore.current(app).threads(app.filesDir))
         val messages = buildList {
@@ -82,7 +85,7 @@ class ChatTimelineViewportTest : PlainChatFixture() {
         }
         val chat = Conversation(title = "Viewport", messages = messages)
         assertTrue(store.write(HistoryChanges().full(SavedWorkspace(history = listOf(chat),
-            drafts = mapOf(chat.id to Draft(text = "Original unsent draft"))))))
+            drafts = mapOf(chat.id to Draft(text = draft))))))
         for ((user, reply) in messages.chunked(2)) runBlocking {
             val dispatch = ChatDispatch(store, chat.id, reply) { true }
             dispatch.inputs = listOf(user)
@@ -199,6 +202,183 @@ class ChatTimelineViewportTest : PlainChatFixture() {
         back()
         screen.onNode(tagDraft).assertIsNotFocused()
         assertEquals(home, rect("composer-capsule"))
+    }
+
+    private fun frame(name: String) {
+        val dir = System.getenv("HYDRION_NAV_PREVIEW_DIR") ?: return
+        screen.runOnIdle {
+            val bitmap = screen.activity.window.decorView.drawToBitmap()
+            try {
+                File(dir, "$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally { bitmap.recycle() }
+        }
+    }
+
+    @Test fun heldSwipeReversesAcrossHalfAndFortyPercentReleaseStillTurnsThePage() {
+        open()
+        val clock = screen.mainClock
+        val root = screen.onRoot()
+        val width = rect("conversation-pages").width
+        val left = rect("header-drawer-capsule")
+        val title = rect("conversation-chip")
+        val right = rect("header-actions-capsule")
+        val dock = rect("composer-capsule")
+        frame("parked-00")
+        val y = rect("conversation-pages").height * .32f
+        val start = width * .96f
+        var x = start
+        fun position() = 1f - rect("thread-timeline").left / width
+        fun move(target: Float) {
+            x -= (target - position()) * width
+            root.performTouchInput { moveTo(Offset(x, y), 180) }
+            clock.advanceTimeBy(32)
+            assertEquals("actual page at $target", target, position(), .009f)
+        }
+        fun checkChrome(p: Float) {
+            val f = (2f * p - 1f).coerceIn(0f, 1f)
+            val l = rect("header-drawer-capsule")
+            val r = rect("header-actions-capsule")
+            val h = rect("composer-capsule")
+            assertEquals(left.left, l.left, 0f)
+            assertEquals(left.width + 12f * f, l.width, 1f)
+            assertEquals(right.right, r.right, 0f)
+            assertEquals(right.width - 57f * f, r.width, 1f)
+            assertEquals(title.left + 12f * f, rect("conversation-chip").left, 1f)
+            assertEquals(dock.width, h.width, 0f)
+            assertEquals(dock.bottom, h.bottom, 0f)
+            assertEquals(dock.height + (48f - dock.height) * f, h.height, 1f)
+        }
+        fun checkLocked() {
+            // Merged semantics expose the same available actions as the accessibility tree.
+            for (id in listOf("conversation-chip", "composer-capsule", "message-timeline", "thread-timeline-list")) {
+                screen.onNodeWithTag(id).assertDoesNotExist()
+            }
+        }
+        clock.autoAdvance = false
+        try {
+            root.performTouchInput {
+                down(Offset(start, y))
+                x -= 42f
+                moveTo(Offset(x, y), 150)
+            }
+            clock.advanceTimeBy(32)
+            for ((n, target) in listOf(.49f, .55f, .45f, .84f, .94f, .40f).withIndex()) {
+                move(target)
+                checkChrome(position())
+                checkLocked()
+                if (n == 0) screen.waitUntil(8_000) {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    clock.advanceTimeByFrame()
+                    screen.onAllNodesWithTag("timeline-rail", true).fetchSemanticsNodes().isNotEmpty()
+                }
+                frame("parked-${n + 1}-${(target * 100).roundToInt()}")
+                if (target == .55f) {
+                    val card = screen.onAllNodes(SemanticsMatcher("Visible turn toggle") {
+                        it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("preview-toggle:") == true &&
+                            it.boundsInRoot.width > 16 && it.boundsInRoot.center.y in 200f..500f
+                    }, true).fetchSemanticsNodes().first().boundsInRoot
+                    val attach = rect("chat-composer-attach").center
+                    for (point in listOf(title.center, attach, card.center)) {
+                        root.performTouchInput { down(1, point); up(1) }
+                    }
+                    clock.advanceTimeByFrame()
+                    tag("context-window").assertDoesNotExist()
+                    tag("chat-attachments-page").assertDoesNotExist()
+                    screen.onAllNodes(SemanticsMatcher("Expanded turn step") {
+                        it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("preview-step:") == true
+                    }, true).assertCountEquals(0)
+                    checkChrome(position())
+                }
+            }
+            root.performTouchInput { up() }
+            checkLocked()
+            root.performTouchInput { click(title.center) }
+            var beforeHalf = false
+            var afterHalf = false
+            repeat(45) {
+                clock.advanceTimeByFrame()
+                val p = position()
+                if (p < .99f) {
+                    checkChrome(p)
+                    checkLocked()
+                    if (p <= .5f) beforeHalf = true else afterHalf = true
+                }
+            }
+            assertTrue("40% release must animate across the shape threshold", beforeHalf && afterHalf)
+        } finally { clock.autoAdvance = true }
+        rail()
+        assertEquals("", tag("page-search-editor").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        tag("context-window").assertDoesNotExist()
+        screen.onNodeWithContentDescription("Thread data management unavailable").assertIsNotEnabled().assertHasNoClickAction()
+        frame("parked-7-settled")
+        tag("conversation-chip").performClick()
+        tag("context-window").assertIsDisplayed()
+        back()
+        tag("header-previous-page").performClick()
+        screen.onNode(tagDraft).assertTextContains("Original unsent draft")
+        assertEquals(dock, rect("composer-capsule"))
+        // Same short distance as a rebounding drag, but fast enough to commit.
+        root.performTouchInput { swipe(Offset(start, y), Offset(start - width * .24f, y), 70) }
+        rail()
+        tag("header-previous-page").assertIsDisplayed()
+    }
+
+    @Test fun foldedHintStaysInPlaceAndOpenEditorOnlyFlattensAfterHalf() {
+        open(draft = "")
+        val root = screen.onRoot()
+        val clock = screen.mainClock
+        val width = rect("conversation-pages").width
+        val folded = rect("composer-capsule")
+        val promptX = rect("composer-editable-text").left - folded.left
+        for (raised in listOf(false, true)) {
+            if (raised) {
+                screen.onNode(tagDraft).performClick()
+                ime(260)
+            }
+            val dock = rect("composer-capsule")
+            val hides = hideRequests
+            val y = rect("conversation-pages").height * .36f
+            val start = width * .96f
+            fun pos() = 1f - rect("thread-timeline").left / width
+            clock.autoAdvance = false
+            try {
+                // A slow release just below the existing commit distance rebounds to Home.
+                root.performTouchInput { down(Offset(start, y)); moveTo(Offset(start - width * .22f, y), 240) }
+                clock.advanceTimeBy(32)
+                assertTrue(pos() in .1f.. .29f)
+                root.performTouchInput { up() }
+                val center = rect("conversation-chip").center
+                root.performTouchInput { click(center) }
+                clock.advanceTimeBy(800)
+                tag("context-window").assertDoesNotExist()
+                tag("thread-timeline").assertDoesNotExist()
+                assertEquals(dock, rect("composer-capsule"))
+
+                root.performTouchInput { down(Offset(start, y)); moveTo(Offset(start - width * .45f, y), 190) }
+                clock.advanceTimeBy(32)
+                assertTrue(pos() in .3f.. .5f)
+                assertEquals(dock, rect("composer-capsule"))
+                root.performTouchInput { moveTo(Offset(start - width * .82f, y), 120) }
+                clock.advanceTimeBy(32)
+                val progress = pos()
+                val middle = rect("composer-capsule")
+                assertEquals(dock.width, middle.width, 0f)
+                assertEquals(dock.bottom, middle.bottom, 0f)
+                assertEquals(dock.height + (48f - dock.height) * (progress * 2 - 1), middle.height, 1f)
+                if (raised) assertTrue("Raised composer must flatten", middle.height < dock.height)
+                else assertEquals(dock, middle)
+                frame(if (raised) "raised-in-motion" else "folded-in-motion")
+                root.performTouchInput { up() }
+                clock.advanceTimeBy(800)
+            } finally { clock.autoAdvance = true }
+            val search = tag("page-search-editor")
+            assertEquals(dock.width, rect("composer-capsule").width, 0f)
+            assertEquals(promptX, rect("page-search-editor").left - rect("composer-capsule").left, 1f)
+            if (raised) search.assertIsFocused() else search.assertIsNotFocused()
+            assertEquals(hides, hideRequests)
+            tag("header-previous-page").performClick()
+            assertEquals(dock, rect("composer-capsule"))
+        }
     }
 
     private fun checkRim(): Boolean {

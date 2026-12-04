@@ -132,9 +132,18 @@ class ContextWindowFixture : Application() {
 class SqliteNavigationFixture : Application() {
     override fun onCreate() {
         super.onCreate()
+        val base = deepSeekProvider.models.first()
+        val known = base.copy(profile = base.profile.copy(contextWindowTokens = 1000))
+        val provider = deepSeekProvider.copy(models = listOf(known))
+        val route = RemoteModel(provider.id, known.id)
+        ProviderStore(this).apply {
+            saveDefaults(provider, "", mapOf(Mode.Chat to known.id))
+            setPerChatModel(true)
+        }
         val question = Message(role = Role.User, text = "A fixture question")
-        val answer = Message(role = Role.Assistant, text = "A fixture reply", replyTo = question.id)
-        val chat = Conversation(id = "Reading", title = "Reading", messages = listOf(question, answer))
+        val answer = Message(role = Role.Assistant, text = "A fixture reply", replyTo = question.id, remoteModel = route,
+            parameters = mapOf("model" to known.externalModelId), usage = TokenUsage(200, 50, 250, 90, 20))
+        val chat = Conversation(id = "Reading", title = "Reading", messages = listOf(question, answer), modelRoutes = mapOf(Mode.Chat to route))
         val store = ThreadChatStore(AppRestoreStore.current(this).threads(filesDir))
         store.stageFork(chat)
         check(store.write(HistoryChanges().full(SavedWorkspace(history = listOf(chat),
@@ -197,7 +206,10 @@ class ContextWindowInteractionTest {
     private fun checkSideTitle(page: String) {
         val title = chip().fetchSemanticsNode().boundsInWindow
         val width = screen.activity.window.decorView.width
-        assertEquals("Title on $page", width / 2f, title.center.x, .5f)
+        val left = tag("header-previous-page").fetchSemanticsNode().boundsInWindow
+        val disk = tag("header-thread-data").fetchSemanticsNode().boundsInWindow
+        assertEquals("Title follows the left capsule on $page", left.right + 8 * screen.density.density, title.left, 1f)
+        assertTrue("Title must clear the disk on $page", title.right < disk.left)
         assertTrue(tag("header-previous-page").fetchSemanticsNode().boundsInWindow.right < title.left)
         println("$page at ${width}px: title ${title.left}..${title.right}, center=${title.center.x}")
         navigationFrame(page)
@@ -490,7 +502,7 @@ class ContextWindowInteractionTest {
         screen.runOnIdle { assertEquals(original, model().state.value.current.messages) }
     }
 
-    @Test @Config(qualifiers = "en-rUS-w407dp-h915dp-night-mdpi")
+    @Test @Config(application = SqliteNavigationFixture::class, qualifiers = "en-rUS-w407dp-h915dp-night-mdpi")
     fun homeActionsOpenTimelineAndSearchTheCurrentChatFromItsAttachmentPanel() {
         openFixture("Reading")
         val draft = screen.onNode(hasContentDescription("消息输入框") and hasSetTextAction())
@@ -1225,7 +1237,7 @@ class ContextWindowInteractionTest {
         } finally { screen.runOnIdle { styles.update { original } } }
     }
 
-    @Test @Config(qualifiers = "en-rUS-w320dp-h640dp-mdpi")
+    @Test @Config(application = SqliteNavigationFixture::class, qualifiers = "en-rUS-w320dp-h640dp-mdpi")
     fun opaqueThreadTitleKeepsItsThemeAndOneHeaderRoutesBothPages() {
         openFixture("Reading")
         fun child(label: String) = screen.onNode(hasText(label) and hasAnyAncestor(hasTestTag("conversation-chip")), useUnmergedTree = true)
@@ -1277,7 +1289,7 @@ class ContextWindowInteractionTest {
         } finally { screen.runOnIdle { style.update { original } } }
     }
 
-    @Test @Config(qualifiers = "zh-rCN-w407dp-h915dp-mdpi")
+    @Test @Config(application = SqliteNavigationFixture::class, qualifiers = "zh-rCN-w407dp-h915dp-mdpi")
     fun darkPagesMeetAtBlackEdgesAndNavigationInkHasBalancedInsets() {
         openFixture("Reading")
         checkPageBackground(Color.BLACK)

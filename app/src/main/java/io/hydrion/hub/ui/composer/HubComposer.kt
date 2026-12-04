@@ -152,7 +152,7 @@ private enum class ToolsPanel { Closed, WaitingForIme, Open }
 internal val HubState.composerAssistantName: String
     get() = assistants.find { it.id == current.assistantId }?.name?.takeIf { it.isNotBlank() } ?: LocalAssistant.Default.name
 
-private val FoldedTextStart = 48.dp
+private val FoldedTextStart = ChatFieldMetrics.FoldedTextStart
 private val OpenTextStart = 15.dp
 private val OpenTextEnd = 16.dp
 private val FoldedTextTop = 5.dp
@@ -213,6 +213,8 @@ internal fun HubComposer(
     toolsAvailable: Boolean = true,
     allowImeReturn: Boolean = true,
     pageSearch: ThreadPageSearch? = null,
+    timelineSearch: ThreadPageSearch? = pageSearch,
+    timelineFraction: Float = if (pageSearch == null) 0f else 1f,
     chatPicker: ChatModelPickerState? = null,
     modelEditorBridge: ModelEditorComposerBridge? = null,
     chatTools: ToolsPageState? = null,
@@ -306,8 +308,6 @@ internal fun HubComposer(
             savedSelection = parkedInput
             if (parkedInput != null && parkedInput.text == draft.text) fieldValue = parkedInput
         }
-        key(pageSearch) { PageSearchComposer(pageSearch, R.string.timeline_search_hint, transferFocus = transferFocus) }
-        return
     }
     var raisedDraft by remember(state.current.id, state.current.mode) { mutableStateOf<PanelEditorReturn?>(null) }
     val returningToEditor = !panelRequested && raisedDraft != null && (panelClock?.nearEditor != false || !morphingEditor)
@@ -368,14 +368,15 @@ internal fun HubComposer(
         if (focused && hasImeHeight) sawKeyboard = true
         if (hiding && hasImeHeight) sawHideAnimation = true
     }
-    val editing = focused && !toolsRequested && !hiddenAfterEditing && (windowFocused || (sawKeyboard && imeActive))
+    val editorActive = if (pageSearch == null) focused else pageSearch.focused || transferFocus
+    val editing = editorActive && !toolsRequested && !hiddenAfterEditing && (windowFocused || sawKeyboard && imeActive)
     // A delayed click or text callback must still belong to this draft-editing session.
     val draftSession = remember(imeReturn) { mutableStateOf(true) }
     DisposableEffect(draftSession) { onDispose { draftSession.value = false } }
     fun acceptsDraftInput(): Boolean {
         val conversation = vm.state.value.current
         val draftAccepting = !morphingEditor && tools?.active != true || returningToEditor && requestedDraftFocus
-        return draftSession.value && draftAccepting && conversation.id == state.current.id &&
+        return pageSearch == null && draftSession.value && draftAccepting && conversation.id == state.current.id &&
             conversation.mode == state.current.mode && chatPicker?.modelListNavigation != true
     }
     fun updateDraft(updated: TextFieldValue) {
@@ -562,7 +563,7 @@ internal fun HubComposer(
             }
         }
         val shape = if (!morphingEditor && (dictating || toolbar == 0f)) CircleShape else HubShapes.Large
-        Surface(
+        MorphingComposerSurface(
             modifier = Modifier.fillMaxWidth().testTag("composer-capsule")
                 .then(if (chatPicker != null) Modifier.pickerCapsuleBounds() else Modifier)
                 .then(if (chatPicker == null) Modifier else Modifier.onGloballyPositioned {
@@ -570,7 +571,14 @@ internal fun HubComposer(
                 })
                 .border(0.66.dp, HubStyle.ComposerBorder, shape),
             shape = shape,
-            color = colors.surfaceContainerHigh,
+            fraction = timelineFraction,
+            searching = pageSearch != null,
+            hasSearch = timelineSearch != null,
+            search = {
+                if (timelineSearch != null) TimelineSearchField(timelineSearch, R.string.timeline_search_hint,
+                    timelineSearch.items.size, expansion, if (hasImeHeight) (sideInset - expandedSide) * 2 else 0.dp,
+                    active = pageSearch != null, transferFocus = transferFocus)
+            },
         ) {
             ComposerPanelBody(panelClock, panelRequested, returningToEditor, sideInset, expandedSide, bottomGap,
                 if (entryImeHeight > 0) 0.dp else lastEditorGap - panelGap, 34.dp,
@@ -629,7 +637,8 @@ internal fun HubComposer(
                                 },
                                 modifier = (if (pickerOpen && !morphingEditor) Modifier.weight(1f, fill = false) else Modifier),
                             ) { draftFocusModifier ->
-                                LaunchedEffect(editorFocus) {
+                                LaunchedEffect(editorFocus, pageSearch) {
+                                    if (pageSearch != null) return@LaunchedEffect
                                     if (transferFocus && allowImeReturn) editorFocus.requestFocus()
                                     transferFocus = false
                                     savedSelection?.takeIf { it.text == fieldValue.text }?.let { fieldValue = it }
@@ -638,6 +647,7 @@ internal fun HubComposer(
                                 val inputHint = if (chat) chatDraftHint else "描述想生成的图片"
                                 BasicTextField(
                                     value = editorValue,
+                                    enabled = pageSearch == null,
                                     readOnly = !writableDraft,
                                     onValueChange = { if (!dictation.isActive && acceptsDraftInput()) updateDraft(it) },
                                     modifier = Modifier.fillMaxWidth().padding(
@@ -671,7 +681,8 @@ internal fun HubComposer(
                                                 Modifier.testTag("composer-editable-text").then(if (effortAtEditor) Modifier else editorTap)
                                             else Modifier
                                             Box(Modifier.fillMaxWidth().trackPickerEditor(chatPicker, textOnly = true)
-                                                .then(visibleTextLine).panelPromptOrigin(), contentAlignment = Alignment.CenterStart) {
+                                                .then(visibleTextLine).offset(x = (FoldedTextStart - OpenTextStart) * timelineFraction * toolbar,
+                                                    y = 3.dp * timelineFraction * toolbar).panelPromptOrigin(), contentAlignment = Alignment.CenterStart) {
                                                 if (editorValue.text.isEmpty()) {
                                                     val hintStyle = if (chat) editorTextStyle else editorTextStyle.copy(fontSize = 17.sp)
                                                     PanelPromptText(inputHint, color = HubStyle.ComposerHint, style = hintStyle, fromEditor = true)
@@ -709,7 +720,7 @@ internal fun HubComposer(
                                     translationY = size.height * contentProgress
                                     scaleX = 1f - .36f * contentProgress
                                     scaleY = scaleX
-                                    alpha = 1f - contentProgress
+                                    alpha = (1f - contentProgress) * (1f - timelineFraction / .64f).coerceAtLeast(0f)
                                 }.testTag("composer-action-row")
                                 .padding(start = ToolbarTouchOutset, end = ToolbarTouchOutset + if (chat) 2.dp else 0.dp),
                         ) { leading, trailing ->

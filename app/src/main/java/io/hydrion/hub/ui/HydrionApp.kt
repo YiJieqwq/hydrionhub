@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -295,8 +296,9 @@ private fun Workspace(vm: HubViewModel) {
                 }
                 val covered = panelClock != null
                 val allowSwipe = !contextCovered && !contextWindow.open && !find.open && !modelBrowse.active
+                val changingPage by remember(pager) { derivedStateOf { pager.changingPage } }
                 ChatComposerLayers(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().then(if (changingPage) Modifier.clearAndSetSemantics { } else Modifier),
                     sharePageIme = current.mode == Mode.Chat,
                     panelEntryImePx = panelClock?.entryImeHeight, dockKey = chatPicker,
                     trackPickerAnchor = { editVisit == null && (chatPicker.page != null || modelBrowse.active || chatPicker.drawingBubble) },
@@ -329,61 +331,66 @@ private fun Workspace(vm: HubViewModel) {
                         // detach the focused BasicTextField before its selection can be parked.
                         val awayFromChat = search != null
                         val bottomBars = WindowInsets.safeDrawing
-                        Column(Modifier.windowInsetsPadding(hostImeInsets).windowInsetsPadding(bottomBars.only(WindowInsetsSides.Bottom))) {
-                            key(current.id) {
-                                errors[current.id]?.let { detail -> ComposerError(detail) { vm.clearError(current.id) } }
-                                // Keep the editor at the same composition position in both modes.
-                                val chipLabel = catalog.chatTriggerLabel(
-                                    selectedEntry.takeIf { current.mode == Mode.Chat }, selection.label, chatPicker.previewFor(selectedEntry?.route),
-                                )
-                                HubComposer(vm, state, chipLabel, selection.available,
-                                    fast = remember(selectedEntry, selection.parameters) {
-                                        selectedEntry?.let { (model, provider) ->
-                                            model.chatSpeedControls(provider, selection.parameters).selected != null
-                                        } == true
-                                    },
-                                    chatPicker = chatPicker.takeIf { current.mode == Mode.Chat },
-                                    modelEditorBridge = composerBridge,
-                                    chatTools = toolsPage,
-                                    onFindInPage = { find = find.copy(open = true) },
-                                    modelClock = modelBrowse.clock,
-                                    panelContent = when {
-                                        toolsPage != null && toolsActive && toolsPage.page == ComposerActionsPage.Tools -> ({
-                                            ChatToolsPage(state.draft.search, state.draft.imageTool, vm::setSearch, vm::setImageTool, vm,
-                                                selectedEntry?.second?.chatProtocol() == null,
-                                                configureAgent = threadAgent?.let { owner -> { tab -> configureAgent(owner.id, tab) } },
-                                                modifier = Modifier.testTag("chat-tools-surface"), onBack = toolsPage::close)
-                                        })
-                                        modelBrowse.active -> ({
-                                            ChatModelBrowsePage(providers, chatPicker, chatOverride = current.modelRoutes?.get(Mode.Chat),
-                                                suspended = editVisit != null, hideForReturn = returning, settled = modelBrowse.interactive,
-                                                onEditModel = edit@{ route, browse ->
-                                                    val origin = vm.state.value
-                                                    if (editVisit != null || origin.current.id != current.id) return@edit
-                                                    val visibleBottom = view.height - ime.getBottom(density)
-                                                    val dockTravel = (visibleBottom - (chatPicker.composerBounds?.top ?: visibleBottom)).coerceAtLeast(0)
-                                                    val editor = composerBridge.captureAndDismiss() ?: return@edit
-                                                    editVisit = ModelEditVisit(route, current.id, origin.draft, browse, editor, dockTravel.toFloat())
-                                                    editTransition.targetState = true
-                                                })
-                                        })
-                                        else -> null
-                                    },
-                                    pageSearch = search,
-                                    allowImeReturn = !awayFromChat && !blockEditorFocus && !drawerOpening && !configure && !find.open &&
-                                        renameId == null && deleteId == null && assistantEditor == null,
-                                    onConfigure = { focus.clearFocus(); configure = true },
-                                    onSend = { fromDictation ->
-                                        // Dictation has already written the final transcript to the live draft.
-                                        val submitted = vm.state.value
-                                        if (submitted.current.id == current.id && submitted.current.mode == current.mode) {
-                                            sendScope.launch {
-                                                sendDraft(vm, providers, submitted, composerCatalog, fromDictation)
-                                                    ?.let { vm.reportError(current.id, it) }
+                        Box {
+                            Column(Modifier.windowInsetsPadding(hostImeInsets).windowInsetsPadding(bottomBars.only(WindowInsetsSides.Bottom))) {
+                                key(current.id) {
+                                    errors[current.id]?.let { detail -> ComposerError(detail) { vm.clearError(current.id) } }
+                                    // Keep the editor at the same composition position in both modes.
+                                    val chipLabel = catalog.chatTriggerLabel(
+                                        selectedEntry.takeIf { current.mode == Mode.Chat }, selection.label, chatPicker.previewFor(selectedEntry?.route),
+                                    )
+                                    HubComposer(vm, state, chipLabel, selection.available,
+                                        fast = remember(selectedEntry, selection.parameters) {
+                                            selectedEntry?.let { (model, provider) ->
+                                                model.chatSpeedControls(provider, selection.parameters).selected != null
+                                            } == true
+                                        },
+                                        chatPicker = chatPicker.takeIf { current.mode == Mode.Chat },
+                                        modelEditorBridge = composerBridge,
+                                        chatTools = toolsPage,
+                                        onFindInPage = { find = find.copy(open = true) },
+                                        modelClock = modelBrowse.clock,
+                                        panelContent = when {
+                                            toolsPage != null && toolsActive && toolsPage.page == ComposerActionsPage.Tools -> ({
+                                                ChatToolsPage(state.draft.search, state.draft.imageTool, vm::setSearch, vm::setImageTool, vm,
+                                                    selectedEntry?.second?.chatProtocol() == null,
+                                                    configureAgent = threadAgent?.let { owner -> { tab -> configureAgent(owner.id, tab) } },
+                                                    modifier = Modifier.testTag("chat-tools-surface"), onBack = toolsPage::close)
+                                            })
+                                            modelBrowse.active -> ({
+                                                ChatModelBrowsePage(providers, chatPicker, chatOverride = current.modelRoutes?.get(Mode.Chat),
+                                                    suspended = editVisit != null, hideForReturn = returning, settled = modelBrowse.interactive,
+                                                    onEditModel = edit@{ route, browse ->
+                                                        val origin = vm.state.value
+                                                        if (editVisit != null || origin.current.id != current.id) return@edit
+                                                        val visibleBottom = view.height - ime.getBottom(density)
+                                                        val dockTravel = (visibleBottom - (chatPicker.composerBounds?.top ?: visibleBottom)).coerceAtLeast(0)
+                                                        val editor = composerBridge.captureAndDismiss() ?: return@edit
+                                                        editVisit = ModelEditVisit(route, current.id, origin.draft, browse, editor, dockTravel.toFloat())
+                                                        editTransition.targetState = true
+                                                    })
+                                            })
+                                            else -> null
+                                        },
+                                        pageSearch = search,
+                                        timelineSearch = timelineSearch.takeIf { current.mode == Mode.Chat },
+                                        timelineFraction = if (current.mode == Mode.Chat) pager.chromeFraction else 0f,
+                                        allowImeReturn = !awayFromChat && !blockEditorFocus && !drawerOpening && !configure && !find.open &&
+                                            renameId == null && deleteId == null && assistantEditor == null,
+                                        onConfigure = { focus.clearFocus(); configure = true },
+                                        onSend = { fromDictation ->
+                                            // Dictation has already written the final transcript to the live draft.
+                                            val submitted = vm.state.value
+                                            if (submitted.current.id == current.id && submitted.current.mode == current.mode) {
+                                                sendScope.launch {
+                                                    sendDraft(vm, providers, submitted, composerCatalog, fromDictation)
+                                                        ?.let { vm.reportError(current.id, it) }
+                                                }
                                             }
-                                        }
-                                    })
+                                        })
+                                }
                             }
+                            PageTouchShield(changingPage)
                         }
                     },
                 ) { timelineDock ->
@@ -396,7 +403,8 @@ private fun Workspace(vm: HubViewModel) {
                                 Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))) {
                                     Header(
                                         mode = current.mode, locked = state.modeLocked, title = current.title, pinned = current.pinned,
-                                        contextUsage = reading, contextWindow = contextWindow, page = pager.currentPage,
+                                        contextUsage = reading, contextWindow = contextWindow, page = pager.settledPage,
+                                        fraction = pager.chromeFraction,
                                         onPage = { openThreadPage(it) },
                                         environmentName = environmentName,
                                         onMode = vm::setMode, onNew = ::newChat,
@@ -404,6 +412,7 @@ private fun Workspace(vm: HubViewModel) {
                                         onRename = { renameId = current.id }, onPin = { vm.togglePin(current.id) },
                                         onFind = { find = find.copy(open = true) }, onDelete = { deleteId = current.id }
                                     )
+                                    PageTouchShield(changingPage)
                                 }
                                 if (find.open) FindBar(find.query, { find = find.copy(query = it, messageId = null) }, index, hits.size,
                                     previous = {
