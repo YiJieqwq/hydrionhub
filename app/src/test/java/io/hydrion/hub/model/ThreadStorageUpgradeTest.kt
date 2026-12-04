@@ -6,6 +6,9 @@ import io.hydrion.hub.timeline.TimelineSettings
 import io.hydrion.hub.timeline.digest
 import io.hydrion.hub.timeline.query
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,6 +18,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
 
@@ -109,6 +113,140 @@ class ThreadStorageUpgradeTest {
 
     private fun SQLiteDatabase.column(sql: String): List<String> = query(sql).use { row ->
         buildList { while (row.moveToNext()) add(row.getString(0)) }
+    }
+
+    private enum class RemainingOwner { None, LiveEvent, Draft }
+
+    /** Preserve the legacy event and frozen dispatch layout. Only synthetic attachment ownership varies. */
+    private suspend fun transferWithRetiredAsset(owner: RemainingOwner, presentInOldAssets: Boolean) {
+        val app = RuntimeEnvironment.getApplication()
+        val id = "alpha"
+        val oldRoot = files.newFolder()
+        val old = legacy(oldRoot)
+        val folder = oldFolder(oldRoot, id)
+        val live = "fixture media for $id".toByteArray()
+        val retired = if (owner == RemainingOwner.LiveEvent) live else "fixture bytes from removed revision".toByteArray()
+        val liveHash = digest(live)
+        val retiredHash = digest(retired)
+        val oldBlob = File(folder, "assets/$retiredHash")
+        if (presentInOldAssets) oldBlob.writeBytes(retired)
+        val originalDraft = old.drafts.getValue(id)
+        fun facts(db: SQLiteDatabase) = listOf(
+            "SELECT seq,eid,kind,parent,subject,observed,data FROM evt ORDER BY seq",
+            "SELECT dispatch,pos,event_id,text_hash,asset_hash FROM sent_ref ORDER BY dispatch,pos",
+            "SELECT source,event,deleted FROM chat_source ORDER BY source",
+            "SELECT request,position,source FROM chat_input_ref ORDER BY request,position",
+        ).map { sql ->
+            db.query(sql).use { c -> buildList {
+                while (c.moveToNext()) add(List(c.columnCount) { n -> if (c.isNull(n)) null else c.getString(n) })
+            } }
+        }
+        val before = openDb(File(folder, "timeline.db"), false).use { db ->
+            db.transaction {
+                val asset = JSONObject().put("hash", retiredHash).put("size", retired.size)
+                db.execSQL("UPDATE evt SET data=? WHERE eid='retired-media'", arrayOf(asset.toString()))
+                db.execSQL("UPDATE sent_ref SET asset_hash=? WHERE pos=1", arrayOf(retiredHash))
+                // The original upgrade fixture intentionally stores an unreferenced text body.
+                // This package fixture gives it a real dispatch slice so attachment ownership is tested in isolation.
+                val wire = digest("wire text for $id".toByteArray())
+                db.execSQL("INSERT INTO sent_ref(dispatch,pos,event_id,text_hash) VALUES('dispatch',2,'source:chosen',?)",
+                    arrayOf(wire))
+                val slices = JSONArray().put(JSONObject().put("event","media").put("asset",liveHash))
+                    .put(JSONObject().put("event","retired-media").put("asset",retiredHash))
+                    .put(JSONObject().put("event","source:chosen").put("text",wire))
+                val dispatch = JSONObject(db.column("SELECT data FROM evt WHERE eid='dispatch'").single())
+                    .put("inputCount", 3).put("inputDigest", digest(slices.toString().toByteArray()))
+                db.execSQL("UPDATE evt SET data=? WHERE eid='dispatch'", arrayOf(dispatch.toString()))
+                if (owner == RemainingOwner.Draft) {
+                    val camera = File(app.filesDir, "camera-attachments").apply { check(isDirectory || mkdirs()) }
+                    val photo = File.createTempFile("Photo-", ".jpg", camera).apply { writeBytes(retired) }
+                    val uri = "content://" + app.packageName + ".images/camera/" + photo.name
+                    val draft = originalDraft.copy(attachments = listOf(Attachment("live-draft", "photo", uri)))
+                    db.execSQL("DELETE FROM saved_part WHERE owner='draft'")
+                    db.writeJson("draft", draftRecord(id, draft))
+                }
+                facts(db)
+            }
+        }
+        val migrated = ThreadChatStore(oldRoot)
+        val archive = File(files.newFolder(), "thread.hydrion")
+        ThreadTransfer(app, migrated).export(id, archive)
+        assertEquals(presentInOldAssets, oldBlob.isFile)
+        assertEquals(before, migrated.database(id).use(::facts))
+        val entries = ZipFile(archive).use { zip ->
+            zip.entries().asSequence().associate { it.name to zip.getInputStream(it).use { input -> input.readBytes() } }
+        }
+        val retained = if (owner == RemainingOwner.None) setOf(liveHash) else setOf(liveHash, retiredHash)
+        assertEquals(retained, entries.keys.filter { it.startsWith("assets/") }.map { it.removePrefix("assets/") }.toSet())
+        assertArrayEquals(live, entries.getValue("assets/$liveHash"))
+        if (owner != RemainingOwner.None) assertArrayEquals(retired, entries.getValue("assets/$retiredHash"))
+        else assertTrue(entries.values.none { it.toString(Charsets.ISO_8859_1).contains(retired.decodeToString()) })
+
+        val target = files.newFolder()
+        if (owner == RemainingOwner.Draft) {
+            requireNotNull(app.contentResolver.acquireContentProviderClient(app.packageName + ".images")).close()
+        }
+        ThreadTransfer(app, ThreadChatStore(target)).importThread(archive)
+        val reopen = ThreadChatStore(target)
+        val published = reopen.load()
+        assertEquals(listOf(old.history.first { it.id == id }), published.history)
+        val returnedDraft = published.drafts.getValue(id)
+        assertEquals(originalDraft.text, returnedDraft.text)
+        if (owner == RemainingOwner.Draft) {
+            val att = returnedDraft.attachments.single()
+            assertEquals("live-draft", att.id)
+            assertArrayEquals(retired, File(app.filesDir, "restored-attachments/" + att.uri!!.substringAfterLast('/')).readBytes())
+        } else assertTrue(returnedDraft.attachments.isEmpty())
+        reopen.database(id).use { db ->
+            assertEquals(before, facts(db))
+            assertNull(db.readOptionalJson("body:retired"))
+            assertEquals(listOf("source:retired"), db.column("SELECT parent FROM evt WHERE eid='delete:retired'"))
+            assertEquals(listOf(retiredHash), db.column("SELECT asset_hash FROM sent_ref WHERE event_id='retired-media'"))
+        }
+        requireNotNull(reopen.snapshot(id)).use { assertEquals(29L, it.at) }
+        requireNotNull(reopen.snapshot(id, 7L)).use { snap ->
+            assertEquals(listOf("turn:slot"), snap.older(Long.MAX_VALUE, 4).map { it.id })
+        }
+        if (owner == RemainingOwner.None && presentInOldAssets) {
+            rejectedAssetPackage(entries) { rows -> rows["assets/$retiredHash"] = retired }
+            rejectedAssetPackage(entries) { rows ->
+                val raw = rows.getValue("rows/sent_ref").toString(Charsets.ISO_8859_1)
+                assertEquals(1, raw.windowed(retiredHash.length).count { it == retiredHash })
+                rows["rows/sent_ref"] = raw.replace(retiredHash, liveHash).toByteArray(Charsets.ISO_8859_1)
+            }
+        }
+    }
+
+    private suspend fun rejectedAssetPackage(entries: Map<String,ByteArray>, change: (MutableMap<String,ByteArray>) -> Unit) {
+        val altered = entries.toMutableMap()
+        val manifest = JSONObject(altered.remove("manifest.json")!!.decodeToString())
+        change(altered)
+        val sums = JSONObject().also { obj -> altered.forEach { (name, bytes) -> obj.put(name, digest(bytes)) } }
+        altered["manifest.json"] = manifest.put("sha256", sums).toString().toByteArray()
+        val file = File(files.newFolder(), "repacked.hydrion")
+        ZipOutputStream(file.outputStream()).use { out ->
+            altered.forEach { (name, bytes) -> out.putNextEntry(ZipEntry(name)); out.write(bytes); out.closeEntry() }
+        }
+        val root = files.newFolder()
+        val failure = runCatching { ThreadTransfer(RuntimeEnvironment.getApplication(), ThreadChatStore(root)).importThread(file) }
+        assertTrue("A repacked attachment outside recorded live ownership must not publish", failure.isFailure)
+        assertTrue(ThreadChatStore(root).load().history.isEmpty())
+    }
+
+    @Test fun tombstonedAssetPresentInOldStoreIsExcludedFromTransfer() = runBlocking {
+        transferWithRetiredAsset(RemainingOwner.None, presentInOldAssets = true)
+    }
+
+    @Test fun tombstonedAssetMissingInOldStoreKeepsItsReceiptsAcrossTransfer() = runBlocking {
+        transferWithRetiredAsset(RemainingOwner.None, presentInOldAssets = false)
+    }
+
+    @Test fun liveEventSharingATombstonedAssetPreservesItsBytes() = runBlocking {
+        transferWithRetiredAsset(RemainingOwner.LiveEvent, presentInOldAssets = true)
+    }
+
+    @Test fun draftSharingATombstonedAssetPreservesItsBytes() = runBlocking {
+        transferWithRetiredAsset(RemainingOwner.Draft, presentInOldAssets = false)
     }
 
     private fun checkFacts(store: ThreadChatStore, id: String) {

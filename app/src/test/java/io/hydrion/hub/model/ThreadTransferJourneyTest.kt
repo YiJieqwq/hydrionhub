@@ -132,6 +132,8 @@ class ThreadTransferJourneyTest {
         }
         val root = temp.newFolder("fresh-install")
         val destination = ThreadChatStore(root)
+        // Each simulated installation has its own files directory for the manifest FileProvider.
+        requireNotNull(app.contentResolver.acquireContentProviderClient(app.packageName + ".images")).close()
         val (imported, importedDraft) = ThreadTransfer(app, destination).importThread(archive)
         val freshUri = imported.messages.last().attachments.first().uri!!
         assertNotEquals(photoUri, freshUri)

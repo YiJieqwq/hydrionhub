@@ -175,7 +175,8 @@ internal class ThreadChatStore(val root: File, internal val processId: String = 
             if (chat.messages.any { it.status.isActive } || chat.versions.values.any { versions ->
                 versions.others.any { it.status.isActive }
             }) throw ThreadExportActive()
-            copySidecars(storage.files(db,id),stage)
+            // Current message and draft media are collected separately by ThreadBackupMedia.
+            copySidecars(storage.files(db,id), stage, assetHashes = db.effectiveTimelineAssets().keys)
             val meta = JSONObject(File(stage,"manifest.json").readText())
             SQLiteDatabase.openOrCreateDatabase(File(stage,"timeline.db"),null).use { out ->
                 out.setForeignKeyConstraintsEnabled(true)

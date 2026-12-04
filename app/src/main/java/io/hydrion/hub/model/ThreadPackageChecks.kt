@@ -31,6 +31,46 @@ private val packageKeys = mapOf(
     COMPACTION_PRODUCED to setOf("first","last","artifact")
 )
 
+/**
+ * Project byte ownership before deduplicating digests. Historical ASSET facts and frozen input
+ * references survive deletion, but neither grants access to bytes belonging only to a tombstone.
+ * A frozen asset slice always names the ASSET event it copied (TimelineWriter.dispatch).
+ */
+internal fun SQLiteDatabase.effectiveTimelineAssets(): Map<String, Long> {
+    fun asset(data: String): AppAsset {
+        val record = packageJson(data.toByteArray())
+        val size = (record.get("size") as? Number)?.toString()?.toLongOrNull()
+        require(size != null && size >= 0)
+        return AppAsset(validHash(record.get("hash") as String), size)
+    }
+    val live = mutableMapOf<String, Long>()
+    fun retain(content: AppAsset) {
+        val previousSize = live.put(content.hash, content.size)
+        require(previousSize == null || previousSize == content.size) { "Conflicting observed asset sizes" }
+    }
+    query("""SELECT e.data, NOT EXISTS (SELECT 1 FROM chat_source d WHERE d.deleted=1
+        AND d.event IN (e.parent,e.gen)),
+        owner.kind IS 'INPUT' AND owner.turn=e.turn AND owner.gen IS e.gen
+        FROM evt e LEFT JOIN evt owner ON owner.eid=e.parent WHERE e.kind='ASSET'""").use { rows ->
+        while (rows.moveToNext()) {
+            require(rows.getInt(2) == 1) { "Invalid asset owner" }
+            val content = asset(rows.getString(0))
+            if (rows.getInt(1) != 0) retain(content)
+        }
+    }
+    // The source event was inspected above, so a live dispatch can never promote a retired
+    // source. Conversely, retiring one dispatch cannot erase another owner's live asset.
+    query("""SELECT r.asset_hash,item.kind,item.data,send.kind FROM sent_ref r
+        LEFT JOIN evt item ON item.eid=r.event_id LEFT JOIN evt send ON send.eid=r.dispatch
+        WHERE r.asset_hash IS NOT NULL""").use { rows ->
+        while (rows.moveToNext()) {
+            require(rows.getString(1) == "ASSET" && rows.getString(3) == "DISPATCH" &&
+                rows.getString(0) == asset(rows.getString(2)).hash) { "Invalid frozen asset reference" }
+        }
+    }
+    return live
+}
+
 internal fun packageReferences(db: SQLiteDatabase, dir: ThreadDirectory): PackageReferences {
     db.none("PRAGMA foreign_key_check")
     db.none("""SELECT 1 FROM evt e LEFT JOIN evt t ON t.eid=e.turn LEFT JOIN evt g ON g.eid=e.gen
@@ -47,7 +87,7 @@ internal fun packageReferences(db: SQLiteDatabase, dir: ThreadDirectory): Packag
     db.none("""SELECT 1 FROM evt WHERE kind='VERSION_DELETED' GROUP BY parent HAVING count(*)<>1 LIMIT 1""")
     db.none("""SELECT 1 FROM sent_ref r JOIN evt e ON e.eid=r.dispatch JOIN evt input ON input.eid=r.event_id
         LEFT JOIN chat_source s ON s.event=input.eid LEFT JOIN chat_source g ON g.event=input.gen
-        WHERE e.kind<>'DISPATCH' OR r.pos<0 OR s.deleted=1 OR g.deleted=1 LIMIT 1""")
+        WHERE e.kind<>'DISPATCH' OR r.pos<0 OR (r.asset_hash IS NULL AND (s.deleted=1 OR g.deleted=1)) LIMIT 1""")
     db.none("""SELECT 1 FROM chat_input_ref r JOIN evt e ON e.eid=r.request
         WHERE e.kind<>'REQUEST' OR r.position<0 LIMIT 1""")
     db.none("""SELECT 1 FROM chat_revision GROUP BY position HAVING min(position)<0 OR count(DISTINCT slot)<>1 OR
@@ -58,7 +98,12 @@ internal fun packageReferences(db: SQLiteDatabase, dir: ThreadDirectory): Packag
         FROM chat_revision) WHERE n>0 AND (lo<>0 OR hi<>n-1)""")
 
     val settings = linkedSetOf(dir.initialSettings)
-    val assets = referencedThreadMedia(db, dir.id).toMutableSet()
+    val timelineAssets = db.effectiveTimelineAssets()
+    for ((hash, size) in timelineAssets) {
+        val file = File(dir.root,"assets/$hash")
+        require(Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) && file.length() == size) { "Missing or invalid live asset" }
+    }
+    val assets = timelineAssets.keys + referencedThreadMedia(db, dir.id)
     val text = mutableSetOf<String>()
     val providers = mutableSetOf<String>()
     val ids = mutableSetOf<String>()
@@ -98,11 +143,6 @@ internal fun packageReferences(db: SQLiteDatabase, dir: ThreadDirectory): Packag
             when (kind) {
                 DISPATCH -> settings.add(validHash(data.getString("settings")))
                 SETTINGS_CHANGED -> settings.add(validHash(data.getString("revision")))
-                ASSET -> {
-                    val hash = validHash(data.getString("hash"))
-                    require(File(dir.root,"assets/$hash").length() == data.getLong("size"))
-                    assets.add(hash)
-                }
                 OPAQUE -> {
                     require(data.get("type") in opaqueTypes)
                     checkId(data.get("provider") as String)
@@ -129,9 +169,6 @@ internal fun packageReferences(db: SQLiteDatabase, dir: ThreadDirectory): Packag
         while (rows.moveToNext()) require(ids.add(rows.getString(0).also(::checkId)))
     }
     require(ids.containsAll(refs)) { "Dangling event reference" }
-    db.query("SELECT DISTINCT asset_hash FROM sent_ref WHERE asset_hash IS NOT NULL").use { rows ->
-        while (rows.moveToNext()) assets.add(validHash(rows.getString(0)))
-    }
     db.query("SELECT DISTINCT text_hash FROM sent_ref WHERE text_hash IS NOT NULL").use { rows ->
         while (rows.moveToNext()) text.add(validHash(rows.getString(0)))
     }

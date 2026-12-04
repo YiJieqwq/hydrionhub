@@ -140,7 +140,7 @@ internal class ThreadStoreFiles(val folder: File) {
     }
 }
 
-internal fun copySidecars(source: File, target: File) {
+internal fun copySidecars(source: File, target: File, assetHashes: Set<String>? = null) {
     val manifest = File(source,"manifest.json")
     check(Files.isRegularFile(manifest.toPath(), NOFOLLOW_LINKS) && manifest.length() in 1..65536)
     File(target, "manifest.json").writeSynced(manifest.readBytes())
@@ -149,6 +149,7 @@ internal fun copySidecars(source: File, target: File) {
         check(Files.isDirectory(from.toPath(), NOFOLLOW_LINKS) && to.mkdir())
         for (file in requireNotNull(from.listFiles())) {
             if (file.name.startsWith(".")) continue // unpublished temporary asset/settings file
+            if (category == "assets" && assetHashes != null && file.name !in assetHashes) continue
             val hash = if (category == "settings") file.name.removeSuffix(".json") else file.name
             check(hashName.matches(hash) && (category != "settings" || file.name == "$hash.json") &&
                 Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS))
@@ -176,23 +177,19 @@ private fun SQLiteDatabase.verifyLocalFileReferences(folder: File) {
             check(Files.isRegularFile(it.toPath(), NOFOLLOW_LINKS)) { "Missing file for a recorded thread event" }
         }
     }
-    query("""SELECT e.kind,e.data FROM evt e WHERE e.kind IN ('ASSET','DISPATCH','SETTINGS_CHANGED')
+    for ((hash, size) in effectiveTimelineAssets()) {
+        check(file("assets", hash).length() == size) { "Invalid live asset size" }
+    }
+    query("""SELECT e.kind,e.data FROM evt e WHERE e.kind IN ('DISPATCH','SETTINGS_CHANGED')
         AND NOT EXISTS (SELECT 1 FROM chat_source d WHERE d.deleted=1 AND d.event IN (e.eid,e.parent,e.gen))""").use { rows ->
         while (rows.moveToNext()) {
             val data = JSONObject(rows.getString(1))
             if (data.optBoolean("deleted")) continue
             when (rows.getString(0)) {
-                "ASSET" -> check(file("assets", data.getString("hash")).length() == data.getLong("size"))
                 "DISPATCH" -> file("settings", data.getString("settings"), ".json")
                 "SETTINGS_CHANGED" -> file("settings", data.getString("revision"), ".json")
             }
         }
-    }
-    query("""SELECT DISTINCT r.asset_hash FROM sent_ref r JOIN evt item ON item.eid=r.event_id
-        JOIN evt send ON send.eid=r.dispatch WHERE r.asset_hash IS NOT NULL AND NOT EXISTS (
-            SELECT 1 FROM chat_source d WHERE d.deleted=1 AND d.event IN
-            (item.eid,item.parent,item.gen,send.eid,send.parent,send.gen))""").use { rows ->
-        while (rows.moveToNext()) file("assets", rows.getString(0))
     }
 }
 
@@ -238,38 +235,39 @@ internal fun openSharedGeneration(root: File, empty: JSONObject): ThreadStoreFil
     try {
         val target = ThreadStoreFiles(stage)
         target.install()
-        val journal = File(root,"commit.json").takeIf { it.exists() }?.let { JSONObject(it.readText()) }
-        val oldIndex = File(root,"index.json").takeIf { it.exists() }?.let { JSONObject(it.readText()) }
-        if (journal == null && oldIndex == null) {
-            check(requireNotNull(root.listFiles()).none { hashName.matches(it.name) && it.isDirectory }) {
-                "Existing thread directories have no readable catalog"
-            }
-        }
+        val journal = legacyRecord(File(root,"commit.json"))
+        val oldIndex = legacyRecord(File(root,"index.json"))
         val index = journal?.getJSONObject("index") ?: oldIndex ?: empty
         val ids = index.legacyCatalogIds()
         val pending = journal?.legacyWrites(oldIndex, ids).orEmpty()
         val nonce = journal?.getString("transaction")
         if (nonce != null) check(UUID.fromString(nonce).toString() == nonce)
+        if (oldIndex == null && journal == null) {
+            check(Files.notExists(File(root, "index.json.writing").toPath(), NOFOLLOW_LINKS)) {
+                "A legacy catalog write has no commit decision"
+            }
+        }
+        // A syntactically valid index can also be missing a committed thread. Only a recorded
+        // removal or a provably unpublished prepare accounts for an unlisted thread directory.
+        val removed = journal?.getJSONArray("removed")?.uniqueThreadIds().orEmpty()
+        verifyUncataloguedThreads(root, stage, ids + removed)
         val entries = index.getJSONArray("threads")
         target.shared.admin().use { db -> db.transaction {
             for (n in 0 until entries.length()) {
                 val id = entries.getJSONObject(n).getString("id")
-                val source = ThreadDirectory.read(File(root,digest(id.toByteArray(Charsets.UTF_8))),id)
+                val source = readLegacyThread(File(root,digest(id.toByteArray(Charsets.UTF_8))),id)
                 val files = target.adoptFiles(source.root)
                 target.register(db,id,files)
                 target.shared.scope(db,id)
-                openDb(File(source.root,"timeline.db")).use { old ->
-                    source.verifyDatabase(old)
-                    check(old.rawQuery("PRAGMA quick_check",null).use { it.moveToFirst() && it.getString(0)=="ok" && !it.moveToNext() })
-                    check(old.rawQuery("PRAGMA foreign_key_check",null).use { !it.moveToFirst() })
-                    val deltaFile = File(source.root,"next-$nonce.json")
-                    val delta = if (id in pending && deltaFile.isFile) JSONObject(deltaFile.readText()) else null
+                withRecoveredLegacyDatabase(source, stage) { old ->
+                    val delta = if (id in pending) legacyRecord(File(source.root,"next-$nonce.json")) else null
                     copyThreadRows(old,db,false, pendingCreation = delta != null)
                     if (id in pending) {
+                        val applied = db.readOptionalJson("applied")?.getString("transaction") == nonce
                         if (delta != null) {
                             check(delta.getString("transaction") == nonce && delta.getJSONObject("thread").getString("id") == id)
-                            db.applyDelta(delta)
-                        } else check(db.readJson("applied").getString("transaction") == nonce)
+                            if (!applied) db.applyDelta(delta)
+                        } else check(applied) { "Missing prepared thread transaction" }
                     }
                 }
                 db.readChat(id)
