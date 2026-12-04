@@ -44,6 +44,7 @@ import io.hydrion.hub.ui.contextBack
 import io.hydrion.hub.ui.closeInteractionContext
 import io.hydrion.hub.ui.openChatTools
 import io.hydrion.hub.ui.assertChatTextStyle
+import io.hydrion.hub.ui.assertTwoPixelChatRim
 import io.hydrion.hub.MainActivity
 import io.hydrion.hub.R
 import io.hydrion.hub.model.*
@@ -1324,12 +1325,7 @@ class ContextWindowInteractionTest {
             val b = tag(name).fetchSemanticsNode().boundsInWindow.roundToIntRect()
             paintedFrame { pixels ->
                 assertEquals(fill, pixels.getPixel(b.left + 6, b.center.y))
-                if (rim != null) {
-                    // At the tip of a circle the outermost pixel is partly outside the shape.
-                    val first = if (b.width == b.height) 1 else 0
-                    for (dy in first..1) assertEquals(rim, pixels.getPixel(b.center.x, b.top + dy))
-                    assertEquals(fill, pixels.getPixel(b.center.x, b.top + 2))
-                }
+                if (rim != null) assertTwoPixelChatRim(pixels, b, name, rim, fill)
             }
         }
         val style = MessageStyleStore.shared(screen.activity)
@@ -1344,8 +1340,10 @@ class ContextWindowInteractionTest {
             assertEquals(Color.WHITE, ink("Reading"))
             assertEquals(detailInk, ink("Not bound"))
             assertEquals(detailInk, ink("200"))
+            val chatFill = 0xFF262B2D.toInt()
+            val chatRim = 0xFF353839.toInt()
             for (name in listOf("conversation-chip", "header-drawer-capsule", "header-actions-capsule")) {
-                checkPlate(Color.BLACK, Color.BLACK, name)
+                checkPlate(chatFill, chatRim, name)
             }
             fun actionBounds(label: Int) = bounds(screen.onNode(hasContentDescription(screen.activity.getString(label)) and
                 hasAnyAncestor(hasTestTag("header-actions-capsule")), useUnmergedTree = true))
@@ -1370,11 +1368,9 @@ class ContextWindowInteractionTest {
                 for ((name, area) in actionIcons) checkInk(name, area, Color.WHITE)
                 checkInk("Environment", environmentIcon, detailInk)
                 checkInk("Context", contextIcon, detailInk)
-                assertEquals("White divider at 36% over black", 0xFF5C5C5C.toInt(),
+                assertEquals("White divider at 36% in the mdpi window bitmap", 0xFF747778.toInt(),
                     pixels.getPixel(divider.center.x, divider.center.y))
-                assertEquals(0xFF222222.toInt(), pixels.getPixel(composer.center.x, composer.top))
-                assertEquals(0xFF222222.toInt(), pixels.getPixel(composer.center.x, composer.top + 1))
-                assertEquals(Color.BLACK, pixels.getPixel(composer.center.x, composer.top + 2))
+                assertTwoPixelChatRim(pixels, composer, "Composer", chatRim, chatFill)
             }
             screen.openConversationTimeline()
             val left = tag("header-previous-page")

@@ -24,6 +24,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.boundsInRoot
@@ -73,13 +74,13 @@ private fun headerInk(light: Color = LocalContentColor.current) =
 
 private fun Modifier.headerEdge(colors: ColorScheme, homeFraction: Float = 0f): Modifier {
     if (!colors.darkHeader) return capsuleEdge()
-    if (homeFraction >= 1f) return this
+    val rim = lerpColor(DarkCapsuleBorder, HubStyle.DarkChatControlRim, homeFraction)
     return drawWithContent {
         drawContent()
         // Align both edges of the stroke to the pixel grid at every display density.
         val diameter = size.minDimension - BorderWidthPx
         if (diameter > 0f) drawRoundRect(
-            color = DarkCapsuleBorder.copy(alpha = 1f - homeFraction), topLeft = Offset(BorderWidthPx / 2, BorderWidthPx / 2),
+            color = rim, topLeft = Offset(BorderWidthPx / 2, BorderWidthPx / 2),
             size = Size(size.width - BorderWidthPx, size.height - BorderWidthPx),
             cornerRadius = CornerRadius(diameter / 2f), style = Stroke(BorderWidthPx),
         )

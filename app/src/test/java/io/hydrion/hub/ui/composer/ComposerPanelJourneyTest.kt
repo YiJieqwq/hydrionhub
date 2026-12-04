@@ -16,6 +16,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.roundToIntRect
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.SoftwareKeyboardController
@@ -39,6 +40,7 @@ import io.hydrion.hub.R
 import io.hydrion.hub.model.*
 import io.hydrion.hub.provider.*
 import io.hydrion.hub.ui.assertChatTextStyle
+import io.hydrion.hub.ui.assertTwoPixelChatRim
 import io.hydrion.hub.ui.openConversationTimeline
 import io.hydrion.hub.ui.HydrionApp
 import io.hydrion.hub.ui.messages.MessageStyleStore
@@ -154,10 +156,10 @@ class ComposerPanelJourneyTest {
     private fun backingPixel(box: Rect, frame: Bitmap = windowFrame()): Int = frame.getPixel(
         (box.left + 4 * ui.density.density).roundToInt(), box.center.y.roundToInt())
 
-    private val editorBacking = Color.BLACK
+    private val editorBacking = 0xFF262B2D.toInt()
     private val panelBacking = 0xFF303030.toInt()
-    private val editorRim = 0xFF222222.toInt()
-    private val editorHint = 0xFFA7AB64.toInt()
+    private val editorRim = 0xFF353839.toInt()
+    private val editorHint = 0xFFAFAFAF.toInt()
     private val panelRim = 0xFF4F4F4F.toInt()
 
     private fun textColor(node: SemanticsNodeInteraction): Int {
@@ -1195,10 +1197,13 @@ class ComposerPanelJourneyTest {
         fun checkDock(name: String, empty: Boolean): Rect {
             val bounds = shell
             val frame = windowFrame()
-            val x = bounds.center.x.roundToInt()
-            val top = bounds.top.roundToInt()
-            for (dy in 0..1) assertEquals("$density $name outline at pixel $dy", editorRim, frame.getPixel(x, top + dy))
-            assertEquals("$density $name fill at the third pixel", editorBacking, frame.getPixel(x, top + 2))
+            assertTwoPixelChatRim(frame, bounds.roundToIntRect(), "$density $name editor", editorRim, editorBacking)
+            if (name == "folded") {
+                for (id in listOf("header-drawer-capsule", "conversation-chip", "header-actions-capsule")) {
+                    val capsule = tag(id).fetchSemanticsNode().boundsInWindow.roundToIntRect()
+                    assertTwoPixelChatRim(frame, capsule, "$density $id", editorRim, editorBacking)
+                }
+            }
             if (empty) {
                 val label = ui.onNodeWithText(hint, useUnmergedTree = true).assertIsDisplayed()
                 assertEquals("$name placeholder ink", editorHint, textColor(label))
@@ -1232,6 +1237,9 @@ class ComposerPanelJourneyTest {
             val standardWidth = ceil(.66f * ui.density.density).toInt()
             for (dy in 0 until standardWidth) assertEquals("$density light chat outline", panelRim, frame.getPixel(x, y + dy))
             assertEquals("$density light chat's original fill", panelBacking, frame.getPixel(x, y + standardWidth))
+            editor.performTextReplacement("")
+            assertEquals("Light messages on the dark editor use its neutral placeholder", editorHint,
+                textColor(ui.onNodeWithText(hint, useUnmergedTree = true).assertIsDisplayed()))
         } finally { ui.runOnIdle { styles.update { original } } }
     }
 

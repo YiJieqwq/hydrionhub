@@ -570,16 +570,17 @@ class ChatTimelineViewportTest : PlainChatFixture() {
 
     private fun checkRim(timelineFraction: Float = 1f): Boolean {
         val r = tag("composer-capsule").fetchSemanticsNode().boundsInWindow
+        val header = tag("conversation-chip").fetchSemanticsNode().boundsInWindow
         return screen.runOnIdle {
             val bitmap = screen.activity.window.decorView.drawToBitmap()
             try {
                 val x = r.center.x.roundToInt()
                 val y = r.top.roundToInt()
                 val home = 1f - timelineFraction
-                val fill = lerp(Color(0xFF303030), Color.Black, home)
-                val rim = lerp(Color(0xFF4F4F4F), Color(0xFF222222), home)
-                fun sample(expected: Color, row: Int) {
-                    val pixel = bitmap.getPixel(x, row)
+                val fill = lerp(Color(0xFF303030), Color(0xFF262B2D), home)
+                val rim = lerp(Color(0xFF4F4F4F), Color(0xFF353839), home)
+                fun sample(expected: Color, row: Int, column: Int = x) {
+                    val pixel = bitmap.getPixel(column, row)
                     if (timelineFraction == 1f || timelineFraction == 0f) assertEquals(expected.toArgb(), pixel)
                     else {
                         // Bounds round to pixels while the pager animates in fractional coordinates.
@@ -593,6 +594,12 @@ class ChatTimelineViewportTest : PlainChatFixture() {
                 // during a held swipe and exactly restores Timeline's single-pixel edge.
                 sample(rim.copy(alpha = home).compositeOver(fill), y + 1)
                 sample(fill, y + 2)
+                // The header retains its two-pixel rim throughout the same swipe.
+                val headerX = header.center.x.roundToInt()
+                val headerTop = header.top.roundToInt()
+                sample(rim, headerTop, headerX)
+                sample(rim, headerTop + 1, headerX)
+                sample(fill, headerTop + 2, headerX)
                 bitmap.getPixel(x, y - 1) != android.graphics.Color.BLACK
             } finally { bitmap.recycle() }
         }

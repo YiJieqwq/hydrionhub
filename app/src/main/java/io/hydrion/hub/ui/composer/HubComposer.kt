@@ -76,7 +76,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.luminance
@@ -168,9 +167,6 @@ private val OpenTextTop = 16.dp
 private val TextBottom = 4.dp
 
 private val ComposerSecondary = Color(0xFFAFAFAF)
-// Resolve the neutral outline against the black editor before interpolating panel faces.
-private val ChatEditorOutline = Color(0xFF444444).copy(alpha = .5f).compositeOver(Color.Black)
-private val ChatEditorHint = Color(0xFFA7AB64)
 private val ComposerGlyphSize = 18.dp
 private val ComposerGlyphStroke = 2.dp
 private val ComposerGlyphFineStroke = 1.5.dp
@@ -180,8 +176,8 @@ private fun Modifier.chatEditorBorder(shape: Shape, homeFraction: Float, density
     val standard = 0.66.dp
     if (homeFraction <= 0f) return border(standard, HubStyle.ComposerBorder, shape)
     val twoPixels = with(density) { 2.toDp() }
-    if (homeFraction >= 1f) return border(twoPixels, ChatEditorOutline, shape)
-    val ink = lerpColor(HubStyle.ComposerBorder, ChatEditorOutline, homeFraction)
+    if (homeFraction >= 1f) return border(twoPixels, HubStyle.DarkChatControlRim, shape)
+    val ink = lerpColor(HubStyle.ComposerBorder, HubStyle.DarkChatControlRim, homeFraction)
     // Compose rounds positive border widths up. Fade only the extra pixel(s) when the two
     // faces have different physical widths, so a held or reversed drag has no width step.
     val standardPixels = with(density) { ceil(standard.toPx()).toInt() }
@@ -718,7 +714,10 @@ internal fun HubComposer(
                                                     y = 3.dp * timelineFraction * toolbar).panelPromptOrigin(), contentAlignment = Alignment.CenterStart) {
                                                 if (editorValue.text.isEmpty()) {
                                                     val hintStyle = if (chat) editorTextStyle else editorTextStyle.copy(fontSize = 17.sp)
-                                                    PanelPromptText(inputHint, color = lerpColor(HubStyle.ComposerHint, ChatEditorHint, editorFraction),
+                                                    val hintColor = if (chat && !darkComposer)
+                                                        lerpColor(HubStyle.ComposerHint, colors.onSurfaceVariant, editorFraction)
+                                                    else HubStyle.ComposerHint
+                                                    PanelPromptText(inputHint, color = hintColor,
                                                         style = hintStyle, fromEditor = true)
                                                 }
                                                 editor()

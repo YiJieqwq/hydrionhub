@@ -13,6 +13,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -36,7 +37,8 @@ object HubStyle {
     val Blue = Color(0xFF3566F0)
     val ComposerHint = Color(0xFFAFAFAF)
     val ComposerBorder = Color(0xFF4F4F4F)
-    private val DarkChatControl = Color.Black
+    private val DarkChatControl = Color(0xFF262B2D)
+    internal val DarkChatControlRim = Color(0xFF444444).copy(alpha = .5f).compositeOver(DarkChatControl)
     private val DarkSelectedChatTab = Color(0xFF2B323A)
     internal fun chatControlFill(original: Color, homeFraction: Float, selected: Boolean = false): Color {
         if (homeFraction <= 0f) return original
