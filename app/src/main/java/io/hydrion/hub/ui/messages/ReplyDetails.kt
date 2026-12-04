@@ -159,6 +159,20 @@ internal fun ReplyTimeline(msg: Message, query: String, chatId: String? = null, 
     val blocks = remember(msg.replySteps, msg.text, msg.thought, calls, msg.status.isActive, separateUnordered) {
         msg.displayBlocks(calls, separateUnordered)
     }
+    val readingsByBlock = key(msg.id, msg.sourceId) {
+        val steps = remember(blocks) { blocks.filterIsInstance<ReplyBlock.Chain>().flatMap { it.steps } }
+        val active = msg.status == Generation.Generating
+        val measured = stepReadings(steps, calls, inlineSteps, active)
+        val readings = animatedStepReadings(steps, measured, inlineSteps && active)
+        var offset = 0
+        blocks.map { block ->
+            if (block !is ReplyBlock.Chain) emptyList() else {
+                val first = offset
+                offset += block.steps.size
+                readings.subList(first, offset)
+            }
+        }
+    }
     val forms = if (inbox != null && msg.status.isActive && calls.values.any { it.name == ASK_USER }) {
         val pending by inbox.pending.collectAsStateWithLifecycle()
         remember(pending, chatId, msg.id) {
@@ -200,7 +214,7 @@ internal fun ReplyTimeline(msg: Message, query: String, chatId: String? = null, 
             } else AssistantBody(block.text, query, Mode.Chat, fragments, graphics.entries, target, proseWeight)
         }
         is ReplyBlock.Chain -> key(if (inlineSteps) msg.sourceId else msg.id, block.steps.first().slot, block.steps.first() is ReplyStep.Thought) {
-            ReplyToolChain(msg.id, block, calls, query, msg.thought, forms.keys, inlineSteps, msg.status == Generation.Generating, (currentStep as? ReplyStep.Tool)?.slot, answerCard = { call ->
+            ReplyToolChain(msg.id, block, readingsByBlock[index], calls, query, msg.thought, forms.keys, inlineSteps, (currentStep as? ReplyStep.Tool)?.slot, answerCard = { call ->
                 if (inbox != null) AskUserCard(call, forms[call.slot], inbox)
             }, openRecord = { selected = it }) { step, index, count, reading ->
                 val detail = remember(msg.thought, step.start, step.end) { msg.thought.substring(step.start, step.end) }
@@ -302,25 +316,15 @@ private fun stepReadings(steps: List<ReplyStep>, calls: Map<Int, ReplyToolCall>,
     return readings
 }
 
-/** Adjacent rows share the very same spring. A folded group only needs its leading edge and visible rows. */
+/** Each cumulative boundary belongs to the reply version, even when prose or a fold separates its rows. */
 @Composable
-private fun visibleStepReadings(steps: List<ReplyStep>, readings: List<StepReading>, first: Int,
+private fun animatedStepReadings(steps: List<ReplyStep>, readings: List<StepReading>,
     active: Boolean): List<StepReading> {
-    val visible = readings.subList(first, readings.size)
-    if (!active || visible.none { it.interval != null } || !chatMotionEnabled()) return visible
+    if (!active || readings.none { it.interval != null } || !chatMotionEnabled()) return readings
     val live = readings.any { it.animate }
-    val preceding = (first - 1 downTo 0).firstOrNull { i ->
-        readings[i].interval?.let { it.start < it.end } == true
-    }
-    val result = ArrayList<StepReading>(visible.size)
     var previous: State<Float>? = null
-    for (i in (preceding ?: first) until readings.size) {
-        val reading = readings[i]
-        val interval = reading.interval
-        if (interval == null) {
-            if (i >= first) result.add(reading)
-            continue
-        }
+    return readings.mapIndexed { i, reading ->
+        val interval = reading.interval ?: return@mapIndexed reading
         val start = previous
         val end = key(steps[i].slot, steps[i] is ReplyStep.Thought) {
             val spring = animateFloatAsState(interval.end,
@@ -334,17 +338,15 @@ private fun visibleStepReadings(steps: List<ReplyStep>, readings: List<StepReadi
                 }
             }
         }
-        if (i >= first) result.add(reading.copy(interval = interval.copy(movingStart = start, movingEnd = end)))
         previous = end
+        reading.copy(interval = interval.copy(movingStart = start, movingEnd = end))
     }
-    return result
 }
 
 @Composable
-private fun ReplyToolChain(replyId: String, block: ReplyBlock.Chain, calls: Map<Int, ReplyToolCall>, query: String, thought: String, pendingSlots: Set<Int>,
-    inline: Boolean, activeReply: Boolean, currentTool: Int?, answerCard: @Composable (ReplyToolCall) -> Unit, openRecord: (Int) -> Unit,
+private fun ReplyToolChain(replyId: String, block: ReplyBlock.Chain, readings: List<StepReading>, calls: Map<Int, ReplyToolCall>, query: String, thought: String, pendingSlots: Set<Int>,
+    inline: Boolean, currentTool: Int?, answerCard: @Composable (ReplyToolCall) -> Unit, openRecord: (Int) -> Unit,
     thoughtRow: @Composable (ReplyStep.Thought, Int, Int, StepReading) -> Unit) {
-    val readings = stepReadings(block.steps, calls, inline, activeReply)
     val hasThought = block.steps.any { it is ReplyStep.Thought }
     var expanded by rememberSaveable { mutableStateOf(false) }
     val hidden = remember(block.steps, pendingSlots, calls, query, thought) {
@@ -366,7 +368,6 @@ private fun ReplyToolChain(replyId: String, block: ReplyBlock.Chain, calls: Map<
     }
     val start = if (expanded) 0 else hidden
     val count = block.steps.size - start
-    val visibleReadings = visibleStepReadings(block.steps, readings, start, inline && activeReply)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (block.unplaced) Text(stringResource(R.string.turn_tool_position_unknown), fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -380,7 +381,7 @@ private fun ReplyToolChain(replyId: String, block: ReplyBlock.Chain, calls: Map<
                     val step = block.steps[start + i]
                     val index = i + offset
                     val nodeCount = count + offset
-                    val reading = visibleReadings[i]
+                    val reading = readings[start + i]
                     key(step.slot, step is ReplyStep.Thought) {
                         when (step) {
                             is ReplyStep.Thought -> thoughtRow(step, index, nodeCount, reading)

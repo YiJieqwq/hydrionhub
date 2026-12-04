@@ -169,7 +169,7 @@ class ChatStepMotionTest : PlainChatFixture() {
         return bounds(bars()[index]).centerY() - bounds(header).bottom
     }
 
-    private fun assertSharedPaintedBoundary(first: Rect, second: Rect, settled: Boolean) {
+    private fun assertSharedPaintedBoundary(first: Rect, second: Rect, settled: Boolean, targetFraction: Float = 2f / 3f) {
         val pixels = frame(if (settled) null else "steps-10-plus-5-in-transition")
         try {
             val quiet = Color.green(pixels.getPixel(second.left + second.width() / 4, second.centerY()))
@@ -183,15 +183,16 @@ class ChatStepMotionTest : PlainChatFixture() {
                 (second.top until second.bottom).any { y -> painted(x, y) }
             }
             assertEquals("Both rows share one painted boundary", completedEnd.toFloat(), runningStart.toFloat(), 1.5f)
-            val target = first.left + first.width() * 2f / 3f
-            if (settled) assertEquals("10s of 15s after the spring settles", target, completedEnd.toFloat(), 1.5f)
+            val target = first.left + first.width() * targetFraction
+            if (settled) assertEquals("Measured share after the spring settles", target, completedEnd.toFloat(), 1.5f)
             else assertTrue("The shared boundary is still travelling from 1 to 2/3: x=$completedEnd",
                 completedEnd > target + 1.5f && completedEnd < first.right - 1.5f)
         } finally { pixels.recycle() }
     }
 
     /** The measurement clock remains frozen. All pixel differences below are from real UI animation. */
-    private fun checkRunningFrame(index: Int, start: Float, label: String, time: String, staticLabel: String? = null) {
+    private fun checkRunningFrame(index: Int, start: Float, label: String, time: String, staticLabel: String? = null,
+        name: String = if (index == 0) "single-running" else "10-plus-5-running") {
         bars()[index].performScrollTo()
         settle()
         val bar = bounds(bars()[index])
@@ -204,7 +205,6 @@ class ChatStepMotionTest : PlainChatFixture() {
         assertEquals("Reserved slot height", with(screen.density) { 10.dp.roundToPx() }, bar.height())
         assertEquals(bar.top, wave.top)
         assertEquals(bar.bottom, wave.bottom)
-        val name = if (index == 0) "single-running" else "10-plus-5-running"
         val before = frame("steps-$name-a")
         val beforeCrests = crests(before, wave)
         assertTrue("A curved stroke spans the interior", beforeCrests.size > wave.width() / 5 &&
@@ -318,6 +318,47 @@ class ChatStepMotionTest : PlainChatFixture() {
         } finally { saved.recycle() }
         assertStatic(bounds(bars()[1]))
         assertEquals(listOf(10_000L, 5_000L), reply.replySteps.map { it.observedMs })
+    }
+
+    @Test fun liveToolAfterProseSharesTheCompletedThoughtScale() = withStepTestMotion(1f) {
+        start()
+        item(0, "reasoning", "in_progress", false)
+        awaitReply { it.replySteps.singleOrNull()?.liveTime != null }
+        measuredTime.set(11_000)
+        item(0, "reasoning", "completed", true)
+        awaitReply { it.replySteps.singleOrNull()?.observedMs == 10_000L }
+        val prose = "Here is the first reading."
+        check(events.trySend("response.output_text.delta" to JSONObject().put("output_index", 1)
+            .put("content_index", 0).put("delta", prose)).isSuccess)
+        awaitReply { it.text == prose }
+        item(2, "mcp_call", "in_progress", false)
+        awaitReply { message ->
+            val call = message.toolCalls.singleOrNull()
+            call?.state == ToolCallState.Running && call.bodyOffset == prose.length
+        }
+        measuredAt(11_000)
+        bars().assertCountEquals(2)
+        val body = bounds(text(prose))
+        assertTrue("Prose separates the two step groups", bounds(bars()[0]).bottom <= body.top && body.bottom <= bounds(bars()[1]).top)
+        text("0.0s").assertIsDisplayed()
+        tagged("step-running-wave").assertDoesNotExist()
+        val initial = frame()
+        try { assertStraightSpan(initial, bounds(bars()[0]), 0f, 1f) } finally { initial.recycle() }
+
+        for (seconds in listOf(2, 5)) {
+            measuredAt(11_000L + seconds * 1_000L)
+            screen.mainClock.advanceTimeBy(2_000)
+            tagged("step-running-duration").assertTextEquals("${seconds}.0s")
+            assertSharedPaintedBoundary(bounds(bars()[0]), bounds(bars()[1]), settled = true,
+                targetFraction = 10f / (10 + seconds))
+        }
+        checkRunningFrame(1, 2f / 3, tool, "5.0s", thoughtLabel, name = "prose-10-plus-5")
+        item(2, "mcp_call", "completed", true)
+        respond("completed")
+        awaitReply { it.status == Generation.Completed }
+        settle()
+        assertEquals(listOf(10_000L, 5_000L), reply.replySteps.map { it.observedMs })
+        tagged("step-running-wave").assertDoesNotExist()
     }
 
     @Test fun reducedMotionKeepsTheRunningMeasurementStatic() = withStepTestMotion(0f) {

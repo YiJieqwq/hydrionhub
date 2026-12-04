@@ -40,6 +40,44 @@ class ChatStepRenderTest : PlainChatFixture() {
     @Test @Config(qualifiers = "zh-rCN-w320dp-h851dp-night-xhdpi")
     fun chineseNarrowChatStepsAndAnchoredUsage() = inspectChat(chinese = true)
 
+    @Test @Config(qualifiers = "en-rUS-w393dp-h1100dp-night-xhdpi")
+    fun proseAndFoldsKeepTheSelectedReplysMeasuredScale() {
+        val question = Message(role = Role.User, text = "Compare two observations.")
+        fun answer(body: String, thoughtMs: Long, toolMs: Long, foldable: Boolean): Message {
+            val names = if (foldable) listOf("read_observation", "read_note", "list_notes") else listOf("read_observation")
+            val calls = names.mapIndexed { index, name -> ReplyToolCall(name, ToolCallState.Completed, body.length, slot = index + 1) }
+            val thought = "Considering the observations."
+            return Message(id = "measured-answer", role = Role.Assistant, replyTo = question.id,
+                text = body, thought = thought, toolCalls = calls,
+                replySteps = listOf(ReplyStep.Thought(0, 0, 0, thought.length, thoughtMs)) +
+                    names.indices.map { ReplyStep.Tool(it + 1, if (it == 0) toolMs else null) })
+        }
+        val previous = answer("The older observation follows.", 2_000, 6_000, foldable = false)
+        val current = answer("The current observation follows.", 10_000, 5_000, foldable = true)
+        openChat(Conversation(title = "Step measurements", messages = listOf(question, previous)).appendVersion(previous, current))
+
+        val fold = screen.onNodeWithTag("steps-fold-control")
+        fun measure(name: String, ends: List<Int>, total: Int) {
+            val chat = frame("steps-turn-scale-$name")
+            try { measuredSegments(chat, ends, total) } finally { chat.recycle() }
+        }
+        screen.onNodeWithText(current.text).assertIsDisplayed()
+        screen.onNodeWithText("read_observation").assertDoesNotExist()
+        measure("folded", listOf(0, 10_000), 15_000)
+        fold.performClick()
+        screen.onNodeWithText("read_observation").assertIsDisplayed()
+        measure("expanded", listOf(0, 10_000, 15_000), 15_000)
+        fold.performClick()
+        measure("refolded", listOf(0, 10_000), 15_000)
+
+        screen.onNodeWithContentDescription(screen.activity.getString(R.string.turn_previous)).performClick()
+        screen.onNodeWithText(previous.text).assertIsDisplayed()
+        measure("previous-version", listOf(0, 2_000, 8_000), 8_000)
+        screen.onNodeWithContentDescription(screen.activity.getString(R.string.turn_next)).performClick()
+        screen.onNodeWithText(current.text).assertIsDisplayed()
+        measure("current-version", listOf(0, 10_000), 15_000)
+    }
+
     @Test @Config(qualifiers = "zh-rCN-w393dp-h851dp-night-xhdpi")
     fun singleRequestKeepsOnlyContextAndTiming() {
         val question = Message(role = Role.User, text = "两块苗床的温差是多少？")
@@ -182,7 +220,7 @@ class ChatStepRenderTest : PlainChatFixture() {
         } finally { chatFrame.recycle() }
     }
 
-    private fun measuredSegments(frame: Bitmap, boundariesMs: List<Int>): List<IntRange> {
+    private fun measuredSegments(frame: Bitmap, boundariesMs: List<Int>, totalMs: Int = boundariesMs.last()): List<IntRange> {
         val bars = screen.onAllNodesWithTag("step-duration-bar", useUnmergedTree = true)
         bars.assertCountEquals(boundariesMs.size - 1)
         val track = bars[0].fetchSemanticsNode().boundsInWindow
@@ -195,15 +233,14 @@ class ChatStepRenderTest : PlainChatFixture() {
             assertEquals("Step slot height", with(screen.density) { 10.dp.roundToPx() }, height)
             val left = box.left.roundToInt()
             val top = box.top.roundToInt()
-            val start = width * (startMs / 2_600f)
-            val end = width * (endMs / 2_600f)
+            val start = width * (startMs.toFloat() / totalMs)
+            val end = width * (endMs.toFloat() / totalMs)
             val fillX = ((start + end) / 2).toInt()
             val fill = frame.getPixel(left + fillX, top + height / 2)
             val trackX = if (startMs == 0) width - height else height
             val trackColor = frame.getPixel(left + trackX, top + height / 2)
             val background = frame.getPixel(left - 2, top + height / 2)
             assertNotEquals("The full comparison track remains visible", background, trackColor)
-            assertTrue("Measured interval is brighter than its remaining track", Color.luminance(fill) > Color.luminance(trackColor))
             val thickness = with(screen.density) { 4.dp.roundToPx() }
             val firstInkRow = (height - thickness) / 2
             val expectedRows = firstInkRow until firstInkRow + thickness
@@ -216,6 +253,7 @@ class ChatStepRenderTest : PlainChatFixture() {
             assertEquals("Measured interval start", start, middle.first().toFloat(), 1.5f)
             assertEquals("Measured interval end", end, middle.last() + 1f, 1.5f)
             assertEquals("A step has one contiguous interval", middle.last() - middle.first() + 1, middle.size)
+            assertTrue("Measured interval is brighter than its remaining track", Color.luminance(fill) > Color.luminance(trackColor))
             for (edge in listOf(expectedRows.first, expectedRows.last)) {
                 val cap = solidPixels(edge)
                 assertTrue("The two ends curve back at the edge",
