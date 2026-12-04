@@ -1242,12 +1242,14 @@ class ContextWindowInteractionTest {
         openFixture("Reading")
         fun child(label: String) = screen.onNode(hasText(label) and hasAnyAncestor(hasTestTag("conversation-chip")), useUnmergedTree = true)
         fun ink(label: String) = textInk(child(label))
-        fun checkPlate(fill: Int, dark: Boolean) {
-            val b = chip().fetchSemanticsNode().boundsInWindow.roundToIntRect()
+        fun checkPlate(fill: Int, rim: Int? = null, name: String = "conversation-chip") {
+            val b = tag(name).fetchSemanticsNode().boundsInWindow.roundToIntRect()
             paintedFrame { pixels ->
                 assertEquals(fill, pixels.getPixel(b.left + 6, b.center.y))
-                if (dark) {
-                    for (dy in 0..1) assertEquals(0xFF4F4F4F.toInt(), pixels.getPixel(b.center.x, b.top + dy))
+                if (rim != null) {
+                    // At the tip of a circle the outermost pixel is partly outside the shape.
+                    val first = if (b.width == b.height) 1 else 0
+                    for (dy in first..1) assertEquals(rim, pixels.getPixel(b.center.x, b.top + dy))
                     assertEquals(fill, pixels.getPixel(b.center.x, b.top + 2))
                 }
             }
@@ -1263,9 +1265,12 @@ class ContextWindowInteractionTest {
             assertEquals(0xFFFFFFFF.toInt(), ink("Reading"))
             assertEquals(0xFFD6D6D6.toInt(), ink("Not bound"))
             assertEquals(0xFFD6D6D6.toInt(), ink("200"))
-            checkPlate(0xFF303030.toInt(), dark = true)
+            for (name in listOf("conversation-chip", "header-drawer-capsule", "header-actions-capsule", "composer-capsule")) {
+                checkPlate(0xFF1B2026.toInt(), 0xFF1B2026.toInt(), name)
+            }
             screen.openConversationTimeline()
             val left = tag("header-previous-page")
+            checkPlate(0xFF303030.toInt(), 0xFF4F4F4F.toInt())
             checkSideTitle("timeline")
             screen.onNodeWithText("Home").assertDoesNotExist()
             screen.onNodeWithContentDescription("Home").assertHasClickAction()
@@ -1281,7 +1286,7 @@ class ContextWindowInteractionTest {
             screen.runOnIdle { style.update { it.copy(tone = MessageTone.Light) } }
             assertEquals(0xFF202124.toInt(), ink("Reading"))
             assertEquals(0xFF53565B.toInt(), ink("Not bound"))
-            checkPlate(androidx.compose.material3.lightColorScheme().surfaceContainerHigh.toArgb(), dark = false)
+            checkPlate(androidx.compose.material3.lightColorScheme().surfaceContainerHigh.toArgb())
             checkPageBackground(0xFFFAFAFB.toInt())
             screen.openConversationTimeline()
             tag("thread-timeline").assertIsDisplayed()

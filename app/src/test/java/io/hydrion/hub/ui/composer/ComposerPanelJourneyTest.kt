@@ -12,6 +12,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -139,14 +141,23 @@ class ComposerPanelJourneyTest {
         return frame
     }
 
-    private fun capture(name: String) {
+    private fun capture(name: String, sampled: Bitmap? = null) {
         val path = System.getenv("HYDRION_PANEL_PREVIEW_DIR") ?: return
-        val frame = windowFrame()
+        val frame = sampled ?: windowFrame()
         File(path, "$name.png").outputStream().use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    private fun backingPixel(box: Rect): Int = windowFrame().getPixel(
+    private fun backingPixel(box: Rect, frame: Bitmap = windowFrame()): Int = frame.getPixel(
         (box.left + 4 * ui.density.density).roundToInt(), box.center.y.roundToInt())
+
+    private val editorBacking = 0xFF1B2026.toInt()
+    private val panelBacking = 0xFF303030.toInt()
+
+    private fun expectedBacking(openFraction: Float) = when {
+        openFraction <= 0f -> editorBacking
+        openFraction >= 1f -> panelBacking
+        else -> lerp(ComposeColor(panelBacking), ComposeColor(editorBacking), 1f - openFraction).toArgb()
+    }
 
     private fun tapOutside(at: Offset) = ui.onRoot().performTouchInput { click(at) }
 
@@ -273,15 +284,17 @@ class ComposerPanelJourneyTest {
 
     // Sample the shell itself at an inset that misses both its children and the border.
     // This observes the composited Android frame while the Compose clock is paused.
-    private fun shellInkHeight(x: Int, color: Int): Int {
+    private data class ShellInk(val fill: Int, val height: Int)
+    private fun shellInk(x: Int): ShellInk {
         val bitmap = windowFrame()
+        val color = backingPixel(shell, bitmap)
         var run = 0
         var longest = 0
         for (y in bitmap.height / 4 until bitmap.height) {
             run = if (bitmap.getPixel(x, y) == color) run + 1 else 0
             longest = maxOf(longest, run)
         }
-        return longest
+        return ShellInk(color, longest)
     }
 
     @Test fun modelsPullFromComposerReverseThenKeepSearchProvidersFavoritesAndEditorPosition() {
@@ -289,8 +302,7 @@ class ComposerPanelJourneyTest {
         val original = shell
         val header = bounds("floating-header")
         val x = (original.left + 4 * host.resources.displayMetrics.density).roundToInt()
-        val ink = windowFrame().getPixel(x, original.center.y.roundToInt())
-        val parkedInk = shellInkHeight(x, ink)
+        val parkedInk = shellInk(x).height
         assertTrue(parkedInk > original.height / 2)
         editor.performTextInputSelection(selection)
         tag("chat-model-trigger").performClick()
@@ -311,16 +323,17 @@ class ComposerPanelJourneyTest {
             assertEquals(original.bottom, half.bottom, 1f)
             val middleRail = drawn("chat-model-providers")
             val middleTools = drawn("composer-action-row")
-            val intermediate = shellInkHeight(x, ink)
+            val beforeBack = shellInk(x)
+            val intermediate = beforeBack.height
             assertTrue("The drawn shell must grow: $parkedInk → $intermediate", intermediate > parkedInk + 20)
             back()
             assertEquals("The rail keeps its pose at reversal", middleRail, drawn("chat-model-providers"))
             assertEquals("The composer buttons keep their pose at reversal", middleTools, drawn("composer-action-row"))
-            assertEquals("Back starts at the current rendered pixel", intermediate, shellInkHeight(x, ink))
+            assertEquals("Back keeps both the current height and paint", beforeBack, shellInk(x))
             clock.advanceTimeByFrame()
             ui.waitForIdle()
             assertEquals("A stale opening tick must not grow the shell after Back",
-                intermediate.toFloat(), shellInkHeight(x, ink).toFloat(), 3f)
+                intermediate.toFloat(), shellInk(x).height.toFloat(), 3f)
             repeat(6) { i ->
                 clock.advanceTimeByFrame()
                 ui.waitForIdle()
@@ -330,7 +343,7 @@ class ComposerPanelJourneyTest {
             assertTrue("The strip retreats through the lower edge", retreatingRail.top > middleRail.top)
             assertTrue("The strip shrinks back towards its center", retreatingRail.width < middleRail.width && retreatingRail.height < middleRail.height)
             assertTrue("The old buttons return from below", drawn("composer-action-row").center.y < middleTools.center.y)
-            assertTrue("The drawn shell recedes from $intermediate", shellInkHeight(x, ink) < intermediate)
+            assertTrue("The drawn shell recedes from $intermediate", shellInk(x).height < intermediate)
         } finally { clock.autoAdvance = true }
         tag("chat-model-list").assertDoesNotExist()
         assertEquals(original, shell)
@@ -1133,7 +1146,9 @@ class ComposerPanelJourneyTest {
             keyboard(260, navDp)
             ui.waitForIdle()
             val invoking = shell
-            val stroke = windowFrame().getPixel(invoking.left.roundToInt(), invoking.center.y.roundToInt())
+            val stroke = 0xFF4F4F4F.toInt()
+            assertEquals("Borderless chat edge before $panel", editorBacking,
+                windowFrame().getPixel(invoking.left.roundToInt(), invoking.center.y.roundToInt()))
             if (panel == "model") {
                 tag("chat-model-trigger").performClick()
                 tag("chat-model-select").performClick()
@@ -1146,7 +1161,7 @@ class ComposerPanelJourneyTest {
             val frame = windowFrame()
             val gap = (frame.height - box.bottom) / dp - navDp
             assertEquals("$panel gap above the visible navigation bar", 8f, gap, .5f)
-            assertNotEquals("Composer stroke is distinct from its fill", backingPixel(box), stroke)
+            assertEquals("$panel retains its original fill", panelBacking, backingPixel(box, frame))
             val bottom = box.bottom.roundToInt() - 1
             assertEquals("$panel painted bottom stroke", stroke, frame.getPixel(box.center.x.roundToInt(), bottom))
             // Three dp into a 24 dp corner, the outer arc starts about 12.4 dp from the side.
@@ -1205,7 +1220,7 @@ class ComposerPanelJourneyTest {
                 ui.mainClock.advanceTimeBy(400)
                 ui.waitForIdle()
             }
-            val editorFill = backingPixel(shell)
+            val editorHeight = shell.height
             open()
             val expanded = shell
             val grip = bounds("chat-$panel-grip").center
@@ -1231,8 +1246,17 @@ class ComposerPanelJourneyTest {
                 move(grip, dy)
                 assertEquals("$panel shell follows the held finger at $fraction", expanded.top + dy, shell.top, 2f)
                 assertEquals("$panel grip stays under the held finger", grip.y + dy, bounds("chat-$panel-grip").center.y, 2f)
-                if (i == 8) assertEquals("$panel backing while held", editorFill, backingPixel(shell))
-                capture("grip-$panel-" + i.toString().padStart(2, '0'))
+                val sampled = if (i == 8) windowFrame() else null
+                if (sampled != null) {
+                    val travel = expanded.height - editorHeight
+                    val height = shell.height - editorHeight
+                    // The layout height is rounded to one physical pixel. Require a rendered
+                    // ARGB for the corresponding half-pixel interval of panel travel.
+                    val expected = listOf(-.5f, 0f, .5f).map { expectedBacking((height + it) / travel) }
+                    val actual = backingPixel(shell, sampled)
+                    assertTrue("$panel backing while held: expected $expected, got $actual", actual in expected)
+                }
+                capture("grip-$panel-" + i.toString().padStart(2, '0'), sampled)
             }
             assertEquals("Crossing the threshold while held does not dismiss", expanded, shell)
             slowRelease()
@@ -1305,7 +1329,7 @@ class ComposerPanelJourneyTest {
         val wide = shell
         keyboard(0)
         val parked = shell
-        val editorFill = backingPixel(parked)
+        assertEquals("Borderless parked chat surface", editorBacking, backingPixel(parked))
         assertTrue(parked.width < wide.width)
         val titleChip = bounds("conversation-chip")
         val restingActions = drawn("composer-action-row")
@@ -1329,9 +1353,19 @@ class ComposerPanelJourneyTest {
             repeat(26) { i ->
                 clock.advanceTimeByFrame()
                 ui.waitForIdle()
-                capture("$name-" + (i + 1).toString().padStart(2, '0'))
+                val sampled = if (i == 8 || i == 25) windowFrame() else null
+                capture("$name-" + (i + 1).toString().padStart(2, '0'), sampled)
                 val current = shell
-                if (i == 8 || i == 25) assertEquals("$name backing at frame $i", editorFill, backingPixel(current))
+                if (sampled != null) {
+                    // With the keyboard parked, the toolbar scales on the same clock as the shell.
+                    // Its floating-point transform retains the travel lost in rounded layout widths.
+                    val progress = if (i == 8) {
+                        val toolbar = tag("composer-action-row").fetchSemanticsNode().layoutInfo.coordinates
+                        val scale = drawn("composer-action-row").width / toolbar.size.width
+                        (1f - scale) / .36f
+                    } else if (opening) 1f else 0f
+                    assertEquals("$name backing at frame $i", expectedBacking(progress), backingPixel(current, sampled))
+                }
                 val prev = path.last()
                 assertEquals("$name frame $i bottom", parked.bottom, current.bottom, 1f)
                 assertEquals("$name frame $i center", parked.center.x, current.center.x, 1f)

@@ -8,6 +8,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.semantics.SemanticsActions
@@ -30,6 +34,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import kotlin.math.roundToInt
+import kotlin.math.abs
 
 @OptIn(ExperimentalTestApi::class)
 @Config(sdk = [35], qualifiers = "en-rUS-w393dp-h851dp-night-mdpi")
@@ -151,7 +156,9 @@ class ChatTimelineViewportTest : PlainChatFixture() {
         assertEquals(chat.right, timeline.left, 1f)
         assertEquals(originalViewport.bottom, chat.bottom, 1f)
         assertEquals(chat.bottom, timeline.bottom, 1f)
-        checkRim()
+        val pageBounds = rect("conversation-pages")
+        val position = 1f - (rect("thread-timeline").left - pageBounds.left) / pageBounds.width
+        checkRim((position * 2f - 1f).coerceIn(0f, 1f))
         page.performTouchInput { moveTo(percentOffset(.91f, .31f), 200); up() }
         draft.assertIsNotFocused()
         assertEquals(originalDock, rect("composer-capsule"))
@@ -381,15 +388,27 @@ class ChatTimelineViewportTest : PlainChatFixture() {
         }
     }
 
-    private fun checkRim(): Boolean {
+    private fun checkRim(timelineFraction: Float = 1f): Boolean {
         val r = tag("composer-capsule").fetchSemanticsNode().boundsInWindow
         return screen.runOnIdle {
             val bitmap = screen.activity.window.decorView.drawToBitmap()
             try {
                 val x = r.center.x.roundToInt()
                 val y = r.top.roundToInt()
-                assertEquals(0xff303030.toInt(), bitmap.getPixel(x, y + 4))
-                assertEquals(0xff4f4f4f.toInt(), bitmap.getPixel(x, y))
+                val fill = lerp(Color(0xFF303030), Color(0xFF1B2026), 1f - timelineFraction)
+                val rim = Color(0xFF4F4F4F).copy(alpha = timelineFraction).compositeOver(fill)
+                fun sample(expected: Color, row: Int) {
+                    val pixel = bitmap.getPixel(x, row)
+                    if (timelineFraction == 1f || timelineFraction == 0f) assertEquals(expected.toArgb(), pixel)
+                    else {
+                        // Bounds round to pixels while the pager animates in fractional coordinates.
+                        val actual = Color(pixel)
+                        assertTrue(abs(actual.red - expected.red) <= .008f && abs(actual.green - expected.green) <= .008f &&
+                            abs(actual.blue - expected.blue) <= .008f)
+                    }
+                }
+                sample(fill, y + 4)
+                sample(rim, y)
                 bitmap.getPixel(x, y - 1) != android.graphics.Color.BLACK
             } finally { bitmap.recycle() }
         }

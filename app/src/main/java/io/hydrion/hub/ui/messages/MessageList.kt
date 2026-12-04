@@ -274,10 +274,10 @@ private fun UserTurn(msg: Message, chat: Conversation, query: String, vm: HubVie
             val context = LocalContext.current
             val profile by remember(context) { LocalProfileStore.shared(context).profile }.collectAsState()
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TurnByline(profile.name.ifBlank { stringResource(R.string.drawer_you) }, msg.createdAt,
-                    Modifier.weight(1f, fill = false), Alignment.End)
-                ProfileAvatar(profile, Modifier.size(32.dp).testTag("turn-user-avatar"), colors.primary.copy(alpha = .1f)) {
-                    Icon(painterResource(R.drawable.lucide_user), null, Modifier.size(18.dp), tint = colors.primary)
+                TurnByline(profile.name.ifBlank { stringResource(R.string.drawer_you) },
+                    Modifier.weight(1f, fill = false))
+                ProfileAvatar(profile, Modifier.size(24.dp).testTag("turn-user-avatar"), colors.primary.copy(alpha = .1f)) {
+                    Icon(painterResource(R.drawable.lucide_user), null, Modifier.size(14.dp), tint = colors.primary)
                 }
             }
             if (msg.attachments.isNotEmpty()) {
@@ -390,8 +390,8 @@ internal fun AssistantTurn(msg: Message, chat: Conversation, query: String, vm: 
             Text(messageTime(msg.createdAt), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
             ImageMessageActions(msg, vm, busy)
         } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ReplyAvatar(msg, assistant, 32.dp, Modifier.testTag("turn-assistant-avatar"))
-            TurnByline(assistant.personalized()?.name ?: msg.model.ifBlank { "HydrionHub" }, msg.createdAt)
+            ReplyAvatar(msg, assistant, 24.dp, Modifier.testTag("turn-assistant-avatar"))
+            TurnByline(assistant.personalized()?.name ?: msg.model.ifBlank { "HydrionHub" })
         }
         if (mode == Mode.Image && msg.thought.isNotBlank()) {
             val thinking = msg.remoteModel != null && msg.status.isActive && msg.text.isEmpty()

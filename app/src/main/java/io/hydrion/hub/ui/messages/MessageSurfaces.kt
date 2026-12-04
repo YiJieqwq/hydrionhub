@@ -210,7 +210,7 @@ fun MessageStylePreview(style: MessageStyle, modifier: Modifier = Modifier) {
     MessageCanvas(style, modifier.fillMaxWidth().clip(HubShapes.Large), previewScheme(style.tone)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { UserBubble(user, "", Mode.Chat) }
-            ReplyTimeline(assistant, "")
+            ReplyTimeline(assistant, "", inlineSteps = false)
         }
     }
 }

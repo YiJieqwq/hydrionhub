@@ -127,6 +127,8 @@ import io.hydrion.hub.model.LocalAssistant
 import io.hydrion.hub.model.Mode
 import io.hydrion.hub.ui.pickerCapsuleBounds
 import io.hydrion.hub.ui.messages.BitmapPreview
+import io.hydrion.hub.ui.messages.LocalMessageStyle
+import io.hydrion.hub.ui.messages.MessageTone
 import io.hydrion.hub.ui.messages.PicturePreview
 import io.hydrion.hub.ui.messages.rememberAttachmentPreview
 import io.hydrion.hub.ui.messages.rememberGeneratedPreview
@@ -563,14 +565,23 @@ internal fun HubComposer(
             }
         }
         val shape = if (!morphingEditor && (dictating || toolbar == 0f)) CircleShape else HubShapes.Large
+        val panelCover = when {
+            morphingEditor -> panelClock?.progress ?: 1f
+            pickerOpen || tools?.active == true -> 1f
+            else -> 0f
+        }
+        val homeFraction = if (chat && darkComposer && LocalMessageStyle.current.tone == MessageTone.Dark)
+            (1f - timelineFraction.coerceIn(0f, 1f)) * (1f - panelCover.coerceIn(0f, 1f)) else 0f
         MorphingComposerSurface(
             modifier = Modifier.fillMaxWidth().testTag("composer-capsule")
                 .then(if (chatPicker != null) Modifier.pickerCapsuleBounds() else Modifier)
                 .then(if (chatPicker == null) Modifier else Modifier.onGloballyPositioned {
                     chatPicker.composerBounds = IntRect(it.positionInWindow().round(), it.size)
                 })
-                .border(0.66.dp, HubStyle.ComposerBorder, shape),
+                .then(if (homeFraction >= 1f) Modifier else
+                    Modifier.border(0.66.dp, HubStyle.ComposerBorder.copy(alpha = 1f - homeFraction), shape)),
             shape = shape,
+            color = HubStyle.chatControlFill(colors.surfaceContainerHigh, homeFraction),
             fraction = timelineFraction,
             searching = pageSearch != null,
             hasSearch = timelineSearch != null,

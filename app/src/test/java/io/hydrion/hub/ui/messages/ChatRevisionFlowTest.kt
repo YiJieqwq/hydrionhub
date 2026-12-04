@@ -95,8 +95,9 @@ class ChatRevisionFlowTest {
             contextStart = q.id, modelRoutes = mapOf(Mode.Chat to currentRoute))
             .appendVersion(a, a.copy(text = newer, remoteModel = currentRoute, model = currentModel.name,
                 parameters = mapOf("model" to "current-wire", CHAT_PROTOCOL_PARAMETER to protocol.name)))
-        HistoryFile(app).save(SavedWorkspace(listOf(chat, Conversation(title = "Garden (1)", archived = true)),
-            drafts = mapOf(chat.id to Draft(text = "Parked original draft"))))
+        val store = ThreadChatStore(AppRestoreStore.current(app).threads(app.filesDir))
+        assertTrue(store.write(HistoryChanges().full(SavedWorkspace(listOf(chat, Conversation(title = "Garden (1)", archived = true)),
+            drafts = mapOf(chat.id to Draft(text = "Parked original draft"))))))
         // Exercise the shipped UI, provider validation and both JSON encoders. Only the socket boundary is replaced.
         screen.runOnIdle {
             val factory = object : ViewModelProvider.Factory {
@@ -571,9 +572,9 @@ class ChatRevisionFlowTest {
         val card = screen.onNode(scope and hasTestTag("message-thought")).getUnclippedBoundsInRoot()
         val fold = screen.onNode(scope and hasText("Show 2 more steps") and hasClickAction()).getUnclippedBoundsInRoot()
         val foldLabel = text("Show 2 more steps").getUnclippedBoundsInRoot()
-        assertEquals(12.dp, fold.left - card.left)
+        assertEquals(0.dp, fold.left - card.left)
         assertEquals(4.dp, fold.top - card.top)
-        assertEquals(44.dp, foldLabel.left - card.left)
+        assertEquals(32.dp, foldLabel.left - card.left)
         assertEquals(4.dp, foldLabel.top - fold.top)
         assertEquals(4.dp, fold.bottom - foldLabel.bottom)
         val title = screen.onNode(scope and hasText("Shell: printf", substring = true), useUnmergedTree = true)
@@ -584,8 +585,8 @@ class ChatRevisionFlowTest {
         val titleBox = title.getUnclippedBoundsInRoot()
         assertEquals(foldLabel.left, titleBox.left)
         assertEquals(8.dp, time.left - titleBox.right)
-        // To the right of the duration are the gap, disclosure icon and card inset.
-        assertEquals(36.dp, card.right - time.right)
+        // Only the gap and disclosure icon follow the duration.
+        assertEquals(24.dp, card.right - time.right)
         val timeLayout = layout(text("1.3s"))
         val lastGlyph = timeLayout.getBoundingBox(timeLayout.layoutInput.text.lastIndex)
         assertEquals(1, timeLayout.lineCount)
@@ -605,9 +606,16 @@ class ChatRevisionFlowTest {
         val lines = output.getUnclippedBoundsInRoot()
         assertEquals(titleBox.left, exit.left)
         assertEquals(exit.left, box.left)
-        assertEquals(4.dp, exit.top - header.bottom)
+        fun bars() = screen.onAllNodes(scope and hasTestTag("step-duration-bar"), useUnmergedTree = true)
+        bars().assertCountEquals(2)
+        val shellBar = bars()[1].getUnclippedBoundsInRoot()
+        assertEquals(titleBox.left, shellBar.left)
+        assertEquals(header.bottom, shellBar.top)
+        assertEquals(2.dp, shellBar.bottom - shellBar.top)
+        assertEquals(8.dp, exit.top - shellBar.bottom)
         assertEquals(4.dp, box.top - exit.bottom)
-        assertEquals(12.dp, card.right - box.right)
+        assertTrue("Short stdout should leave room in the column", box.right < card.right)
+        assertEquals(8.dp, box.right - lines.right)
         assertEquals(8.dp, lines.left - box.left)
         assertEquals(6.dp, lines.top - box.top)
         assertEquals(6.dp, box.bottom - lines.bottom)
@@ -635,6 +643,8 @@ class ChatRevisionFlowTest {
         detail(recorded).assertDoesNotExist()
         screen.onNodeWithContentDescription("Close details").performClick()
         screen.onNodeWithText("Show 2 more steps").performScrollTo().performClick()
+        bars().assertCountEquals(3)
+        screen.onAllNodes(scope and hasTestTag("steps-fold-control")).assertCountEquals(1)
         text("0.3s").assertExists()
         text("0.8s").assertExists()
         text("exit 2").performScrollTo().assertIsDisplayed()

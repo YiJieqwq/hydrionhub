@@ -19,6 +19,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
@@ -109,13 +111,15 @@ private fun SheetAction(id: Int, @DrawableRes icon: Int, enabled: Boolean = true
 @Composable
 internal fun ChatTurnActions(msg: Message, chat: Conversation, vm: HubViewModel, busy: Boolean,
     open: (Message, TurnSheet) -> Unit) {
-    if (msg.status.isActive) return
     val user = msg.role == Role.User
+    if (msg.status.isActive) {
+        TurnTimestamp(msg)
+        return
+    }
     val copyText = rememberPlainTextCopier(R.string.turn_text_copied)
-    FlowRow(Modifier.fillMaxWidth(),
-        horizontalArrangement = if (user) Arrangement.End else Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        FlowRow(Modifier.align(Alignment.CenterVertically).padding(end = if (user) 0.dp else 12.dp),
+    val group = chat.versions[msg.id]
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
+        FlowRow(Modifier.fillMaxWidth().testTag("turn-actions-${msg.id}"),
             horizontalArrangement = Arrangement.spacedBy(6.dp, if (user) Alignment.End else Alignment.Start),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (msg.text.isNotBlank()) {
@@ -130,17 +134,31 @@ internal fun ChatTurnActions(msg: Message, chat: Conversation, vm: HubViewModel,
             } else if (msg.text.isNotBlank()) {
                 TurnIcon(R.drawable.lucide_languages, R.string.turn_translate) { open(msg, TurnSheet.Translate) }
             }
-            TurnIcon(R.drawable.lucide_ellipsis, if (user) R.string.turn_more else R.string.turn_more_reply) {
-                open(msg, TurnSheet.More)
-            }
-            chat.versions[msg.id]?.let { group ->
-                ReplyVersionSwitcher(group.selected, group.others.size + 1, enabled = !busy) { index ->
-                    vm.chooseMessageVersion(msg.id, index)
+            val more = @Composable {
+                TurnIcon(R.drawable.lucide_ellipsis, if (user) R.string.turn_more else R.string.turn_more_reply) {
+                    open(msg, TurnSheet.More)
                 }
             }
+            if (group != null) more()
+            // Keep the time with the last action when larger text wraps the toolbar.
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (group == null) more() else ReplyVersionSwitcher(group.selected, group.others.size + 1, enabled = !busy) { index ->
+                    vm.chooseMessageVersion(msg.id, index)
+                }
+                TurnTimestamp(msg)
+            }
         }
-        if (!user) ReplyUsageButton(msg, Modifier.align(Alignment.CenterVertically))
+        if (!user) ReplyUsageButton(msg, Modifier.testTag("turn-usage-row-${msg.id}"))
     }
+}
+
+@Composable
+private fun TurnTimestamp(msg: Message) {
+    val fullDate = messageTime(msg.createdAt, includeDate = true)
+    Text(messageTime(msg.createdAt), Modifier.testTag("turn-time-${msg.id}").semantics { contentDescription = fullDate },
+        style = MaterialTheme.typography.labelSmall, fontSize = 11.sp, letterSpacing = 0.sp,
+        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = .62f))
 }
 
 private val Pair<ProviderModel, Provider>.routeLabel: String

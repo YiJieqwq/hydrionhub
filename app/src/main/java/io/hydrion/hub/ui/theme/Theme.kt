@@ -36,6 +36,13 @@ object HubStyle {
     val Blue = Color(0xFF3566F0)
     val ComposerHint = Color(0xFFAFAFAF)
     val ComposerBorder = Color(0xFF4F4F4F)
+    private val DarkChatControl = Color(0xFF1B2026)
+    private val DarkSelectedChatTab = Color(0xFF2B323A)
+    internal fun chatControlFill(original: Color, homeFraction: Float, selected: Boolean = false): Color {
+        if (homeFraction <= 0f) return original
+        val home = if (selected) DarkSelectedChatTab else DarkChatControl
+        return if (homeFraction >= 1f) home else androidx.compose.ui.graphics.lerp(original, home, homeFraction)
+    }
     val SettingsOutline = BorderStroke(1.dp, ComposerBorder)
     val PageMargin = 16.dp
     val ControlIcon = 20.dp

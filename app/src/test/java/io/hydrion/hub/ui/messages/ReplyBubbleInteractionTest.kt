@@ -74,7 +74,7 @@ import org.robolectric.annotation.Implements
 class ReplyBubbleInteractionTest {
     private val question = Message(id = "q", role = Role.User, text = "Fixture question")
     private val answer = Message(id = "r", role = Role.Assistant, replyTo = question.id, text = "Middle revision")
-    private val group = MessageVersions(1, listOf(answer.copy(text = "First revision"), answer.copy(text = "Last revision", translation = ReplyTranslation("English", "Saved translation"))))
+    private val group = MessageVersions(1, listOf(answer.copy(sourceId = "first-revision", text = "First revision"), answer.copy(sourceId = "last-revision", text = "Last revision", translation = ReplyTranslation("English", "Saved translation"))))
     private val original = Conversation(title = "Versions", messages = listOf(question, answer),
         versions = mapOf(answer.id to group), modelRoutes = emptyMap())
     private lateinit var recorded: Conversation
@@ -97,7 +97,8 @@ class ReplyBubbleInteractionTest {
             override fun getFilesDir() = directory
         }
         recorded = recordedChat()
-        HistoryFile(app).save(SavedWorkspace(listOf(initial, recorded)))
+        val store = ThreadChatStore(AppRestoreStore.current(app).threads(app.filesDir))
+        assertTrue(store.write(HistoryChanges().full(SavedWorkspace(listOf(initial, recorded)))))
         val vm = screen.runOnIdle {
             ViewModelProvider(host, ViewModelProvider.AndroidViewModelFactory(app))["bubble-fixture", HubViewModel::class.java]
         }
@@ -130,7 +131,7 @@ class ReplyBubbleInteractionTest {
         val body = horizontalEdges("message-assistant-body")
         val timeline = horizontalEdges("message-timeline")
         assertEquals("Reply text stays in its column", timeline.first + 20.dp, body.first)
-        assertEquals("$tag uses only the left text inset", (body.first - 4.dp) to (timeline.second - 20.dp), horizontalEdges(tag))
+        assertEquals("$tag follows the reply column", body.first to (timeline.second - 20.dp), horizontalEdges(tag))
     }
 
     private fun more() = screen.onNodeWithContentDescription(label(R.string.turn_more_reply)).performClick()
@@ -169,26 +170,12 @@ class ReplyBubbleInteractionTest {
 
     private fun textInk(text: String) = textLayout(text).layoutInput.style.color.toArgb()
 
-    // The midpoints are on straight edges, clear of rounded corners, padding and glyphs.
-    private fun assertFlatCard(tag: String, fill: Int) {
+    private fun assertTransparentSteps(tag: String, canvas: Int) {
         val bitmap = snapshot(tag)
-        val midX = bitmap.width / 2
-        val midY = bitmap.height / 2
-        for ((x, y) in listOf(midX to 0, midX to 5, 0 to midY, (bitmap.width - 1) to midY, midX to (bitmap.height - 1))) {
-            val pixel = bitmap.getPixel(x, y)
-            assertEquals("$tag at ($x, $y)", Integer.toHexString(fill), Integer.toHexString(pixel))
-        }
-        // A 20dp corner meets the scanline 2dp from the edge about 11dp from the side.
-        val scale = screen.density.density
-        val depth = (2 * scale).roundToInt()
-        val outside = (9 * scale).roundToInt()
-        val inside = (12 * scale).roundToInt()
-        for (y in listOf(depth, bitmap.height - 1 - depth)) {
-            for (left in listOf(true, false)) {
-                fun pixelAt(inset: Int) = bitmap.getPixel(if (left) inset else bitmap.width - 1 - inset, y)
-                assertEquals("$tag outside the corner at y=$y", pixelAt(0), pixelAt(outside))
-                assertEquals("$tag inside the corner at y=$y", fill, pixelAt(inside))
-            }
+        // Sample edges, corners and the whitespace above the first row.
+        for ((x, y) in listOf(0 to 0, bitmap.width / 2 to 0, bitmap.width / 2 to 2,
+            (bitmap.width - 1) to (bitmap.height / 2), (bitmap.width - 1) to (bitmap.height - 1))) {
+            assertEquals("$tag at ($x, $y)", canvas, bitmap.getPixel(x, y))
         }
     }
 
@@ -201,8 +188,8 @@ class ReplyBubbleInteractionTest {
         val style = MessageStyle(tone = tone, light = MessagePalette(custom, defaultMessagePalette(MessageTone.Light).user),
             dark = MessagePalette(custom, defaultMessagePalette(MessageTone.Dark).user), assistantBubble = true)
         val dark = tone == MessageTone.Dark
-        val fill = parseColor(if (dark) "#262B2E" else custom.background)
-        val ink = parseColor(if (dark) "#B5CAD7" else custom.text)
+        val fill = parseColor(if (dark) "#000000" else "#FAFAFB")
+        val ink = parseColor(if (dark) "#B5CAD7" else "#202124")
         val thought = label(R.string.turn_thinking)
         val tool = "file_search"
         val position = screen.activity.getString(R.string.turn_tool_position, body.length)
@@ -213,8 +200,8 @@ class ReplyBubbleInteractionTest {
         fun checkCards() {
             assertReplyCardEdges("message-thought")
             assertReplyCardEdges("message-tool-chain")
-            assertFlatCard("message-thought", fill)
-            assertFlatCard("message-tool-chain", fill)
+            assertTransparentSteps("message-thought", fill)
+            assertTransparentSteps("message-tool-chain", fill)
             assertEquals(ink, textInk(thought))
             assertEquals(ink, textInk(tool))
             val statusInk = if (dark) ink else Color(ink).copy(alpha = .65f).toArgb()
@@ -223,7 +210,7 @@ class ReplyBubbleInteractionTest {
             val second = screen.onNodeWithText("catalog_lookup", useUnmergedTree = true).onParent().fetchSemanticsNode().boundsInWindow
             val scale = screen.density.density
             val joinY = (second.top - card.top + scale).roundToInt()
-            val lineX = (24 * scale).roundToInt()
+            val lineX = (12 * scale).roundToInt()
             val bitmap = snapshot("message-tool-chain")
             fun railAt(y: Int) = (lineX - 1..lineX + 1).any { bitmap.getPixel(it, y) != fill }
             val center = second.center.y - card.top
@@ -268,24 +255,32 @@ class ReplyBubbleInteractionTest {
     }
 
     @Test @Config(qualifiers = "en-rUS-w393dp-h880dp-xhdpi")
-    fun darkThoughtAndToolCardsKeepTheirExactFillAndInkWhenToggled() = checkThoughtAndToolCards(MessageTone.Dark)
+    fun darkStepsShowTheChatCanvasAroundTheRailAndKeepLegibleInk() = checkThoughtAndToolCards(MessageTone.Dark)
 
     @Test @Config(qualifiers = "en-rUS-w393dp-h880dp-xhdpi")
-    fun lightThoughtAndToolCardsKeepTheirPaletteWithoutAnOutline() = checkThoughtAndToolCards(MessageTone.Light)
+    fun lightStepsShowTheChatCanvasRegardlessOfTheAssistantBubblePalette() = checkThoughtAndToolCards(MessageTone.Light)
 
     @Test @Config(qualifiers = "zh-rCN-w393dp-h880dp-xhdpi")
     fun appearancePagePreviewsTheChatThoughtCardInBothStates() {
         setStyle(MessageStyle(tone = MessageTone.Dark, material = CardMaterial.Frosted))
+        awaitHost { screen.onAllNodesWithTag("header-drawer-capsule").fetchSemanticsNodes().isNotEmpty() }
         screen.onNodeWithContentDescription("打开侧栏").performClick()
         screen.onNodeWithTag("drawer-settings").performClick()
         screen.onNodeWithText(label(R.string.settings_style)).performScrollTo().performClick()
         val tag = "message-thought"
         val thinking = label(R.string.turn_thinking)
+        fun checkPreviewCard() {
+            val bitmap = snapshot(tag)
+            val fill = parseColor("#262B2E")
+            assertEquals(fill, bitmap.getPixel(bitmap.width / 2, 0))
+            assertEquals(fill, bitmap.getPixel(bitmap.width - 1, bitmap.height / 2))
+            assertNotEquals(fill, bitmap.getPixel(0, 0))
+        }
         screen.onNodeWithTag(tag).performScrollTo()
-        assertFlatCard(tag, parseColor("#262B2E"))
+        checkPreviewCard()
         screen.onNodeWithText(thinking).performClick()
         screen.onNodeWithText("这里展示思考内容。").performScrollTo().assertIsDisplayed()
-        assertFlatCard(tag, parseColor("#262B2E"))
+        checkPreviewCard()
         assertEquals(parseColor("#DCE2E5"), textInk("这里展示思考内容。"))
     }
 
@@ -334,12 +329,14 @@ class ReplyBubbleInteractionTest {
 
     private fun usageChat(reply: Message, vararg revisions: Message) = Conversation(title = "Usage fixture",
         messages = listOf(question, reply), versions = if (revisions.isEmpty()) emptyMap()
-        else mapOf(reply.id to MessageVersions(0, revisions.toList())))
+        else mapOf(reply.id to MessageVersions(0, revisions.map { it.copy(sourceId = newId()) })))
 
     private fun assertUsageRows(vararg expected: Pair<Int, String>) {
         screen.onNodeWithTag("turn-usage-panel").assertIsDisplayed()
         val row = hasAnyAncestor(hasTestTag("turn-usage-panel")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
-        screen.onAllNodes(row).assertCountEquals(expected.size)
+        screen.onAllNodes(row).assertCountEquals(11)
+        screen.onNode(row and hasText(label(R.string.turn_first_body))).assertDoesNotExist()
+        screen.onNode(row and hasText(label(R.string.turn_ttft))).assertDoesNotExist()
         expected.forEach { (labelId, value) ->
             screen.onNode(row and hasText(label(labelId)) and hasText(value)).assertIsDisplayed()
         }
@@ -417,11 +414,10 @@ class ReplyBubbleInteractionTest {
         val long = if (chinese) "请逐项核对交付清单，再确认下一步安排，并把变更告知团队。"
             else "Review the plan and confirm the next milestone with the team."
         val first = question.copy(text = short, createdAt = 1738555506000L)
-        val second = question.copy(id = "long", text = long, createdAt = first.createdAt + 1000)
+        val second = question.copy(id = "long", sourceId = "long", text = long, createdAt = first.createdAt + 1000)
         val last = answer.copy(model = "Beacon QA", text = if (chinese) "已核对。" else "Checked.", createdAt = first.createdAt + 2000)
         open(initial = Conversation(messages = listOf(first, second, last)))
         val density = screen.activity.resources.displayMetrics.density
-        val locale = screen.activity.resources.configuration.locales[0]
         val profile = LocalProfileStore.shared(screen.activity)
         val previous = profile.profile.value.name
         val name = if (chinese) "用户" else "User"
@@ -436,18 +432,19 @@ class ReplyBubbleInteractionTest {
                 val user = msg.role == Role.User
                 val avatar = node(hasTestTag(if (user) "turn-user-avatar" else "turn-assistant-avatar")).fetchSemanticsNode().boundsInWindow
                 val byline = node(hasText(if (user) name else msg.model))
-                val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", locale).format(java.util.Date(msg.createdAt))
-                val time = node(hasText(stamp))
+                val time = node(hasTestTag("turn-time-${msg.id}"))
+                val moreIcon = hasContentDescription(label(if (user) R.string.turn_more else R.string.turn_more_reply))
+                val lastAction = node(hasClickAction() and hasAnyDescendant(moreIcon))
+                    .fetchSemanticsNode().boundsInWindow
                 val bylineBox = byline.fetchSemanticsNode().boundsInWindow
                 assertEquals(475, layoutOf(byline).layoutInput.style.fontWeight?.weight)
                 val timeBox = time.fetchSemanticsNode().boundsInWindow
-                near(32f, avatar.width)
-                near(32f, avatar.height)
+                near(24f, avatar.width)
+                near(24f, avatar.height)
                 near(8f, if (user) avatar.left - bylineBox.right else bylineBox.left - avatar.right)
-                near(0f, if (user) bylineBox.right - timeBox.right else bylineBox.left - timeBox.left)
-                val baselineGap = (timeBox.top + layoutOf(time).firstBaseline) - (bylineBox.top + layoutOf(byline).firstBaseline)
-                val expectedGap = if (!user) 16.89f else if (chinese) 17.87f else 18.89f
-                near(expectedGap, baselineGap)
+                assertTrue("Time follows the body", timeBox.top >= node(hasText(msg.text)).fetchSemanticsNode().boundsInWindow.bottom)
+                near(6f, timeBox.left - lastAction.right)
+                near(0f, timeBox.center.y - lastAction.center.y)
                 val layout = textLayout(msg.text)
                 assertChatTextStyle(layout.layoutInput.style, weight = 375)
                 assertEquals(if (user) 21.7.sp else 23.55.sp, layout.layoutInput.style.lineHeight)
@@ -506,7 +503,13 @@ class ReplyBubbleInteractionTest {
             val expected = parseColor(if (tone == MessageTone.Dark) "#161F22" else "#ECF3F5")
             setStyle(stock)
             val bounds = screen.onNodeWithTag("message-user-bubble").getUnclippedBoundsInRoot()
-            assertEquals(194.5f, (bounds.right - bounds.left).value, .5f)
+            val paragraph = textLayout(prompt.text)
+            assertEquals(1, paragraph.lineCount)
+            assertChatTextStyle(paragraph.layoutInput.style, weight = 375)
+            val density = screen.activity.resources.displayMetrics.density
+            val textWidth = paragraph.getLineRight(0) - paragraph.getLineLeft(0)
+            assertEquals("12dp on each side of the shaped Chinese text", textWidth + 24 * density,
+                (bounds.right - bounds.left).value * density, 1f)
             assertEquals(46.dp, bounds.bottom - bounds.top)
             assertEquals("Stock $tone", expected, fill())
             setStyle(stock.withPalette(tone, palette.copy(assistant = palette.assistant.copy(text = "#FF5599"))))
@@ -530,6 +533,7 @@ class ReplyBubbleInteractionTest {
     @Test @Config(qualifiers = "zh-rCN-w407dp-h915dp-xxhdpi")
     fun purplePresetsApplyInSolidAndFrostedFromTheSettingsScreen() {
         setStyle(MessageStyle())
+        awaitHost { screen.onAllNodesWithTag("header-drawer-capsule").fetchSemanticsNodes().isNotEmpty() }
         screen.onNodeWithContentDescription("打开侧栏").performClick()
         screen.onNodeWithTag("drawer-settings").performClick()
         screen.onNodeWithText(label(R.string.settings_style)).performScrollTo().performClick()
@@ -649,14 +653,16 @@ class ReplyBubbleInteractionTest {
         val copy = action(R.string.turn_copy_reply)
         val retry = action(R.string.turn_retry)
         val token = screen.onNodeWithText("30 tokens").getUnclippedBoundsInRoot()
-        assertEquals(32.dp, avatar.right - avatar.left)
+        assertEquals(24.dp, avatar.right - avatar.left)
         assertEquals(timeline.left + 20.dp, avatar.left)
         assertEquals(avatar.right + 8.dp, byline.left)
         assertEquals(avatar.left, body.left)
         assertEquals(28.dp, copy.right - copy.left)
         assertEquals(34.dp, retry.left - copy.left)
-        assertEquals(copy.top, token.top)
-        assertEquals(timeline.right - 20.dp, token.right)
+        assertTrue(token.top >= copy.bottom)
+        val usage = screen.onNodeWithTag("turn-usage-row-${recorded.messages.last().id}").getUnclippedBoundsInRoot()
+        assertEquals(copy.left, usage.left)
+        assertTrue(token.right <= timeline.right - 20.dp)
         more()
         val first = screen.onNode(hasText(label(R.string.turn_select_copy)) and hasClickAction()).getUnclippedBoundsInRoot()
         val second = screen.onNode(hasText(label(R.string.turn_copy_markdown_source)) and hasClickAction()).getUnclippedBoundsInRoot()
@@ -678,7 +684,7 @@ class ReplyBubbleInteractionTest {
         next.performClick()
         screen.onNodeWithText("Last revision").assertIsDisplayed()
         usage.performScrollTo().performClick()
-        assertUsageRows(R.string.turn_ttft to "0 ms")
+        assertUsageRows(R.string.turn_first_response to label(R.string.thread_not_recorded))
     }
 
     @Test fun deletingMiddleVersionKeepsContextAndForkCopiesOnlyTheSurvivingVisibleRevision() {
@@ -833,34 +839,33 @@ class ReplyBubbleInteractionTest {
         screen.runOnIdle { assertTrue(shadowOf(web).wasDestroyCalled()) }
     }
 
-    @Test fun totalOnlyHistoryAndRevisionsShowCountsButIgnoreTapsUntilThereIsADetail() {
+    @Test fun totalOnlyHistoryOpensWithUnknownDetailsWhileEmptyRevisionsStayEmpty() {
         val legacy = answer.copy(totalTokens = 99_999)
         val modern = answer.copy(text = "Structured total", usage = TokenUsage(totalTokens = 100_000))
         val zero = answer.copy(text = "Zero total", usage = TokenUsage(totalTokens = 0), timing = ReplyTiming(null, null, null))
         val empty = answer.copy(text = "No statistics", usage = TokenUsage(), timing = ReplyTiming(null, null, null))
         val detailed = answer.copy(text = "Measured cache", usage = TokenUsage(totalTokens = 123_456, cachedInputTokens = 0))
-        open(initial = usageChat(legacy, modern, zero, empty, detailed))
+        open(initial = usageChat(modern, zero, detailed, empty, legacy))
         val next = screen.onNodeWithContentDescription(label(R.string.turn_next))
-        for (text in listOf("99999 tokens", "100.00k tokens", "0 tokens")) {
-            val count = screen.onNodeWithText(text)
-            count.assertIsDisplayed().assert(!hasClickAction())
-            count.performTouchInput { click() }
-            screen.onNodeWithTag("turn-usage-panel").assertDoesNotExist()
+        for (text in listOf("100.00k tokens", "0 tokens", "123.46k tokens")) {
+            screen.onNodeWithText(text).assertIsDisplayed().assertHasClickAction()
             next.performClick()
         }
         screen.onNodeWithText(empty.text).assertIsDisplayed()
         screen.onNodeWithText(label(R.string.turn_usage)).assertDoesNotExist()
         screen.onNodeWithText("0 tokens").assertDoesNotExist()
         next.performClick()
-        screen.onNodeWithText("123.46k tokens").assertHasClickAction().performTouchInput { click() }
-        assertUsageRows(R.string.turn_total to "123.46k", R.string.turn_cached to "0")
+        screen.onNodeWithText("99999 tokens").assertHasClickAction().performClick()
+        assertUsageRows(R.string.turn_total to "99999", R.string.turn_input to label(R.string.context_usage_not_reported),
+            R.string.turn_first_response to label(R.string.thread_not_recorded))
     }
 
     @Test fun partialUsageShowsMeasuredZerosAndOmitsAnUnmeasurableRate() {
         val reply = answer.copy(usage = TokenUsage(outputTokens = 0), timing = ReplyTiming(0, null, 0))
         open(initial = usageChat(reply))
         confirm(R.string.turn_usage)
-        assertUsageRows(R.string.turn_output to "0", R.string.turn_ttft to "0 ms", R.string.turn_elapsed to "0 ms")
+        assertUsageRows(R.string.turn_output to "0", R.string.turn_tps to label(R.string.thread_not_recorded),
+            R.string.turn_first_response to label(R.string.thread_not_recorded), R.string.turn_elapsed to "0 ms")
     }
 
     @Test fun zeroOutputOverPositiveElapsedTimeShowsAZeroRate() {
@@ -870,22 +875,27 @@ class ReplyBubbleInteractionTest {
         assertUsageRows(R.string.turn_output to "0", R.string.turn_tps to "0.0 tok/s", R.string.turn_elapsed to "1.01 s")
     }
 
-    @Test fun englishUsageBriefFormatsTokenCountsAndAllThreeDurations() = checkUsageBrief("First visible reply text")
+    @Test fun englishUsageBriefShowsMeasuredPartitionsAndScope() = checkUsageBrief("First response")
 
     @Test @Config(qualifiers = "zh-rCN-h915dp")
-    fun chineseUsageBriefFormatsTokenCountsAndAllThreeDurations() = checkUsageBrief("回复首字")
+    fun chineseUsageBriefShowsMeasuredPartitionsAndScope() = checkUsageBrief("首次响应")
 
-    private fun checkUsageBrief(firstBodyLabel: String) {
-        val reply = answer.copy(usage = TokenUsage(inputTokens = 123_456, cachedInputTokens = 100_000,
+    private fun checkUsageBrief(firstResponseLabel: String) {
+        val reply = answer.copy(parameters = mapOf("context_window_tokens" to "1000000"),
+            usage = TokenUsage(inputTokens = 123_456, cachedInputTokens = 100_000,
             outputTokens = 150_000, reasoningTokens = 99_999, totalTokens = 273_456),
             timing = ReplyTiming(firstTokenMs = 999, firstBodyMs = 1000, elapsedMs = 1250))
         open(initial = usageChat(reply))
-        assertEquals(firstBodyLabel, label(R.string.turn_first_body))
+        assertEquals(firstResponseLabel, label(R.string.turn_first_response))
         screen.onNodeWithText("273.46k tokens").assertHasClickAction().performTouchInput { click() }
         assertUsageRows(R.string.turn_total to "273.46k", R.string.turn_input to "123.46k",
             R.string.turn_cached to "100.00k", R.string.turn_output to "150.00k", R.string.turn_reasoning to "99999",
-            R.string.turn_tps to "120000.0 tok/s", R.string.turn_ttft to "999 ms",
-            R.string.turn_first_body to "1.00 s", R.string.turn_elapsed to "1.25 s")
+            R.string.turn_uncached to "23456", R.string.turn_usage_reply_text to "50001",
+            R.string.thread_context to screen.activity.getString(R.string.context_used_share, "123.46k / 1000.00k", "12.3%"),
+            R.string.turn_tps to "120000.0 tok/s", R.string.turn_first_response to label(R.string.thread_not_recorded),
+            R.string.turn_elapsed to "1.25 s")
+        for (tag in listOf("usage-total-bar", "usage-window-bar", "usage-input-bar", "usage-output-bar"))
+            screen.onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed()
     }
 
     @OptIn(ExperimentalComposeUiApi::class, ExperimentalTestApi::class)
@@ -985,12 +995,12 @@ class ReplyBubbleInteractionTest {
             val bounds = card.fetchSemanticsNode().boundsInWindow
             assertEquals(4 * density, body.top - headerBox.bottom, 1f)
             assertEquals(rect(headerText).left, body.left, 1f)
-            assertEquals(44 * density, body.left - bounds.left, 1f)
+            assertEquals(32 * density, body.left - bounds.left, 1f)
             val bottom = if (next != null) header(next).fetchSemanticsNode().boundsInWindow.top else bounds.bottom - 4 * density
             assertEquals(8 * density, bottom - body.bottom, 1f)
             val bitmap = snapshot("message-thought")
-            val x = (24 * density).roundToInt()
-            val fill = parseColor("#262B2E")
+            val x = (12 * density).roundToInt()
+            val fill = parseColor("#000000")
             for (y in headerBox.bottom.roundToInt() until bottom.roundToInt()) {
                 val row = y - bounds.top.roundToInt()
                 val hasRail = (x - 1..x + 1).any { bitmap.getPixel(it, row) != fill }
@@ -1037,6 +1047,21 @@ class ReplyBubbleInteractionTest {
         open(initial = Conversation(messages = listOf(reply)))
         screen.onNodeWithText("展开更多 3 步").performScrollTo().performClick()
         val turn = hasAnyAncestor(hasTestTag("message-turn-" + reply.id))
+        val bars = screen.onAllNodes(turn and hasTestTag("step-duration-bar"), useUnmergedTree = true)
+        bars.assertCountEquals(4)
+        fun barColor(index: Int, at: Float): Int {
+            val bounds = bars[index].performScrollTo().fetchSemanticsNode().boundsInWindow
+            return screen.runOnIdle {
+                screen.activity.window.decorView.drawToBitmap().getPixel(
+                    (bounds.left + bounds.width * at).roundToInt(), bounds.center.y.roundToInt())
+            }
+        }
+        // Zero is a recorded interval. The 750 ms bar covers 3/8 of the longest 2000 ms interval.
+        val track = barColor(0, .5f)
+        assertEquals(track, barColor(1, .4f))
+        assertNotEquals(track, barColor(1, .35f))
+        assertEquals(barColor(1, .35f), barColor(3, .95f))
+        screen.onAllNodes(turn and hasTestTag("step-running-progress"), useUnmergedTree = true).assertCountEquals(0)
         fun row(name: String) = screen.onNode(turn and hasText(name) and hasClickAction())
         row("list_dir").assertTextEquals("list_dir", "0.8s")
         row("read_file").assertTextEquals("read_file", "1.3s")
@@ -1123,7 +1148,7 @@ class ReplyBubbleInteractionTest {
         screen.runOnIdle { assertEquals(fixture, vm.state.value.current) }
     }
 
-    @Test fun toolBeforeTextPersistsTwoDifferentLatenciesAndDisplaysInclusiveOutput() {
+    @Test fun toolBeforeTextKeepsMeasuredOutputAndOmitsUnattributedRates() {
         val vm = open()
         screen.runOnIdle { vm.openConversation(recorded.id) }
         screen.onNodeWithText("catalog_lookup").assertIsDisplayed()
@@ -1137,8 +1162,9 @@ class ReplyBubbleInteractionTest {
         screen.onNodeWithText(label(R.string.turn_tool_before_body)).assertDoesNotExist()
         screen.onNodeWithText("30 tokens").performClick()
         assertUsageRows(R.string.turn_input to "20", R.string.turn_cached to "0", R.string.turn_output to "10",
-            R.string.turn_reasoning to "4", R.string.turn_ttft to "12 ms", R.string.turn_first_body to "140 ms",
-            R.string.turn_elapsed to "200 ms", R.string.turn_tps to "50.0 tok/s")
+            R.string.turn_reasoning to "4", R.string.turn_usage_other_output to "6",
+            R.string.turn_first_response to label(R.string.thread_not_recorded),
+            R.string.turn_elapsed to "200 ms", R.string.turn_tps to label(R.string.thread_not_recorded))
     }
 
     @Test @Config(qualifiers = "en-rUS-w407dp-h915dp-xxhdpi")
@@ -1313,6 +1339,8 @@ class ReplyBubbleInteractionTest {
             // Check the other response really reached the session before asserting the open sheet stayed put.
             val calls = screen.runOnIdle { session.state.value.current.messages.last().toolCalls }
             assertEquals(listOf(0, 1), calls.map { it.slot })
+            val activeStrips = if (android.animation.ValueAnimator.areAnimatorsEnabled()) 2 - completed.size else 0
+            screen.onAllNodesWithTag("step-running-progress", useUnmergedTree = true).assertCountEquals(activeStrips)
             assertEquals(originalSheet, sheet.assertIsDisplayed().fetchSemanticsNode().id)
             field("ping").assertIsDisplayed()
             for ((i, id) in ids.withIndex()) {

@@ -256,7 +256,7 @@ private fun TimelineCards(chat: Conversation, assistant: LocalAssistant?, inbox:
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 ReplyAvatar(reply, assistant, 20.dp)
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    ReplyTimeline(reply, "", chat.id, inbox, proseWeight = ChatTextWeight,
+                                    ReplyTimeline(reply, "", chat.id, inbox, proseWeight = ChatTextWeight, inlineSteps = false,
                                         separateUnordered = events[i].firstOrNull()?.label == R.string.timeline_unordered)
                                     if (events[i].singleOrNull()?.label == R.string.timeline_no_events)
                                         Text(stringResource(R.string.timeline_no_events), style = MaterialTheme.typography.bodySmall)

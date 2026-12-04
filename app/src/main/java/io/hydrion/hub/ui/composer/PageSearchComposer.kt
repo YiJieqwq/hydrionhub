@@ -20,6 +20,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.*
@@ -176,9 +177,9 @@ internal fun TimelineSearchField(search: ThreadPageSearch, @StringRes hintRes: I
 
 /** Measure both faces at the same width. Only the settled page owns the live input connection. */
 @Composable
-internal fun MorphingComposerSurface(modifier: Modifier, shape: Shape, fraction: Float, searching: Boolean,
+internal fun MorphingComposerSurface(modifier: Modifier, shape: Shape, color: Color, fraction: Float, searching: Boolean,
     hasSearch: Boolean, search: @Composable () -> Unit, home: @Composable () -> Unit) {
-    Surface(modifier, shape = shape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+    Surface(modifier, shape = shape, color = color, contentColor = MaterialTheme.colorScheme.onSurface) {
         if (!hasSearch) {
             home()
             return@Surface

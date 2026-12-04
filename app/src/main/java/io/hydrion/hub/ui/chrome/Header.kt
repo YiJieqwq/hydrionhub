@@ -44,10 +44,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.hydrion.hub.R
 import io.hydrion.hub.ui.messages.LocalMessageStyle
+import io.hydrion.hub.ui.messages.MessageTone
 import io.hydrion.hub.ui.messages.timelineScheme
 import io.hydrion.hub.ui.theme.capsuleEdge
 import io.hydrion.hub.ui.theme.ChatLabelWeight
 import io.hydrion.hub.ui.theme.ChatStrongWeight
+import io.hydrion.hub.ui.theme.HubStyle
 import io.hydrion.hub.model.Mode
 
 internal object ChatHeaderLayout {
@@ -62,20 +64,22 @@ private val DarkCapsuleBorder = Color(0xFF4F4F4F)
 private const val BorderWidthPx = 2f
 
 private val ColorScheme.darkHeader get() = surface.luminance() < onSurface.luminance()
-private fun ColorScheme.capsuleFill(light: Color) = if (darkHeader) DarkCapsuleFill else light
+private fun ColorScheme.capsuleFill(light: Color, homeFraction: Float = 0f, selected: Boolean = false) =
+    if (darkHeader) HubStyle.chatControlFill(DarkCapsuleFill, homeFraction, selected) else light
 
 @Composable
 private fun headerInk(light: Color = LocalContentColor.current) =
     if (MaterialTheme.colorScheme.darkHeader) Color.White else light
 
-private fun Modifier.headerEdge(colors: ColorScheme): Modifier {
+private fun Modifier.headerEdge(colors: ColorScheme, homeFraction: Float = 0f): Modifier {
     if (!colors.darkHeader) return capsuleEdge()
+    if (homeFraction >= 1f) return this
     return drawWithContent {
         drawContent()
         // Align both edges of the stroke to the pixel grid at every display density.
         val diameter = size.minDimension - BorderWidthPx
         if (diameter > 0f) drawRoundRect(
-            color = DarkCapsuleBorder, topLeft = Offset(BorderWidthPx / 2, BorderWidthPx / 2),
+            color = DarkCapsuleBorder.copy(alpha = 1f - homeFraction), topLeft = Offset(BorderWidthPx / 2, BorderWidthPx / 2),
             size = Size(size.width - BorderWidthPx, size.height - BorderWidthPx),
             cornerRadius = CornerRadius(diameter / 2f), style = Stroke(BorderWidthPx),
         )
@@ -97,20 +101,21 @@ internal fun Header(
         contentAlignment = Alignment.CenterStart
     ) {
         if (mode == Mode.Chat) {
+            val homeFraction = if (LocalMessageStyle.current.tone == MessageTone.Dark) 1f - fraction.coerceIn(0f, 1f) else 0f
             val left = lerp(44.dp, 56.dp, fraction)
             val right = lerp(if (locked) 101.dp else 0.dp, 44.dp, fraction)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                SwipeHeaderStart(left, fraction, page, onDrawer) { onPage(0) }
+                SwipeHeaderStart(left, fraction, homeFraction, page, onDrawer) { onPage(0) }
                 Spacer(Modifier.width(8.dp))
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (locked || fraction > 0f) Box(Modifier.alpha(if (locked) 1f else fraction)) {
-                        ConversationChip(title, mode, environmentName, contextUsage, contextWindow, onRename)
+                        ConversationChip(title, mode, environmentName, contextUsage, contextWindow, onRename, homeFraction)
                     }
                 }
                 Spacer(Modifier.width(6.dp))
-                if (right > 0.dp) SwipeHeaderEnd(right, fraction, page, locked, onNew, onExportThread) { onPage(1) }
+                if (right > 0.dp) SwipeHeaderEnd(right, fraction, homeFraction, page, locked, onNew, onExportThread) { onPage(1) }
             }
-            if (!locked && fraction < 1f) ModePicker(mode, onMode, Modifier.align(Alignment.Center).alpha(1f - fraction))
+            if (!locked && fraction < 1f) ModePicker(mode, onMode, Modifier.align(Alignment.Center).alpha(1f - fraction), homeFraction)
         } else if (locked) {
             // Keep the same minimum text space before showing both actions.
             val compactActions = maxWidth < 262.dp + 125.dp * (LocalDensity.current.fontScale - 1f)
@@ -132,13 +137,13 @@ internal fun Header(
 }
 
 @Composable
-private fun SwipeHeaderStart(width: Dp, f: Float, page: Int, onDrawer: () -> Unit, onHome: () -> Unit) {
+private fun SwipeHeaderStart(width: Dp, f: Float, homeFraction: Float, page: Int, onDrawer: () -> Unit, onHome: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val home = stringResource(R.string.thread_home)
     val label = if (page == 0) "打开侧栏" else home
     val tag = if (page == 0) "header-drawer-capsule" else "header-previous-page"
-    Surface(Modifier.size(width, ChatHeaderLayout.ActionSize).testTag(tag).headerEdge(colors),
-        shape = CircleShape, color = colors.capsuleFill(colors.surfaceContainerHigh), contentColor = headerInk(colors.onSurface)) {
+    Surface(Modifier.size(width, ChatHeaderLayout.ActionSize).testTag(tag).headerEdge(colors, homeFraction),
+        shape = CircleShape, color = colors.capsuleFill(colors.surfaceContainerHigh, homeFraction), contentColor = headerInk(colors.onSurface)) {
         Box(Modifier.fillMaxSize().clickable(role = Role.Button, onClick = if (page == 0) onDrawer else onHome)
             .semantics { contentDescription = label }, contentAlignment = Alignment.CenterStart) {
             if (f > 0f) Box(Modifier.offset(x = lerp((-12).dp, 9.dp, f)).alpha(f)) { PageArrow(false) }
@@ -151,15 +156,15 @@ private fun SwipeHeaderStart(width: Dp, f: Float, page: Int, onDrawer: () -> Uni
 }
 
 @Composable
-private fun SwipeHeaderEnd(width: Dp, f: Float, page: Int, locked: Boolean,
+private fun SwipeHeaderEnd(width: Dp, f: Float, homeFraction: Float, page: Int, locked: Boolean,
     onNew: () -> Unit, onExportThread: (() -> Unit)?, onTimeline: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val dataLabel = stringResource(R.string.thread_data_manage)
     val unavailable = stringResource(R.string.thread_export_unavailable)
     var menu by remember(page) { mutableStateOf(false) }
     val tag = if (page == 0) "header-actions-capsule" else "header-thread-data"
-    Surface(Modifier.size(width, ChatHeaderLayout.ActionSize).testTag(tag).headerEdge(colors),
-        shape = CircleShape, color = colors.capsuleFill(colors.surfaceContainerHigh), contentColor = headerInk(colors.onSurface)) {
+    Surface(Modifier.size(width, ChatHeaderLayout.ActionSize).testTag(tag).headerEdge(colors, homeFraction),
+        shape = CircleShape, color = colors.capsuleFill(colors.surfaceContainerHigh, homeFraction), contentColor = headerInk(colors.onSurface)) {
         Box(contentAlignment = Alignment.CenterStart) {
             if (locked && f < 1f) {
                 Row(Modifier.wrapContentWidth(Alignment.Start, unbounded = true).alpha((1f - f / .8f).coerceAtLeast(0f)),
@@ -221,18 +226,18 @@ private fun DrawerButton(onClick: () -> Unit) {
 }
 
 @Composable
-private fun ModePicker(mode: Mode, onMode: (Mode) -> Unit, modifier: Modifier = Modifier) {
+private fun ModePicker(mode: Mode, onMode: (Mode) -> Unit, modifier: Modifier = Modifier, homeFraction: Float = 0f) {
     val colors = MaterialTheme.colorScheme
     Row(
-        modifier.headerEdge(colors).clip(CircleShape).background(colors.capsuleFill(colors.surfaceContainerHighest))
+        modifier.headerEdge(colors, homeFraction).clip(CircleShape).background(colors.capsuleFill(colors.surfaceContainerHighest, homeFraction))
             .selectableGroup().padding(3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Mode.entries.forEach { option ->
             val selected = mode == option
             Box(
-                Modifier.then(if (selected) Modifier.headerEdge(colors) else Modifier).clip(CircleShape)
-                    .background(colors.capsuleFill(if (selected) colors.surface else colors.surfaceContainerHighest))
+                Modifier.then(if (selected) Modifier.headerEdge(colors, homeFraction) else Modifier).clip(CircleShape)
+                    .background(colors.capsuleFill(if (selected) colors.surface else colors.surfaceContainerHighest, homeFraction, selected))
                     .selectable(selected = selected, role = Role.Tab, onClick = { onMode(option) })
                     .defaultMinSize(minWidth = 74.dp, minHeight = 36.dp).padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center
@@ -246,7 +251,8 @@ private fun ModePicker(mode: Mode, onMode: (Mode) -> Unit, modifier: Modifier = 
 
 @Composable
 private fun ConversationChip(
-    title: String, mode: Mode, environmentName: String?, usage: ContextUsage, window: ContextWindowState, onRename: () -> Unit
+    title: String, mode: Mode, environmentName: String?, usage: ContextUsage, window: ContextWindowState, onRename: () -> Unit,
+    homeFraction: Float = 0f,
 ) {
     val colors = MaterialTheme.colorScheme
     val chat = mode == Mode.Chat
@@ -261,7 +267,7 @@ private fun ConversationChip(
     Column(
         Modifier.widthIn(max = 290.dp).testTag("conversation-chip")
             .then(if (chat) Modifier.onGloballyPositioned { window.anchor = it.boundsInRoot() } else Modifier)
-            .headerEdge(titleColors).clip(CircleShape).background(titleColors.capsuleFill(titleColors.surfaceContainerHigh))
+            .headerEdge(titleColors, homeFraction).clip(CircleShape).background(titleColors.capsuleFill(titleColors.surfaceContainerHigh, homeFraction))
             .clickable(role = Role.Button, onClickLabel = actionLabel) { if (chat) window.open = !window.open else onRename() }
             .semantics { stateDescription = locked }
             .heightIn(min = 44.dp).padding(start = 20.dp, top = 4.dp, end = 16.dp, bottom = 4.dp),

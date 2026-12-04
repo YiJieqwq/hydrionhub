@@ -51,7 +51,7 @@ internal data class ContextUsage(val reported: TokenUsage?, val window: Int?, va
     }
 }
 
-private fun Message.recordedWindow(): Int? {
+internal fun Message.recordedWindow(): Int? {
     val named = namedContextWindowTokens(parameters["model"] ?: model.ifBlank { remoteModel?.modelId.orEmpty() })
     return parameters[CONTEXT_WINDOW_PARAMETER]?.toIntOrNull()?.takeIf {
         it > 0 && (it != DEFAULT_CONTEXT_WINDOW_TOKENS || named != null || parameters[CONFIGURED_WINDOW_PARAMETER] == "true")
