@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
@@ -21,6 +22,8 @@ import androidx.compose.ui.Alignment
 import io.hydrion.hub.ui.composer.PanelBottomRail
 import io.hydrion.hub.ui.composer.PanelModelSearch
 import io.hydrion.hub.ui.composer.PanelViewport
+import io.hydrion.hub.ui.composer.chatPanelSurface
+import io.hydrion.hub.ui.composer.darkChatPanel
 import io.hydrion.hub.ui.composer.PanelStep
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
@@ -37,6 +40,7 @@ import io.hydrion.hub.R
 import io.hydrion.hub.model.Mode
 import io.hydrion.hub.model.RemoteModel
 import io.hydrion.hub.ui.theme.HubShapes
+import io.hydrion.hub.ui.theme.HubStyle
 
 private const val FOLLOW_DEFAULT_KEY = "follow-chat-default"
 private const val FAVORITES_HEADING_KEY = "chat-favorites-heading"
@@ -198,7 +202,7 @@ internal fun ChatModelBrowsePage(
         Spacer(Modifier.height(8.dp))
         BoxWithConstraints(Modifier.weight(1f, fill = false).fillMaxWidth().padding(horizontal = 12.dp)) {
             val room = maxHeight
-            PanelViewport(Modifier.fillMaxWidth(), MaterialTheme.colorScheme.surfaceContainerHigh,
+            PanelViewport(Modifier.fillMaxWidth(), MaterialTheme.colorScheme.chatPanelSurface,
                 scrolledPx = { if (scroll.firstVisibleItemIndex > 0) Int.MAX_VALUE else scroll.firstVisibleItemScrollOffset }) { LazyColumn(Modifier.fillMaxWidth().testTag("chat-model-results"), state = scroll,
                 contentPadding = PaddingValues(top = 6.dp, bottom = composerPadding + 6.dp)) {
                 if (showFollow) item(key = FOLLOW_DEFAULT_KEY) {
@@ -247,12 +251,15 @@ internal fun ChatModelBrowsePage(
             val visibleProvider by remember(rows, scroll, prefixCount) {
                 derivedStateOf { rows.getOrNull(scroll.firstVisibleItemIndex - prefixCount)?.takeUnless { it.favoriteShortcut }?.provider?.id }
             }
+            val chipColors = if (MaterialTheme.colorScheme.darkChatPanel) FilterChipDefaults.filterChipColors(
+                selectedContainerColor = HubStyle.DarkSelectedChatControl, selectedLabelColor = browseColors().primary,
+            ) else FilterChipDefaults.filterChipColors()
             PanelBottomRail {
                 LazyRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("chat-model-providers"), userScrollEnabled = interactive && settled, horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     items(providers, key = { it.provider.id }) { heading ->
                         val index = headingIndex[heading.provider.id]
-                        FilterChip(selected = heading.provider.id == visibleProvider, enabled = index != null,
+                        FilterChip(selected = heading.provider.id == visibleProvider, enabled = index != null, colors = chipColors,
                             onClick = {
                                 if (!interactive || !settled || index == null) return@FilterChip
                                 picker.consumeSearchScroll()

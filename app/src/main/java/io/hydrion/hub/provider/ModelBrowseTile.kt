@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.hydrion.hub.R
+import io.hydrion.hub.ui.composer.darkChatPanel
+import io.hydrion.hub.ui.theme.HubStyle
 import io.hydrion.hub.ui.theme.HubShapes
 
 // Default mobile picker palette. Scope these roles to the list so they cannot recolor the composer.
@@ -62,6 +64,11 @@ internal fun BrowseTile(
 ) {
     val colors = browseColors()
     val shape = HubShapes.Small
+    val fill = when {
+        !checked -> Color.Transparent
+        compact && MaterialTheme.colorScheme.darkChatPanel -> HubStyle.DarkSelectedChatControl
+        else -> colors.selected
+    }
     val action = modifier.focusProperties { canFocus = false }
         .semantics { selected = checked }
         .combinedClickable(role = Role.RadioButton,
@@ -69,7 +76,7 @@ internal fun BrowseTile(
             onLongClick = onEdit, onClick = onPick)
     // The chat panel already supplies a 12dp list inset. Settings owns its own tile margins.
     Box(Modifier.padding(horizontal = if (compact) 0.dp else 12.dp, vertical = if (compact) 5.dp else 6.dp)) {
-        Row(Modifier.fillMaxWidth().clip(shape).background(if (checked) colors.selected else Color.Transparent),
+        Row(Modifier.fillMaxWidth().clip(shape).background(fill),
             verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).then(action).heightIn(min = 48.dp)
                 .padding(start = if (compact) 8.dp else 12.dp, end = if (favoriteButton == null) 12.dp else 0.dp)

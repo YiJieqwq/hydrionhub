@@ -64,10 +64,19 @@ import androidx.compose.ui.unit.sp
 import io.hydrion.hub.R
 import io.hydrion.hub.provider.ChatModelPickerState
 import io.hydrion.hub.ui.behindToolsPage
+import io.hydrion.hub.ui.messages.LocalMessageStyle
+import io.hydrion.hub.ui.messages.MessageTone
+import io.hydrion.hub.ui.theme.HubStyle
 import io.hydrion.hub.ui.theme.HubShapes
 import io.hydrion.hub.ui.theme.forChatText
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+internal val ColorScheme.darkChatPanel: Boolean
+    @Composable get() = LocalMessageStyle.current.tone == MessageTone.Dark && onSurface.luminance() > surfaceContainerHigh.luminance()
+
+internal val ColorScheme.chatPanelSurface: Color
+    @Composable get() = if (darkChatPanel) HubStyle.DarkChatControl else surfaceContainerHigh
 
 private class PanelPull(val clock: () -> PanelTravelClock?, val requested: () -> Boolean) {
     fun progress() = clock()?.contentProgress ?: 0f
@@ -263,7 +272,7 @@ internal fun PanelBottomRail(content: @Composable () -> Unit) {
                 panelItemAppearance(pull.sourceScale, depth = 1f, reveal = progress)
                 translationY = size.height * (1f - progress)
             }
-        }.background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(bottom = 6.dp)) { content() }
+        }.background(MaterialTheme.colorScheme.chatPanelSurface).padding(bottom = 6.dp)) { content() }
     }
 }
 
@@ -394,9 +403,10 @@ internal fun PanelModelSearch(picker: ChatModelPickerState, enabled: Boolean, at
         PanelStep(Modifier.fillMaxWidth().zIndex(1f)) {
             val shape = HubShapes.Small
             val dark = colors.onSurface.luminance() > colors.surfaceContainerHigh.luminance()
-            val fill = lerp(colors.surfaceContainerHigh, Color.Black, if (dark) .16f else .03f)
+            val fill = lerp(colors.chatPanelSurface, Color.Black, if (dark) .16f else .03f)
             val line = when {
                 focused -> lerp(colors.primary, colors.onSurface, .45f)
+                colors.darkChatPanel -> HubStyle.DarkChatControlRim
                 dark -> Color(0xFF38393A)
                 else -> colors.onSurface.copy(alpha = .46f)
             }

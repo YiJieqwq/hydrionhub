@@ -123,7 +123,7 @@ internal fun ChatToolsPage(
     val browsing = rememberScrollState()
     val count = if (modelToolsEnabled) listOf(search, imageTool).count { it != Disabled } else 0
     val countLabel = stringResource(R.string.chat_tools_enabled_count, count)
-    val composerSurface = MaterialTheme.colorScheme.surfaceContainerHigh
+    val composerSurface = MaterialTheme.colorScheme.chatPanelSurface
     val scheme = toolPanelScheme()
     MaterialTheme(colorScheme = scheme, typography = MaterialTheme.typography, shapes = MaterialTheme.shapes) {
         CompositionLocalProvider(LocalContentColor provides scheme.onSurface) {

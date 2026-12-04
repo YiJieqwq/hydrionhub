@@ -1374,7 +1374,9 @@ class ContextWindowInteractionTest {
             }
             screen.openConversationTimeline()
             val left = tag("header-previous-page")
-            checkPlate(0xFF303030.toInt(), 0xFF4F4F4F.toInt())
+            for (name in listOf("conversation-chip", "header-previous-page", "header-thread-data")) {
+                checkPlate(chatFill, chatRim, name)
+            }
             assertEquals(0xFFD6D6D6.toInt(), ink("Not bound"))
             checkSideTitle("timeline")
             screen.onNodeWithText("Home").assertDoesNotExist()
@@ -1393,6 +1395,15 @@ class ContextWindowInteractionTest {
                 val label = screen.onNode(hasText(option.name) and hasAnyAncestor(hasTestTag("floating-header")), useUnmergedTree = true)
                 assertEquals("Mode tabs use theme onSurface", 0xFFF5F5F5.toInt(), textInk(label))
             }
+            val diskLabel = screen.activity.getString(R.string.thread_data_manage)
+            screen.onNodeWithContentDescription(diskLabel).assertDoesNotExist()
+            screen.openConversationTimeline()
+            screen.onNodeWithContentDescription(diskLabel).assertIsDisplayed().assertIsNotEnabled()
+            val slot = bounds(tag("header-thread-data"))
+            val glyph = bounds(tag("header-data-icon"))
+            assertEquals("An empty thread uses the full settled disk slot", 44, slot.width)
+            assertEquals(slot.center.x.toFloat(), glyph.center.x.toFloat(), 1f)
+            tag("header-previous-page").performClick()
             openFixture("Reading")
             screen.runOnIdle { style.update { it.copy(tone = MessageTone.Light) } }
             assertEquals(0xFF202124.toInt(), ink("Reading"))

@@ -638,7 +638,7 @@ class HostToolPanelTest {
         assertEquals("Dark chat editor backing", 0xFF262B2D.toInt(), composerFill())
         open()
         val darkFill = composerFill()
-        assertEquals("Tools panel backing", 0xFF303030.toInt(), darkFill)
+        assertEquals("Tools panel shares the dark chat composer surface", 0xFF262B2D.toInt(), darkFill)
         screen.onNodeWithTag("chat-tools-card:environment", true).assertDoesNotExist()
         screen.onNodeWithTag("chat-tools-group:workspace").performScrollTo().assertIsDisplayed()
         fun sectionFill(id: String): Int {
@@ -693,6 +693,9 @@ class HostToolPanelTest {
         val darkHeading = textInk(R.string.panel_agent_tools)
         enable("Time")
         val darkSelected = textInk(R.string.panel_time)
+        for (color in listOf(darkPlain, darkHeading, darkSelected, textInk(R.string.panel_path))) {
+            assertTrue("Tool panel text contrast against the dark editor fill", ColorUtils.calculateContrast(color, darkFill) >= 4.5)
+        }
         enable("Create")
         checkScrolledFeather(darkFill)
         screen.onNodeWithTag("panel-switch:Time").assertExists()
@@ -703,7 +706,7 @@ class HostToolPanelTest {
         try {
             screen.runOnIdle { styles.update { it.copy(tone = MessageTone.Light) } }
             val lightFill = sectionFill("image")
-            assertEquals("Tools panel backing after the tone change", darkFill, lightFill)
+            assertEquals("Tools panel retains the light-message backing", 0xFF303030.toInt(), lightFill)
             for (id in listOf("web", "shell", "workspace", "agent-tools")) assertEquals(lightFill, sectionFill(id))
             checkScrolledFeather(lightFill)
             val selectedInk = textInk(R.string.panel_time)

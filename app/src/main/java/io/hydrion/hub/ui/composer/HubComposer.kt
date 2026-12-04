@@ -130,8 +130,6 @@ import io.hydrion.hub.model.LocalAssistant
 import io.hydrion.hub.model.Mode
 import io.hydrion.hub.ui.pickerCapsuleBounds
 import io.hydrion.hub.ui.messages.BitmapPreview
-import io.hydrion.hub.ui.messages.LocalMessageStyle
-import io.hydrion.hub.ui.messages.MessageTone
 import io.hydrion.hub.ui.messages.PicturePreview
 import io.hydrion.hub.ui.messages.rememberAttachmentPreview
 import io.hydrion.hub.ui.messages.rememberGeneratedPreview
@@ -172,12 +170,11 @@ private val ComposerGlyphStroke = 2.dp
 private val ComposerGlyphFineStroke = 1.5.dp
 private val ToolbarGlyphGapReduction = 3.dp
 
-private fun Modifier.chatEditorBorder(shape: Shape, homeFraction: Float, density: Density): Modifier {
+private fun Modifier.chatEditorBorder(shape: Shape, homeFraction: Float, ink: Color, density: Density): Modifier {
     val standard = 0.66.dp
-    if (homeFraction <= 0f) return border(standard, HubStyle.ComposerBorder, shape)
+    if (homeFraction <= 0f) return border(standard, ink, shape)
     val twoPixels = with(density) { 2.toDp() }
-    if (homeFraction >= 1f) return border(twoPixels, HubStyle.DarkChatControlRim, shape)
-    val ink = lerpColor(HubStyle.ComposerBorder, HubStyle.DarkChatControlRim, homeFraction)
+    if (homeFraction >= 1f) return border(twoPixels, ink, shape)
     // Compose rounds positive border widths up. Fade only the extra pixel(s) when the two
     // faces have different physical widths, so a held or reversed drag has no width step.
     val standardPixels = with(density) { ceil(standard.toPx()).toInt() }
@@ -585,21 +582,21 @@ internal fun HubComposer(
             }
         }
         val shape = if (!morphingEditor && (dictating || toolbar == 0f)) CircleShape else HubShapes.Large
-        // The floating model controls leave the editor in place. Its colors follow the shell's
-        // actual travel into a panel or Timeline, including a drag that reverses midway.
-        val editorFraction = if (chat) (1f - timelineFraction.coerceIn(0f, 1f)) * (1f - pageProgress.coerceIn(0f, 1f)) else 0f
-        val coveredByPicker = !morphingEditor && (pickerOpen || tools?.active == true)
-        val darkEditorFraction = if (darkComposer && LocalMessageStyle.current.tone == MessageTone.Dark) editorFraction else 0f
-        val fillFraction = if (coveredByPicker) 0f else darkEditorFraction
+        // Models and Control Panel keep the editor paint as the shell changes size and stroke width.
+        val editorFraction = if (chat) 1f - pageProgress.coerceIn(0f, 1f) else 0f
+        val darkChat = chat && colors.darkChatPanel
+        val darkEditorFraction = if (darkChat) editorFraction else 0f
+        val panelPaintFraction = if (darkChat && panelContent != null) 1f else darkEditorFraction
+        val rimColor = lerpColor(HubStyle.ComposerBorder, HubStyle.DarkChatControlRim, panelPaintFraction)
         MorphingComposerSurface(
             modifier = Modifier.fillMaxWidth().testTag("composer-capsule")
                 .then(if (chatPicker != null) Modifier.pickerCapsuleBounds() else Modifier)
                 .then(if (chatPicker == null) Modifier else Modifier.onGloballyPositioned {
                     chatPicker.composerBounds = IntRect(it.positionInWindow().round(), it.size)
                 })
-                .chatEditorBorder(shape, darkEditorFraction, density),
+                .chatEditorBorder(shape, darkEditorFraction, rimColor, density),
             shape = shape,
-            color = HubStyle.chatControlFill(colors.surfaceContainerHigh, fillFraction),
+            color = HubStyle.chatControlFill(colors.surfaceContainerHigh, panelPaintFraction),
             fraction = timelineFraction,
             searching = pageSearch != null,
             hasSearch = timelineSearch != null,
