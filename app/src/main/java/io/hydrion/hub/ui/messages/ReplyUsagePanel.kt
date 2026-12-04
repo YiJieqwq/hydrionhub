@@ -66,7 +66,8 @@ internal fun ReplyUsagePanel(usage: ReplyUsageReading) {
     }
     Surface(modifier = Modifier.testTag("turn-usage-panel"), shape = HubShapes.Small,
         color = colors.surface, shadowElevation = 4.dp) {
-        Column(Modifier.widthIn(max = (config.screenWidthDp - 16).coerceAtLeast(1).dp).width(246.dp)
+        // Material's rich tooltip cap gives the three legend entries room on a regular phone.
+        Column(Modifier.width((config.screenWidthDp - 16).coerceIn(1, 320).dp)
             .heightIn(max = (config.screenHeightDp - 16).coerceAtLeast(1).dp)
             .verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 11.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)) {

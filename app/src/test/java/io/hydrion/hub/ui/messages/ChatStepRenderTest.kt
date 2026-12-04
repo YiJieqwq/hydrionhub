@@ -144,6 +144,12 @@ class ChatStepRenderTest : PlainChatFixture() {
                 screen.onNodeWithTag("usage-legend-$tag").assertIsDisplayed()
                     .assert(hasText(grouped.format(count), substring = true))
             }
+            if (resources.configuration.screenWidthDp >= 393) {
+                val rows = listOf("cached", "input", "output").map {
+                    screen.onNodeWithTag("usage-legend-$it").fetchSemanticsNode().boundsInRoot.top
+                }
+                assertEquals("A regular phone fits the sample legend on one line", 1, rows.distinct().size)
+            }
             screen.onNodeWithTag("usage-legend-free").assertDoesNotExist()
             fun usageRow(label: Int, value: String) {
                 screen.onNode(insideUsage and hasText(resources.getString(label)))
