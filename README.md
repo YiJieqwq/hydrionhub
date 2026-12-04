@@ -48,6 +48,14 @@ Image 模式和本机聊天中已启用的图片生成操作使用同一个图�
 
 当前实现止于命令规划和生命周期接口。设备启动还需要经验证的 Android 加载器、rootfs 和实际进程实现。运行时的权限取自宿主应用，PRoot 本身不提供运行不受信任代码所需的隔离。
 
+## Development guidelines
+
+Before implementing a new feature or component, check first-party online documentation and upstream source for an existing solution. Verify that its API works with the project's dependency versions and that its license permits use in HydrionHub's Apache-2.0 distribution.
+
+For UI, prefer official native Jetpack Compose Material 3 components and follow Material 3 Expressive design. If the official components leave a gap, consider a mature solution that fits the project's conventions and dependencies. Implement only the missing behavior. Use AGPL projects as references for behavior and appearance only.
+
+When working on an existing component, also check whether an official alternative improves rendering or simplifies the code while preserving its appearance, layout, gestures and accessibility. Verify the replacement in the affected UI.
+
 ## 运行
 
 需要 JDK 17、Android SDK Platform 35 和 Android SDK Build-Tools 34.0.0。安装目标为 Android 8.0（API 26）及以上。
