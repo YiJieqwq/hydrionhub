@@ -75,6 +75,7 @@ internal fun rememberThreadPageSearch(resolve: ((String) -> PageSearchResults)? 
 
 internal val LocalThreadPageSearch = compositionLocalOf<ThreadPageSearch?> { null }
 internal val LocalFollowPageSearch = compositionLocalOf { true }
+internal val LocalSearchHitBounds = compositionLocalOf<((Int) -> Rect)?> { null }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -82,12 +83,14 @@ internal fun Modifier.pageSearchTarget(id: String): Modifier {
     val search = LocalThreadPageSearch.current ?: return this
     if (search.current?.id != id) return this
     val requester = remember(id) { BringIntoViewRequester() }
-    var placed by remember(id) { mutableStateOf(false) }
+    var height by remember(id) { mutableIntStateOf(0) }
     val topBand = with(LocalDensity.current) { 40.dp.toPx() }
     val follow = LocalFollowPageSearch.current
-    LaunchedEffect(requester, placed, follow, search.needle, search.visit) {
-        if (placed && follow) requester.bringIntoView(Rect(0f, 0f, 1f, topBand))
+    val hitBounds = LocalSearchHitBounds.current
+    LaunchedEffect(requester, height, follow, search.needle, search.visit, hitBounds) {
+        if (height > 0 && follow) requester.bringIntoView(hitBounds?.invoke(height) ?: Rect(0f, 0f, 1f, topBand))
     }
-    return this.bringIntoViewRequester(requester).onPlaced { placed = true }.testTag("page-match:$id")
+    return this.bringIntoViewRequester(requester).onPlaced { height = if (hitBounds == null) 1 else it.size.height }
+        .testTag("page-match:$id")
         .semantics { selected = true }.background(MaterialTheme.colorScheme.primary.copy(alpha = .16f))
 }

@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -21,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import io.hydrion.hub.R
 import io.hydrion.hub.ui.LocalFollowPageSearch
+import io.hydrion.hub.ui.LocalSearchHitBounds
 import io.hydrion.hub.ui.LocalConversationReading
 import io.hydrion.hub.ui.LocalThreadPageSearch
 import io.hydrion.hub.ui.LocalTimelineBars
@@ -190,8 +192,19 @@ internal fun TurnPageList(thread: String, read: suspend (Long?, Long, Resources,
             }
         }
         Box(Modifier.fillMaxSize()) {
+            val hitBounds: ((Int) -> Rect)? = remember(list, navigate != null) {
+                if (navigate == null) null else { height ->
+                    // The list extends behind the floating header and composer. A search hit needs the
+                    // same clear space as the first and last rows, even when it is in the middle.
+                    val layout = list.layoutInfo
+                    val above = layout.beforeContentPadding
+                    val below = layout.afterContentPadding
+                    val visible = (layout.viewportSize.height - above - below).coerceAtLeast(0)
+                    Rect(0f, -above.toFloat(), 1f, (height.coerceAtMost(visible) + below).toFloat())
+                }
+            }
             CompositionLocalProvider(LocalThreadPageSearch provides search.takeUnless { pauseMatch },
-                LocalFollowPageSearch provides !queryUnchanged) {
+                LocalFollowPageSearch provides !queryUnchanged, LocalSearchHitBounds provides hitBounds) {
                 LazyColumn(Modifier.fillMaxSize().testTag("thread-timeline-list").chatEdgeFades(bars, list, background), state = list,
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = readingTop + 8.dp, bottom = bottom + 20.dp)) {
                     items(cards, key = { it.turn.id }) { card ->

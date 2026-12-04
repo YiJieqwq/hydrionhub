@@ -145,7 +145,14 @@ fun MessageList(
                     list.requestScrollToItem(row, anchor.offset)
                 followBottom = anchor.following
             }
-            reading.locateChat = { turn -> locate(turn.removePrefix("turn:")) }
+            reading.locateChat = { turn ->
+                val messageId = turn.removePrefix("turn:")
+                val row = latestMessages.indexOfFirst { it.id == messageId }
+                if (row >= 0) {
+                    followBottom = false
+                    list.scrollToItem(row)
+                }
+            }
         }
         onDispose {
             reading?.captureChat = { null }

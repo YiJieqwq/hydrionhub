@@ -67,6 +67,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 // Seed only Robolectric's private app directory before the normal Activity restores its workspace.
+private val observedTimelineFixtures = setOf("search-thread", "rail-thread", "axis-thread-long-0123456789-1234567890")
+
 open class ContextWindowFixture : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -92,7 +94,7 @@ open class ContextWindowFixture : Application() {
             RequestTimeline(1, 100, toolMs = listOf(210), endedMs = 250), RequestTimeline(2, 900, 1100)))
         val totalOnly = chat("Total only", known.id, TokenUsage(totalTokens = 999))
         val code = "word ".repeat(72)
-        val rich = sample.messages.last().copy(id = "axis-a1", thought = "Reflect", text = "First paragraph. Last paragraph.",
+        val rich = sample.messages.last().copy(id = "axis-a1", sourceId = "axis-a1", thought = "Reflect", text = "First paragraph. Last paragraph.",
             toolCalls = listOf(ReplyToolCall("read_file", ToolCallState.Completed, 17, result = "fixture petals", slot = 4),
                 ReplyToolCall("shell", ToolCallState.Completed, 17, slot = 6)),
             replySteps = listOf(ReplyStep.Thought(0, 0, 0, 7, 900), ReplyStep.Tool(4, 5), ReplyStep.Tool(6, 3)),
@@ -103,7 +105,7 @@ open class ContextWindowFixture : Application() {
             replyTo = q2.id, toolCalls = listOf(ReplyToolCall("old", ToolCallState.Completed)))
         val axis = sample.copy(id = "axis-thread-long-0123456789-1234567890", title = "Axis fixture",
             updatedAt = 1_700_000_000_000L, messages = listOf(sample.messages.first().copy(createdAt = 1_700_000_000_000L), rich,
-                rich.copy(id = "axis-continue", text = "Continuation with a second observation about the flowers in the garden.", thought = "", toolCalls = emptyList(),
+                rich.copy(id = "axis-continue", sourceId = "axis-continue", text = "Continuation with a second observation about the flowers in the garden.", thought = "", toolCalls = emptyList(),
                     replySteps = emptyList(), continuesAssistant = true), q2, legacy))
         val longThread = sample.copy(id = "long-thread", title = "Long fixture")
         val searchable = sample.copy(id = "search-thread", title = "Wildflower journal", messages = (1..22).flatMap { n ->
@@ -120,14 +122,26 @@ open class ContextWindowFixture : Application() {
         val chosen = searchable.messages.first { it.id == "find-a18" }
         val rail = searchable.copy(id = "rail-thread", contextStart = "find-q12",
             messages = searchable.messages.mapIndexed { i, m -> m.copy(createdAt = 1_700_000_000_000L + i.toLong() * i * 60_017) },
-            versions = mapOf(chosen.id to MessageVersions(1, listOf(chosen.copy(text = "Archived revision")))))
+            versions = mapOf(chosen.id to MessageVersions(1, listOf(chosen.copy(sourceId = "find-a18-archived", text = "Archived revision")))))
         val lost = sample.copy(id = "missing-binding", title = "Missing binding", environmentId = "00000000-0000-4000-8000-000000000001")
         val owner = LocalAssistant.Default.copy(chatModel = sample.modelRoutes?.get(Mode.Chat))
         seed(SavedWorkspace(history = listOf(sample, over, unknown, totalOnly, axis, lost, longThread, searchable, rail),
             drafts = mapOf(sample.id to Draft(text = "Existing draft")), assistants = listOf(owner), lastThreads = mapOf(owner.id to sample.id)))
     }
 
-    internal open fun seed(workspace: SavedWorkspace) { HistoryFile(this).save(workspace) }
+    internal open fun seed(workspace: SavedWorkspace) {
+        val store = ThreadChatStore(AppRestoreStore.current(this).threads(filesDir))
+        // Index these synthetic saved turns without inventing a dispatch or a completed request.
+        workspace.history.filterNot { it.id in observedTimelineFixtures }.forEach(store::stageFork)
+        check(store.write(HistoryChanges().full(workspace)))
+    }
+}
+
+class PickerFixture : ContextWindowFixture() {
+    val granted = mutableSetOf<Uri>()
+    override fun checkUriPermission(uri: Uri, pid: Int, uid: Int, modeFlags: Int) =
+        if (uri in granted && modeFlags == Intent.FLAG_GRANT_READ_URI_PERMISSION) android.content.pm.PackageManager.PERMISSION_GRANTED
+        else super.checkUriPermission(uri, pid, uid, modeFlags)
 }
 
 class SqliteHeaderFixture : ContextWindowFixture() {
@@ -190,6 +204,30 @@ class ContextWindowInteractionTest {
     @After fun closeSeededWorkspace() { screen.runOnUiThread { fixtureOwner.viewModelStore.clear() } }
 
     private fun tag(name: String) = screen.onNodeWithTag(name, useUnmergedTree = true)
+
+    private fun awaitNode(matcher: SemanticsMatcher): SemanticsNodeInteraction {
+        screen.waitUntil(10_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            screen.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        return screen.onNode(matcher, useUnmergedTree = true)
+    }
+
+    private fun publishSampleTurns() {
+        val vm = model()
+        val chat = vm.state.value.current
+        check(chat.id in observedTimelineFixtures)
+        val store = requireNotNull(vm.threadStore)
+        runBlocking {
+            for (reply in chat.messages.filter { it.role == Role.Assistant }) {
+                val prompt = chat.messages.single { it.id == reply.replyTo }
+                val request = ChatDispatch(store, chat.id, reply) { true }
+                request.inputs = listOf(prompt)
+                request.beforeWrite(local = true)
+                request.finish(io.hydrion.hub.timeline.Outcome.COMPLETED)
+            }
+        }
+    }
     private fun layoutStyle(node: SemanticsNodeInteraction): androidx.compose.ui.text.TextStyle {
         val layouts = mutableListOf<TextLayoutResult>()
         node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
@@ -457,6 +495,7 @@ class ContextWindowInteractionTest {
 
     @Test fun sideSearchFindsOriginalRowsAndRevealsOffscreenToolsInTheirOwnTurns() {
         openFixture("search-thread")
+        publishSampleTurns()
         val original = screen.runOnIdle { model().state.value.current.messages }
         screen.openConversationTimeline()
         val field = tag("page-search-editor")
@@ -472,22 +511,31 @@ class ContextWindowInteractionTest {
             assertChatTextStyle(layoutStyle(node.assertIsDisplayed()))
         }
         tag("thread-timeline").assertIsDisplayed()
-        // 22 prompts, 24 body blocks and eight calls, including calls in uncomposed cards.
-        count.assertTextEquals("54")
+        // 22 turn headings, 22 local requests, 24 body blocks and eight calls.
+        awaitNode(hasTestTag("page-search-count") and hasText("76")).assertIsDisplayed()
         assertEquals(12f, countSp(), 0f)
-        tag("timeline-turn-find-q18").assertDoesNotExist()
+        tag("preview-step:source:find-a18:tool:0").assertDoesNotExist()
         field.performClick()
         keyboard(240)
         field.performTextReplacement("PETAL_LOOKUP")
         fun verify(n: Int, position: Int) {
             count.assertTextEquals("$position/2")
             assertEquals(14f, countSp(), 0f)
-            val hit = tag("page-match:find-a$n:tool:0").assertIsDisplayed()
+            val hit = awaitNode(hasTestTag("page-match:source:find-a$n:tool:0")).assertIsDisplayed()
             hit.assert(hasAnyDescendant(hasText("petal_lookup_petal_lookup")))
-            val bounds = hit.fetchSemanticsNode().boundsInWindow
-            assertTrue("Tool target is on the original list and above the search field",
-                bounds.height > 12 && bounds.bottom <= tag("composer-capsule").fetchSemanticsNode().boundsInWindow.top + 1)
-            screen.onNode(hasAnyAncestor(hasTestTag("timeline-turn-find-q$n")) and hasText("#$n,", substring = true),
+            val capsule = tag("composer-capsule")
+            val list = tag("thread-timeline-list")
+            fun reached() = hit.fetchSemanticsNode().boundsInWindow.let { row ->
+                row.height > 12 && row.bottom <= capsule.fetchSemanticsNode().boundsInWindow.top + 1
+            }
+            try {
+                // Expanding the target card and bringing the highlighted row into view use separate frames.
+                screen.waitUntil(10_000) { reached() }
+            } catch (timeout: ComposeTimeoutException) {
+                throw AssertionError("Turn $n, match $position: row=" + hit.fetchSemanticsNode().boundsInWindow +
+                    ", composer=" + capsule.fetchSemanticsNode().boundsInWindow + ", list=" + list.fetchSemanticsNode().boundsInWindow, timeout)
+            }
+            screen.onNode(hasAnyAncestor(hasTestTag("preview-card:turn:find-q$n")) and hasText("Turn $n"),
                 useUnmergedTree = true).assertExists()
             field.assertIsFocused()
         }
@@ -498,13 +546,14 @@ class ContextWindowInteractionTest {
         verify(18, 1)
         field.performTextReplacement("paragraph 26")
         count.assertTextEquals("1/2")
-        screen.onNode(hasText("Field note 18, paragraph 26.") and hasAnyAncestor(hasTestTag("page-match:find-a18:body:0")),
-            useUnmergedTree = true).assertIsDisplayed()
+        val bodyHit = awaitNode(hasTestTag("page-match:source:find-a18:text:0"))
+        bodyHit.assertIsDisplayed().assert(hasAnyDescendant(hasText("Field note 18, paragraph 1.", substring = true)))
+        bodyHit.assert(!hasAnyDescendant(hasText("paragraph 26", substring = true)))
         field.performTextReplacement("hidden-fixture-sentinel")
         count.assertTextEquals("0/0")
         screen.onNodeWithContentDescription("Next match").assertIsNotEnabled()
         screen.onNodeWithContentDescription("Clear search").performTouchInput { click() }
-        count.assertTextEquals("54")
+        awaitNode(hasTestTag("page-search-count") and hasText("76")).assertIsDisplayed()
         assertEquals("", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
         checkHint("Search items")
         tag("thread-timeline-list").performScrollToIndex(3)
@@ -572,7 +621,8 @@ class ContextWindowInteractionTest {
         draft.assertTextContains("Existing draft")
     }
 
-    @Test fun attachmentChoicesUseTheirRealActivityContractsAndPreserveTheDraft() {
+    @Test @Config(application = PickerFixture::class)
+    fun attachmentChoicesUseTheirRealActivityContractsAndPreserveTheDraft() {
         openFixture("Reading")
         val activity = screen.activity
         val host = shadowOf(activity)
@@ -616,30 +666,45 @@ class ContextWindowInteractionTest {
             parentFile!!.mkdirs()
             activity.contentResolver.openInputStream(output)!!.use { input -> outputStream().use { input.copyTo(it) } }
         }
-        val galleryUri = androidx.core.content.FileProvider.getUriForFile(activity, activity.packageName + ".images", galleryFile)
-        // Robolectric starts with an empty MIME registry. Supply the type advertised by this fixture.
-        shadowOf(android.webkit.MimeTypeMap.getSingleton()).addExtensionMimeTypeMapping("jpg", "image/jpeg")
-        assertEquals("image/jpeg", activity.contentResolver.getType(galleryUri))
-        val gallery = launch("Images")
-        screen.runOnIdle { host.receiveResult(gallery, Activity.RESULT_OK, Intent().setData(galleryUri)) }
-        screen.waitUntil(10_000) {
-            shadowOf(Looper.getMainLooper()).idle()
-            model().state.value.draft.attachments.any { it.uri == galleryUri.toString() }
+        val note = java.io.File(activity.cacheDir, "copies/note.txt").apply { writeText("Local attachment fixture") }
+        val authority = "fixture.documents"
+        val sources = listOf(galleryFile, note).associateBy { Uri.parse("content://$authority/openable/" + it.name) }
+        val provider = object : android.content.ContentProvider() {
+            override fun onCreate() = true
+            override fun getType(uri: Uri) = if (sources.getValue(uri) == galleryFile) "image/jpeg" else "text/plain"
+            override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+                selectionArgs: Array<out String>?, sortOrder: String?) =
+                android.database.MatrixCursor(arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE)).apply {
+                    val file = sources.getValue(uri)
+                    addRow(arrayOf<Any>(file.name, file.length()))
+                }
+            override fun openFile(uri: Uri, mode: String): android.os.ParcelFileDescriptor {
+                check(mode == "r" && uri in (activity.application as PickerFixture).granted)
+                return android.os.ParcelFileDescriptor.open(sources.getValue(uri), android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+            }
+            override fun insert(uri: Uri, values: android.content.ContentValues?): Uri? = error("read only")
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = error("read only")
+            override fun update(uri: Uri, values: android.content.ContentValues?, selection: String?, selectionArgs: Array<out String>?) = error("read only")
         }
-        val importedImage = model().state.value.draft.attachments.single { it.uri == galleryUri.toString() }
-        assertEquals("image/jpeg", importedImage.mimeType)
-        assertEquals("gallery.jpg", importedImage.name)
-        val sample = java.io.File(activity.cacheDir, "copies/note.txt").apply {
-            parentFile!!.mkdirs()
-            writeText("Local attachment fixture")
+        provider.attachInfo(activity, android.content.pm.ProviderInfo().apply { this.authority = authority })
+        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal(authority, provider)
+        for ((uri, source) in sources) {
+            val request = launch(if (source == galleryFile) "Images" else "Upload file")
+            screen.runOnIdle {
+                (activity.application as PickerFixture).granted += uri
+                host.receiveResult(request, Activity.RESULT_OK, Intent().setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            }
+            screen.waitUntil(10_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                model().state.value.draft.attachments.any { it.name == source.name }
+            }
+            val selected = model().state.value.draft.attachments.single { it.name == source.name }
+            assertEquals(provider.getType(uri), selected.mimeType)
+            assertEquals(activity.packageName + ".images", Uri.parse(selected.uri).authority)
+            assertNotEquals(uri.toString(), selected.uri)
+            assertArrayEquals(source.readBytes(), activity.contentResolver.openInputStream(Uri.parse(selected.uri))!!.use { it.readBytes() })
         }
-        val uri = androidx.core.content.FileProvider.getUriForFile(activity, activity.packageName + ".images", sample)
-        val upload = launch("Upload file")
-        screen.runOnIdle { host.receiveResult(upload, Activity.RESULT_OK, Intent().setData(uri)) }
-        screen.waitUntil(10_000) {
-            shadowOf(Looper.getMainLooper()).idle()
-            model().state.value.draft.attachments.any { it.uri == uri.toString() && it.name == "note.txt" }
-        }
+        assertEquals("Existing draft", model().state.value.draft.text)
     }
 
     @Test fun drawerSearchHintAndTypedQueryUseTheComposerSize() {
@@ -819,9 +884,9 @@ class ContextWindowInteractionTest {
             systemScale(0f)
             openFixture("Over")
             screen.runOnIdle { style.update { it.copy(tone = MessageTone.Light) } }
-            screen.mainClock.autoAdvance = false
+            // Finish the thread/appearance transition before measuring the reduced-motion popup.
+            screen.waitForIdle()
             tapChip()
-            screen.mainClock.advanceTimeBy(32)
             screen.onNodeWithText("1,250 / 1,000 · 125%").assertIsDisplayed()
             part(ContextPart.Free).assertDoesNotExist()
             val anchor = chip().fetchSemanticsNode().boundsInRoot
@@ -832,7 +897,6 @@ class ContextWindowInteractionTest {
                 bitmap.getPixel((bar.left + bar.width * .9f).roundToInt(), bar.center.y.roundToInt()))
             bitmap.recycle()
             tapChip()
-            screen.mainClock.advanceTimeBy(32)
             tag("context-window").assertDoesNotExist()
             screen.mainClock.autoAdvance = true
             openFixture("Unknown")
@@ -1010,6 +1074,7 @@ class ContextWindowInteractionTest {
 
     @Test fun timelineRailScopesOnlyNavigationWhileSearchAndTheConversationStayIntact() {
         openFixture("rail-thread")
+        publishSampleTurns()
         val original = screen.runOnIdle { model().state.value.current }
         fun selectedContext(chat: Conversation) = model().contextMessages(chat).withinChatContext(chat.contextStart, null)
         val context = screen.runOnIdle { selectedContext(original) }
@@ -1020,8 +1085,8 @@ class ContextWindowInteractionTest {
         tag("timeline-rail-mode").assertDoesNotExist()
         val rail = tag("timeline-rail")
         val count = tag("page-search-count")
-        fun card(n: Int) = tag("timeline-turn-find-q$n")
-        count.assertTextEquals("54")
+        fun card(n: Int) = tag("preview-card:turn:find-q$n")
+        awaitNode(hasTestTag("page-search-count") and hasText("76")).assertIsDisplayed()
         tag("timeline-rail-dates").assertDoesNotExist()
         val actions = rail.fetchSemanticsNode().config[SemanticsActions.CustomActions]
         fun navigate(label: Int) {
@@ -1032,7 +1097,8 @@ class ContextWindowInteractionTest {
         card(22).assertIsDisplayed()
         navigate(io.hydrion.hub.R.string.timeline_rail_first)
         card(1).assertIsDisplayed()
-        rail.performSemanticsAction(SemanticsActions.SetProgress) { it(13f) }
+        rail.performSemanticsAction(SemanticsActions.SetProgress) { it(12.5f / 22) }
+        awaitNode(hasTestTag("preview-card:turn:find-q13"))
         val y = card(13).fetchSemanticsNode().boundsInRoot.top
         // A down away from the visible turns previews its date immediately. Cancellation must not seek.
         rail.performTouchInput { down(Offset(centerX, 0f)) }
@@ -1046,22 +1112,30 @@ class ContextWindowInteractionTest {
         val field = tag("page-search-editor")
         field.performClick().performTextReplacement("PETAL_LOOKUP")
         count.assertTextEquals("1/2")
-        tag("page-match:find-a18:tool:0").assertIsDisplayed()
+        awaitNode(hasTestTag("page-match:source:find-a18:tool:0")).assertIsDisplayed()
         screen.onNodeWithContentDescription("Next match").performTouchInput { click() }
         count.assertTextEquals("2/2")
-        tag("page-match:find-a22:tool:0").assertIsDisplayed()
+        awaitNode(hasTestTag("page-match:source:find-a22:tool:0")).assertIsDisplayed()
         val stamp = java.time.format.DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss.SSS", java.util.Locale.US)
             .withZone(java.time.ZoneId.systemDefault())
         val prompts = original.messages.filter { it.role == Role.User }
         fun date(n: Int) = stamp.format(java.time.Instant.ofEpochMilli(prompts[n - 1].createdAt))
-        fun tip(n: Int) = tag("timeline-rail-time").assertTextEquals(date(n)).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        fun tip(n: Int) = awaitNode(hasTestTag("timeline-rail-time") and hasText(date(n))).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         // Keep the same physical pointer down across assertions, including a reversal and both endpoints.
         rail.performTouchInput { down(percentOffset(.5f, .52f)) }
         tag("timeline-rail-dates").assertIsDisplayed()
         val middle = tip(12)
-        val labels = screen.onAllNodesWithTag("timeline-rail-date-mark", useUnmergedTree = true)
+        fun placedMarks() = screen.onAllNodesWithTag("timeline-rail-date-mark", useUnmergedTree = true)
             .fetchSemanticsNodes().map { it.boundsInRoot }.filter { it.height > 0f }.sortedBy { it.top }
-        assertTrue("Several date marks fit beside the held rail", labels.size in 2..5)
+        // The current turn can already be in memory while the independently indexed date marks are read.
+        try {
+            screen.waitUntil(10_000) { placedMarks().size >= 2 }
+        } catch (timeout: ComposeTimeoutException) {
+            throw AssertionError("Expected multiple dated marks for 22 synthetic turns; marks=" + placedMarks() +
+                ", tip=$middle, rail=" + rail.fetchSemanticsNode().boundsInRoot, timeout)
+        }
+        val labels = placedMarks()
+        assertTrue("Several date marks fit beside the held rail: $labels", labels.size in 2..5)
         assertTrue(labels.zipWithNext().all { (a, b) -> a.bottom < b.top })
         assertTrue(labels.all { it.bottom < middle.top || it.top > middle.bottom })
         rail.performTouchInput { moveTo(percentOffset(.5f, .3f)) }
@@ -1090,7 +1164,7 @@ class ContextWindowInteractionTest {
         list.performTouchInput { up() }
         assertTrue(scroll() > 0f)
         screen.onNodeWithContentDescription("Clear search").performTouchInput { click() }
-        count.assertTextEquals("54")
+        awaitNode(hasTestTag("page-search-count") and hasText("76")).assertIsDisplayed()
         screen.runOnIdle {
             assertEquals(original, model().state.value.current)
             assertEquals(context, selectedContext(model().state.value.current))
@@ -1108,93 +1182,83 @@ class ContextWindowInteractionTest {
         assertEquals(singleTime, tag("timeline-rail-time").fetchSemanticsNode().config[SemanticsProperties.Text])
         rail.performTouchInput { up() }
         tag("timeline-rail-time").assertDoesNotExist()
-        tag("timeline-turn-Reading-q").assertIsDisplayed()
+        awaitNode(hasTestTag("preview-card:turn:Reading-q")).assertIsDisplayed()
         back()
         screen.runOnIdle { model().newConversation() }
         screen.openConversationTimeline()
-        screen.onNodeWithText("No replies yet").assertIsDisplayed()
+        awaitNode(hasText(screen.activity.getString(R.string.recorded_empty))).assertIsDisplayed()
         tag("timeline-rail").assertDoesNotExist()
         tag("timeline-rail-mode").assertDoesNotExist()
         tag("page-search-count").assertTextEquals("0")
     }
 
-    @Test fun turnCardsPaintOneAxisAndOpenTheChatToolBetweenTheRecordedParagraphs() {
+    @Test fun recordedTurnCardsKeepTheToolBetweenCompactBodyStepsAndOneContinuousAxis() {
         openFixture("axis-thread-long-0123456789-1234567890")
+        publishSampleTurns()
         val header = tag("floating-header").fetchSemanticsNode().boundsInWindow
+        tag("message-timeline").performScrollToKey("axis-a1")
+        screen.onNode(hasText("read_file") and hasClickAction()).performScrollTo().performClick()
+        tag("turn-action-sheet").assertIsDisplayed()
+        screen.onNode(hasAnyAncestor(hasTestTag("turn-action-sheet")) and hasText("fixture petals", substring = true),
+            useUnmergedTree = true).assertExists()
+        screen.onNodeWithContentDescription(screen.activity.getString(R.string.turn_close_details)).performClick()
+        tag("message-timeline").performScrollToKey("axis-a2")
         val code = screen.onNode(hasText("word word", substring = true) and hasScrollAction(), useUnmergedTree = true)
         code.performScrollTo().performTouchInput { swipeLeft() }
         assertTrue(code.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange].value() > 0)
         tag("thread-info").assertDoesNotExist()
         screen.openConversationTimeline()
         assertEquals(header, tag("floating-header").fetchSemanticsNode().boundsInWindow)
-        val firstTag = "timeline-turn-Reading-q"
-        val lastTag = "timeline-turn-axis-q2"
-        val first = tag(firstTag)
-        val last = tag(lastTag)
-        fun toggle(id: String, title: String) = screen.onNode(hasText(title) and hasClickAction() and
-            hasAnyAncestor(hasTestTag(id))).performScrollTo().performTouchInput { click() }
-        val expectedInk = setOf(0xFFBCA2EB.toInt(), 0xFF80C6A5.toInt(), 0xFFE7B66F.toInt(), 0xFF88C4E8.toInt(), 0xFF89909C.toInt())
-        fun checkAxis() {
-            val start = first.fetchSemanticsNode().boundsInWindow
-            val end = last.fetchSemanticsNode().boundsInWindow
-            val x = (start.left - 16 * screen.density.density).roundToInt()
+        val firstId = "turn:Reading-q"
+        val lastId = "turn:axis-q2"
+        val first = hasTestTag("preview-card:$firstId")
+        val last = hasTestTag("preview-card:$lastId")
+        val list = tag("thread-timeline-list")
+        list.performScrollToKey(firstId)
+        val firstCard = awaitNode(first)
+        val stamp = java.time.format.DateTimeFormatter.ofPattern("yy-MM-dd HH:mm:ss 'UTC'xxxxx", java.util.Locale.ROOT)
+            .withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(1_700_000_000_000L))
+        firstCard.assert(hasAnyDescendant(hasText("Turn 1")) and hasAnyDescendant(hasText(stamp)))
+        firstCard.assert(hasAnyDescendant(hasText("A fixture question")))
+        awaitNode(last).assert(hasAnyDescendant(hasText("Turn 2")) and hasAnyDescendant(hasText("Second sample")))
+        tag("preview-card:turn:axis-continue").assertDoesNotExist()
+        fun checkJoint() {
+            val before = tag("preview-rail:$firstId").fetchSemanticsNode().boundsInWindow
+            val divider = tag("preview-end:$firstId").fetchSemanticsNode().boundsInWindow
+            val after = tag("preview-rail:$lastId").fetchSemanticsNode().boundsInWindow
+            assertEquals(before.bottom, divider.top, 1f)
+            assertEquals(divider.bottom, after.top, 1f)
+            val x = (before.left + 8 * screen.density.density).roundToInt()
             val pixels = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
             try {
-                val top = start.top.roundToInt()
-                val bottom = end.bottom.roundToInt()
-                val colors = (top until bottom).map { pixels.getPixel(x, it) }
-                val divider = 0xFFF5F5F5.toInt()
-                assertEquals(expectedInk + divider, colors.toSet())
-                assertEquals(divider, colors.first())
-                assertEquals(0xFFBCA2EB.toInt(), colors.first { it != divider })
-                assertEquals(0xFF89909C.toInt(), colors.last { it != divider })
-                assertEquals(divider, colors.last())
-                assertFalse(pixels.getPixel(x, top - 1) in expectedInk)
-                assertFalse(pixels.getPixel(x, bottom) in expectedInk)
-                println("Timeline axis from card top $top through ${bottom - 1}, including the inter-card gap")
+                val ink = (divider.top.toInt() - 1..divider.bottom.roundToInt()).map { pixels.getPixel(x, it) }
+                // These calls have no measured phase intervals. The joint crosses one neutral rail.
+                assertEquals(setOf(0xFF89909C.toInt(), android.graphics.Color.WHITE), ink.toSet())
+                assertEquals(android.graphics.Color.WHITE, pixels.getPixel(x, divider.center.y.toInt()))
             } finally { pixels.recycle() }
         }
-        val expectedStamp = java.time.format.DateTimeFormatter.ofPattern("yy/MM/dd, hh:mm a", java.util.Locale.US)
-            .withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(1_700_000_000_000L))
-        screen.onNodeWithText("#1, $expectedStamp", useUnmergedTree = true).assertIsDisplayed()
-        tag("timeline-turn-axis-continue").assertDoesNotExist()
-        checkAxis()
-        val withinFirst = hasAnyAncestor(hasTestTag(firstTag))
-        val snippet = screen.onNode(withinFirst and hasTestTag("timeline-preview"), useUnmergedTree = true)
-        val avatar = screen.onNode(withinFirst and hasTestTag("timeline-avatar"), useUnmergedTree = true)
-        assertTrue(snippet.fetchSemanticsNode().boundsInWindow.left > avatar.fetchSemanticsNode().boundsInWindow.right)
-        val lines = mutableListOf<TextLayoutResult>()
-        snippet.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(lines) }
-        assertEquals(2, lines.single().lineCount)
-        assertEquals(lines.single().getLineLeft(0), lines.single().getLineLeft(1), 1f)
-        toggle(firstTag, "A fixture question")
-        fun body(text: String) = screen.onNode(withinFirst and hasText(text, substring = true), useUnmergedTree = true)
-        val tool = screen.onNode(withinFirst and hasText("read_file") and hasClickAction())
-        assertChatTextStyle(layoutStyle(body("First paragraph.")))
-        assertTrue(body("First paragraph.").fetchSemanticsNode().boundsInWindow.bottom <= tool.fetchSemanticsNode().boundsInWindow.top)
-        assertTrue(tool.fetchSemanticsNode().boundsInWindow.bottom <= body("Last paragraph.").fetchSemanticsNode().boundsInWindow.top)
-        tool.performScrollTo().performTouchInput { click() }
-        tag("turn-action-sheet").assertIsDisplayed()
-        screen.onNode(hasAnyAncestor(hasTestTag("turn-action-sheet")) and hasText("fixture petals"), useUnmergedTree = true).assertExists()
-        screen.onNodeWithContentDescription(screen.activity.getString(io.hydrion.hub.R.string.turn_close_details)).performClick()
-        body("Continuation").assertExists()
-        checkAxis()
-        toggle(firstTag, "A fixture question")
-        checkAxis()
-        toggle(lastTag, "Second sample")
-        screen.onNode(hasAnyAncestor(hasTestTag(lastTag)) and hasText("Event order not recorded"), useUnmergedTree = true)
-            .performScrollTo().assertIsDisplayed()
-        val list = tag("thread-timeline-list")
-        list.performTouchInput { swipeUp() }
-        assertTrue("Scrolled to the last card", list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() > 0)
-        val edge = last.fetchSemanticsNode().boundsInWindow
-        val bitmap = screen.runOnIdle { screen.activity.window.decorView.drawToBitmap() }
-        try {
-            val x = (edge.left - 16 * screen.density.density).roundToInt()
-            assertEquals(0xFFF5F5F5.toInt(), bitmap.getPixel(x, edge.bottom.toInt() - 1))
-            assertEquals(0xFF89909C.toInt(), bitmap.getPixel(x, edge.bottom.toInt() - 1 - screen.density.density.roundToInt()))
-            assertFalse(bitmap.getPixel(x, edge.bottom.toInt()) in expectedInk)
-        } finally { bitmap.recycle() }
+        checkJoint()
+        tag("preview-toggle:$firstId").performClick()
+        val previous = screen.onNode(hasContentDescription("Previous version") and hasAnyAncestor(first), useUnmergedTree = true)
+        previous.performClick()
+        fun step(id: String) = awaitNode(hasTestTag("preview-step:source:axis-a1:$id"))
+        val beforeTool = step("text:1")
+        beforeTool.assert(hasAnyDescendant(hasText("First paragraph.")))
+        val tool = step("tool:4").assert(hasAnyDescendant(hasText("read_file")))
+        val afterTool = step("text:3").assert(hasAnyDescendant(hasText("Last paragraph.")))
+        assertTrue(beforeTool.fetchSemanticsNode().boundsInRoot.top < tool.fetchSemanticsNode().boundsInRoot.top)
+        assertTrue(tool.fetchSemanticsNode().boundsInRoot.top < afterTool.fetchSemanticsNode().boundsInRoot.top)
+        tool.assert(!hasClickAction())
+        screen.onNode(hasContentDescription("Next version") and hasAnyAncestor(first), useUnmergedTree = true).performClick()
+        awaitNode(hasTestTag("preview-step:source:axis-continue:text:0"))
+            .assert(hasAnyDescendant(hasText("Continuation with a second observation", substring = true)))
+        tag("preview-toggle:$firstId").performClick()
+        checkJoint()
+        list.performScrollToKey(lastId)
+        tag("preview-toggle:$lastId").performClick()
+        screen.onNode(hasAnyAncestor(last) and hasText("Fixture observation 1.", substring = true),
+            useUnmergedTree = true).assertIsDisplayed()
+        tag("preview-end:$lastId").performScrollTo().assertIsDisplayed()
         tapChip()
         tag("context-window").assertIsDisplayed()
         back()
@@ -1401,8 +1465,13 @@ class ContextWindowInteractionTest {
             else assertEquals(node.size.width, visible.width)
             val firstChatPixel = if (rtl) seam - 1 else seam
             val scrim = (245 * .12f * visible.width / node.size.width).roundToInt()
+            // The selected conversation paints its highlight all the way to the moving divider.
+            val sampleRows = listOf("Over", "Unknown").map { title ->
+                screen.onNode(hasText(title) and hasClickAction() and hasAnyAncestor(hasTestTag("drawer-conversation-list")))
+                    .assertIsNotSelected().assertIsDisplayed().fetchSemanticsNode().boundsInWindow.center.y.roundToInt()
+            }
             paintedFrame { image ->
-                for (y in listOf(visible.top + visible.height / 3, visible.center.y)) {
+                for (y in sampleRows) {
                     for (distance in -8..5) {
                         val x = firstChatPixel + sign * distance
                         val pixel = image.getPixel(x, y)

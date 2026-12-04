@@ -198,6 +198,10 @@ class ChatTimelineReadingTest : PlainChatFixture() {
             screen.onNodeWithTag(hit, true).assertIsDisplayed()
             // The match remains reachable even though its text is beyond the displayed summary.
             screen.onNodeWithTag("header-previous-page").performTouchInput { click() }
+            screen.waitUntil(10_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                screen.onAllNodesWithTag("thread-timeline", true).fetchSemanticsNodes().isEmpty()
+            }
             screen.onNodeWithTag("message-timeline").assertIsDisplayed()
             screen.onNodeWithTag("message-turn-" + later.id).assertIsDisplayed()
             assertEquals("unsubmitted draft", vm.state.value.draft.text)

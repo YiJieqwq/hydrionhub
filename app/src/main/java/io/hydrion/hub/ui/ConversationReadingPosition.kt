@@ -10,7 +10,7 @@ internal class ConversationReadingPosition(val timelineAtRest: () -> Boolean) {
     var captureChat: () -> ChatReadingAnchor? = { null }
     var restoreChat: (ChatReadingAnchor) -> Unit = {}
     private var original: ChatReadingAnchor? = null
-    var locateChat: (String) -> Unit = {}
+    var locateChat: suspend (String) -> Unit = {}
     var timelineTurn: String? = null
 
     fun enterTimeline(): String? {
@@ -19,7 +19,7 @@ internal class ConversationReadingPosition(val timelineAtRest: () -> Boolean) {
         return original?.turn
     }
 
-    fun returnToChat() {
+    suspend fun returnToChat() {
         val target = timelineTurn
         val entry = original
         if (target != null && target != entry?.turn) locateChat(target)
