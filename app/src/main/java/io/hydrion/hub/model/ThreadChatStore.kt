@@ -2,55 +2,48 @@ package io.hydrion.hub.model
 
 import android.database.sqlite.SQLiteDatabase
 import io.hydrion.hub.timeline.ThreadDirectory
-import io.hydrion.hub.timeline.TimelineSettings
-import io.hydrion.hub.timeline.digest
+import io.hydrion.hub.timeline.ThreadTurnSnapshot
+import io.hydrion.hub.timeline.TimelineSchema
+import io.hydrion.hub.timeline.installCaptureJournal
 import io.hydrion.hub.timeline.query
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal class ThreadCommitUncertain(cause: Throwable) : Exception("Cannot verify the thread commit", cause)
+
 internal fun Message.chatTurnId(): String = "turn:" + id
 
-/** Only the index and an ID-only commit record live outside a thread. A multi-thread save
- * prepares a delta inside each participating directory before publishing the commit record.
- * Restart finishes a published transaction before reading. It never replays a chat or tool. */
-internal class ThreadChatStore(val root: File, internal val processId: String = chatProcessClock) {
-    // Retain the explicit fork intent across conflated writes until the new thread is committed.
-    // A discarded, never-saved thread need not be kept alive by this staging map.
+/** The catalog and thread facts share one commit. A private filesystem generation is made
+ * reachable only by its committed catalog row. Legacy directories are never modified. */
+internal class ThreadChatStore(val root: File, internal val processId: String = chatProcessClock,
+    private val beforeThreadImportCommit: (() -> Unit)? = null) {
     private val pendingForks = java.util.Collections.synchronizedMap(java.util.WeakHashMap<String, Map<String, List<String>>>())
     fun stageFork(fork: Conversation) {
         pendingForks[fork.id] = fork.slots().values.groupBy({ it.turn }, { it.message.sourceId })
     }
 
     private class Publication {
+        var storage: ThreadStoreFiles? = null
+        var uncertain: ThreadCommitUncertain? = null
         var saved: SavedWorkspace? = null
         var order = 0L
         var newest = 0L
-        val preparations = mutableSetOf<String>()
-        var cleaned = false
         val revision = MutableStateFlow(0L)
     }
     private companion object { val locks = mutableMapOf<File, Publication>() }
-    private val publication = synchronized(locks) { locks.getOrPut(root.absoluteFile) { Publication() } }
+    private val publication = synchronized(locks) { locks.getOrPut(root.canonicalFile) { Publication() } }
     val revision get() = publication.revision
-    private val catalog get() = File(root, "index.json")
-    private val journal get() = File(root, "commit.json")
-    fun directory(id: String) = File(root, digest(id.toByteArray(Charsets.UTF_8)))
+    private val storage get() = publication.storage ?: openSharedGeneration(root,SavedWorkspace().index()).also { publication.storage = it }
+    private val shared get() = storage.shared
+    private val decision get() = File(storage.folder,"replacement.json")
 
     fun load(): SavedWorkspace = synchronized(publication) {
         recover()
-        if (!publication.cleaned) {
-            // Only the new installation's own directory is traversed. A crashed prepare may
-            // leave unpublished deltas. No abandoned delta is eligible for replay or export.
-            root.listFiles()?.filter { it.isDirectory }?.forEach(::discardAbandoned)
-            publication.cleaned = true
-        }
-        if (!catalog.exists()) return@synchronized SavedWorkspace().also { publication.saved = it }
-        val index = JSONObject(catalog.readText())
+        val index = shared.admin().use { it.workspaceIndex() }
         val base = decodeWorkspace(index.getJSONObject("settings"))
         val history = mutableListOf<Conversation>()
         val parked = mutableListOf<Conversation>()
@@ -58,10 +51,8 @@ internal class ThreadChatStore(val root: File, internal val processId: String = 
         var unsent: Conversation? = null
         for (entry in index.getJSONArray("threads").rows()) {
             val id = entry.getString("id")
-            val (chat, draft) = database(id).use { db ->
-                val state = db.readChat(id)
-                db.reconcileInterrupted(state.first, processId)
-                state
+            val (chat, draft) = shared.database(id).use { db ->
+                db.readChat(id).also { db.reconcileInterrupted(it.first, processId) }
             }
             if (draft != null) drafts[id] = draft
             when (entry.getString("collection")) {
@@ -84,18 +75,13 @@ internal class ThreadChatStore(val root: File, internal val processId: String = 
             chat.copy(messages = chat.messages.map { if (it.sourceId == reply.sourceId && it.status.isActive) reply else it })
         })
         val before = publication.saved ?: load()
-        val index = snapshot.index()
         val old = before.threads().associateBy { it.id }
         val current = snapshot.threads()
         val changed = current.filter { it !== old[it.id] || before.drafts[it.id] != snapshot.drafts[it.id] }
         val removed = old.keys - current.map { it.id }.toSet()
-        check(root.isDirectory || root.mkdirs())
-        if (changed.size == 1 && removed.isEmpty() && catalog.isFile && index.toString() == before.index().toString()) {
-            val chat = changed.single()
-            database(chat.id).use { db -> db.applyDelta(delta(old[chat.id], chat, snapshot.drafts[chat.id])) }
-        } else if (changed.isNotEmpty() || removed.isNotEmpty() || !catalog.isFile || index.toString() != before.index().toString()) {
-            prepare(snapshot, old, changed, removed, index, journal)
-            recover()
+        val index = snapshot.index()
+        if (changed.isNotEmpty() || removed.isNotEmpty() || index.toString() != before.index().toString()) {
+            applyChanges(index, changed.asSequence().map { delta(old[it.id],it,snapshot.drafts[it.id]) }, removed)
         }
         changed.forEach { pendingForks.remove(it.id) }
         publication.order = batch.order
@@ -104,35 +90,22 @@ internal class ThreadChatStore(val root: File, internal val processId: String = 
         true
     }
 
-    private fun prepare(snapshot: SavedWorkspace, old: Map<String, Conversation>, changed: List<Conversation>,
-        removed: Set<String>, index: JSONObject, decision: File) {
-        val transaction = newId()
-        try {
-            for (chat in changed) {
-                val folder = directory(chat.id)
-                if (!folder.exists()) {
-                    val route = chat.modelRoutes?.get(chat.mode)
-                    ThreadDirectory.create(root, chat.id, TimelineSettings(chat.assistantId, route?.providerId, route?.modelId), folder.name)
-                }
-                // The eventual commit references only this nonce, never a prior prepared file.
-                atomic(File(folder, "next-" + transaction + ".json"), delta(old[chat.id], chat, snapshot.drafts[chat.id]).put("transaction", transaction))
+    private fun applyChanges(index: JSONObject, deltas: Sequence<JSONObject>, removed: Collection<String>, replacement: String? = null) {
+        shared.admin().use { db -> db.transaction {
+            if (replacement != null && db.query("SELECT 1 FROM hub.replacement_decision WHERE id=?", replacement).use { it.moveToFirst() }) return@transaction
+            for (delta in deltas) {
+                val chat = readConversation(delta.getJSONObject("thread"))
+                if (!shared.contains(db,chat.id)) storage.register(db,chat.id,storage.prepare(chat))
+                shared.scope(db,chat.id)
+                db.applyDelta(delta)
             }
-            atomic(decision, JSONObject().put("transaction", transaction).put("writes", JSONArray(changed.map { it.id }))
-                .put("removed", JSONArray(removed.toList())).put("index", index))
-        } catch (failure: Throwable) {
-            if (!decision.exists() || decision != journal) changed.forEach {
-                Files.deleteIfExists(File(directory(it.id), "next-" + transaction + ".json").toPath())
+            for (id in removed) shared.removeThread(db,id)
+            db.setWorkspaceIndex(index)
+            if (replacement != null) {
+                db.execSQL("DELETE FROM hub.replacement_decision")
+                db.execSQL("INSERT INTO hub.replacement_decision VALUES(?)", arrayOf(replacement))
             }
-            throw failure
-        }
-    }
-
-    private fun discardAbandoned(dir: File) {
-        dir.listFiles()?.forEach { file ->
-            if (file.name.startsWith("next-") && (file.name.endsWith(".json") || file.name.endsWith(".json.writing")) &&
-                file.name.removePrefix("next-").substringBefore('.') !in publication.preparations)
-                Files.deleteIfExists(file.toPath())
-        }
+        } }
     }
 
     internal class Replacement(val commit: () -> Unit, private val discard: () -> Unit) : java.io.Closeable {
@@ -144,87 +117,127 @@ internal class ThreadChatStore(val root: File, internal val processId: String = 
         val before = publication.saved ?: load()
         val old = before.threads().associateBy { it.id }
         val current = next.threads()
-        val changed = current.filter { it != old[it.id] || before.drafts[it.id] != next.drafts[it.id] }
-        val removed = old.keys - current.map { it.id }.toSet()
-        check(root.isDirectory || root.mkdirs())
-        val decision = File.createTempFile("restore-", ".pending", root)
-        val order = publication.order
-        prepare(next, old, changed, removed, next.index(), decision)
-        val transaction = JSONObject(decision.readText()).getString("transaction")
-        publication.preparations += transaction
+        val changes = current.filter { it != old[it.id] || before.drafts[it.id] != next.drafts[it.id] }
+        val pending = File.createTempFile(".restore-", ".pending", storage.folder)
+        try {
+            val plan = JSONObject().put("id", java.util.UUID.randomUUID().toString()).put("index",next.index()).put("writes",JSONArray(changes.map {
+                delta(old[it.id],it,next.drafts[it.id])
+            })).put("removed",JSONArray((old.keys - current.map { it.id }.toSet()).toList()))
+            pending.writeSynced(plan.toString().toByteArray(Charsets.UTF_8))
+        } catch (failure: Throwable) { pending.delete(); throw failure }
+        val revision = publication.revision.value
         Replacement(commit = {
             synchronized(publication) {
-                check(!journal.exists() && order == publication.order)
-                Files.move(decision.toPath(), journal.toPath(), ATOMIC_MOVE)
+                check(!decision.exists() && revision == publication.revision.value)
+                Files.move(pending.toPath(),decision.toPath(),ATOMIC_MOVE)
                 publication.saved = null
-                publication.preparations -= transaction
                 publication.revision.value++
             }
-        }, discard = {
-            synchronized(publication) {
-                if (decision.delete()) changed.forEach { Files.deleteIfExists(File(directory(it.id), "next-" + transaction + ".json").toPath()) }
-                publication.preparations -= transaction
-                Unit
-            }
-        })
+        }, discard = { pending.delete(); Unit })
     }
 
     private fun recover() {
-        if (!journal.exists()) return
+        publication.uncertain?.let { throw it }
+        if (!decision.exists()) return
+        val plan = JSONObject(decision.readText())
+        applyChanges(plan.getJSONObject("index"),plan.getJSONArray("writes").rows().asSequence(),plan.getJSONArray("removed").strings(), plan.getString("id"))
+        check(decision.delete())
         publication.saved = null
-        val change = JSONObject(journal.readText())
-        val transaction = change.getString("transaction")
-        val writes = change.getJSONArray("writes").strings()
-        for (id in writes) {
-            val file = File(directory(id), "next-" + transaction + ".json")
-            database(id).use { db ->
-                if (file.exists()) {
-                    val delta = JSONObject(file.readText())
-                    check(delta.getString("transaction") == transaction)
-                    db.applyDelta(delta)
-                    Files.delete(file.toPath())
-                } else check(db.readOptionalJson("applied")?.getString("transaction") == transaction) {
-                    "Missing prepared thread transaction"
-                }
-            }
-        }
-        atomic(catalog, change.getJSONObject("index"))
-        for (id in change.getJSONArray("removed").strings()) {
-            val dir = directory(id)
-            if (dir.exists()) check(dir.deleteRecursively())
-        }
-        check(journal.delete())
     }
 
-    internal fun database(id: String): SQLiteDatabase {
-        val dir = ThreadDirectory.read(directory(id), id)
-        return openDb(File(dir.root, "timeline.db"), false).apply {
-            try {
-                dir.verifyDatabase(this)
-                rawQuery("PRAGMA secure_delete=ON", null).use { check(it.moveToFirst() && it.getInt(0) == 1) }
-                installParts()
-                execSQL("""CREATE TABLE IF NOT EXISTS chat_revision(source TEXT PRIMARY KEY, slot TEXT NOT NULL,
-                    position INTEGER NOT NULL, version INTEGER NOT NULL, selected INTEGER NOT NULL, turn_id TEXT NOT NULL)""")
-                execSQL("CREATE INDEX IF NOT EXISTS chat_layout ON chat_revision(position,version)")
-                execSQL("CREATE INDEX IF NOT EXISTS chat_turn ON chat_revision(turn_id,position,version)")
-                execSQL("""CREATE TABLE IF NOT EXISTS chat_source(source TEXT PRIMARY KEY, event TEXT UNIQUE NOT NULL REFERENCES evt(eid),
-                    deleted INTEGER NOT NULL DEFAULT 0)""")
-                execSQL("""CREATE TABLE IF NOT EXISTS chat_input_ref(request TEXT NOT NULL REFERENCES evt(eid),
-                    position INTEGER NOT NULL, source TEXT NOT NULL REFERENCES chat_source(source), PRIMARY KEY(request,position))""")
-            } catch (failure: Throwable) { close(); throw failure }
-        }
+    internal fun database(id: String): SQLiteDatabase = synchronized(publication) { recover(); shared.database(id) }
+
+    internal fun snapshot(id: String, at: Long? = null): ThreadTurnSnapshot? = synchronized(publication) {
+        recover()
+        if (!shared.contains(id)) return@synchronized null
+        val db = shared.database(id,readOnly = true)
+        try { ThreadTurnSnapshot.fromConnection(db, at) }
+        catch (failure: Throwable) { db.close(); throw failure }
     }
 
     fun <T> thread(id: String, block: (SQLiteDatabase) -> T): T = synchronized(publication) {
         recover()
-        database(id).use { db -> db.transaction { block(db) } }.also { publication.revision.value++ }
+        shared.database(id).use { db -> db.transaction { block(db) } }.also { publication.revision.value++ }
+    }
+    fun finishIfPresent(id: String, block: (SQLiteDatabase) -> Unit) = synchronized(publication) {
+        recover()
+        if (shared.contains(id)) thread(id, block)
     }
 
-    fun finishIfPresent(id: String, block: (SQLiteDatabase) -> Unit) {
-        synchronized(publication) {
-            recover()
-            if (directory(id).isDirectory) thread(id, block)
+    internal fun stageExport(id: String, stage: File) = synchronized(publication) {
+        recover()
+        shared.admin().use { db -> db.transaction {
+            require(db.workspaceIndex().getJSONArray("threads").rows().any {
+                it.getString("id") == id && it.getString("collection") == "history"
+            }) { "Save a conversation before exporting it" }
+            shared.scope(db,id)
+            val (chat, _) = db.readChat(id)
+            if (chat.messages.any { it.status.isActive } || chat.versions.values.any { versions ->
+                versions.others.any { it.status.isActive }
+            }) throw ThreadExportActive()
+            copySidecars(storage.files(db,id),stage)
+            val meta = JSONObject(File(stage,"manifest.json").readText())
+            SQLiteDatabase.openOrCreateDatabase(File(stage,"timeline.db"),null).use { out ->
+                out.setForeignKeyConstraintsEnabled(true)
+                out.transaction {
+                    TimelineSchema.install(out)
+                    out.execSQL("INSERT INTO thread_meta VALUES(?,?)", arrayOf(id,meta.getString("initialSettings")))
+                    out.installChatTables()
+                    out.installCaptureJournal()
+                    copyThreadRows(db,out,fromShared = true)
+                    out.version = 1
+                }
+            }
+        } }
+    }
+
+    internal fun checkImportId(id: String, reserved: Set<String>) = synchronized(publication) {
+        recover()
+        if (id in reserved || shared.contains(id)) throw ThreadIdConflict()
+    }
+
+    internal fun publishImported(stage: File, id: String, reserved: Set<String>,
+        validate: (Conversation) -> Unit): Pair<Conversation,Draft?> = synchronized(publication) {
+        recover()
+        if (id in reserved || shared.contains(id)) throw ThreadIdConflict()
+        val source = ThreadDirectory.read(stage,id)
+        // This random generation remains unreachable if publication is interrupted.
+        val dir = storage.adoptFiles(stage)
+        var stagedState: Pair<Conversation, Draft?>? = null
+        val result = try {
+            shared.admin().use { db -> db.transaction {
+                if (shared.contains(db,id)) throw ThreadIdConflict()
+                storage.register(db,id,dir)
+                shared.scope(db,id)
+                openDb(File(stage,"timeline.db")).use { input ->
+                    source.verifyDatabase(input)
+                    copyThreadRows(input,db,fromShared = false)
+                }
+                val state = db.readChat(id)
+                validate(state.first)
+                val index = db.workspaceIndex()
+                index.getJSONArray("threads").put(JSONObject().put("id",id).put("collection","history"))
+                db.setWorkspaceIndex(index)
+                stagedState = state
+                beforeThreadImportCommit?.invoke()
+                state
+            } }
+        } catch (failure: Throwable) {
+            val committed = try {
+                shared.admin().use { db -> shared.contains(db, id) && storage.files(db, id) == dir }
+            } catch (probe: Exception) {
+                failure.addSuppressed(probe)
+                throw ThreadCommitUncertain(failure).also { publication.uncertain = it }
+            }
+            if (!committed) {
+                dir.deleteRecursively()
+                throw failure
+            }
+            checkNotNull(stagedState)
         }
+        publication.saved = null
+        publication.revision.value++
+        result
     }
 
     private fun SavedWorkspace.threads() = history + listOfNotNull(unsent) + otherUnsent
@@ -276,12 +289,6 @@ internal class ThreadChatStore(val root: File, internal val processId: String = 
     }
 }
 
-private fun atomic(file: File, data: JSONObject) {
-    val tmp = File(file.parentFile, file.name + ".writing")
-    tmp.writeSynced(data.toString().toByteArray(Charsets.UTF_8))
-    Files.move(tmp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-}
-
 internal inline fun <T> SQLiteDatabase.transaction(block: () -> T): T {
     beginTransaction()
     try { return block().also { setTransactionSuccessful() } } finally { endTransaction() }
@@ -294,7 +301,7 @@ private fun SQLiteDatabase.replaceRecord(owner: String, json: JSONObject?) {
     if (json != null) writeJson(owner, json)
 }
 
-private fun SQLiteDatabase.applyDelta(data: JSONObject) = transaction {
+internal fun SQLiteDatabase.applyDelta(data: JSONObject) = transaction {
     data.optString("transaction").takeIf(String::isNotEmpty)?.let {
         replaceRecord("applied", JSONObject().put("transaction", it))
     }
@@ -314,8 +321,7 @@ private fun SQLiteDatabase.applyDelta(data: JSONObject) = transaction {
     }
     data.optJSONArray("forkPrefix")?.let { turns ->
         // This navigation index contains only the new thread's IDs. Copied text is not a dispatch.
-        execSQL("CREATE TABLE IF NOT EXISTS chat_fork_turn(number INTEGER PRIMARY KEY, turn TEXT NOT NULL UNIQUE)")
-        execSQL("CREATE TABLE IF NOT EXISTS chat_fork_source(source TEXT PRIMARY KEY)")
+        installForkIndex()
         for (turn in turns.rows()) {
             reserveForkTurn(turn.getString("turn"))
             for (source in turn.getJSONArray("sources").strings()) execSQL(

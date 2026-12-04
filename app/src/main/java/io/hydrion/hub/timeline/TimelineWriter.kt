@@ -333,7 +333,7 @@ internal class TimelineWriter(private val db: SQLiteDatabase, private val dir: T
         db.execSQL("""INSERT INTO evt(eid, kind, turn, gen, parent, subject, ordinal, observed, origin, clock_run,
             elapsed, source_event, data) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", arrayOf(id, fact.kind.name, turn, gen,
             owner?.id, fact.subject, number, observed, origin.name, run, elapsed, remote, persisted))
-        val seq = db.query("SELECT last_insert_rowid()").use { it.moveToFirst(); it.getLong(0) }
+        val seq = db.query("SELECT seq FROM evt WHERE eid=?", id).use { check(it.moveToFirst()); it.getLong(0) }
         rememberDelivery(id)
         for ((pos, slice) in fact.slices.withIndex()) db.execSQL("INSERT INTO sent_ref VALUES(?,?,?,?,?,?)",
             arrayOf(id, pos, slice.getString("event"), slice.optional("text"), slice.optional("opaque"), slice.optional("asset")))

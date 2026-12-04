@@ -29,18 +29,23 @@ internal class ThreadTurnSnapshot private constructor(
                     connection = db
                     check(db.isReadOnly)
                     dir.verifyDatabase(db)
-                    val latest = db.query("SELECT ifnull(max(seq),0) FROM evt").use { it.moveToFirst(); it.getLong(0) }
-                    val at = readAt ?: latest
-                    require(at in 0..latest) { "Invalid timeline watermark" }
-                    fun edge(order: String) = db.query("SELECT eid FROM evt WHERE kind='TURN' AND seq<=? ORDER BY seq $order LIMIT 1", at)
-                        .use { if (it.moveToFirst()) it.getString(0) else null }
-                    ThreadTurnSnapshot(db, at, edge("ASC"), edge("DESC"))
+                    fromConnection(db, readAt)
                 }
             } catch (error: Throwable) {
                 // Includes cancellation while returning the open handle to the calling dispatcher.
                 withContext(NonCancellable + Dispatchers.IO) { connection?.close() }
                 throw error
             }
+        }
+
+        /** Caller transfers ownership of a connection already scoped to the requested thread. */
+        internal fun fromConnection(db: SQLiteDatabase, readAt: Long?): ThreadTurnSnapshot {
+            val latest = db.query("SELECT ifnull(max(seq),0) FROM evt").use { it.moveToFirst(); it.getLong(0) }
+            val at = readAt ?: latest
+            require(at in 0..latest) { "Invalid timeline watermark" }
+            fun edge(order: String) = db.query("SELECT eid FROM evt WHERE kind='TURN' AND seq<=? ORDER BY seq $order LIMIT 1", at)
+                .use { if (it.moveToFirst()) it.getString(0) else null }
+            return ThreadTurnSnapshot(db, at, edge("ASC"), edge("DESC"))
         }
     }
 

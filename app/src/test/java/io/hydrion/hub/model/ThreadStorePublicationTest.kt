@@ -30,9 +30,9 @@ class ThreadStorePublicationTest {
         }
         assertFalse(root.walk().any { it.isFile && it.name.startsWith("next-") })
         source.prepareReplacement(next).use { it.commit() }
-        assertTrue(File(root,"commit.json").exists())
+        assertTrue(File(root,"$sharedStoreFolder/replacement.json").exists())
         assertEquals(next,ThreadChatStore(root).load())
-        assertFalse(root.walk().any { it.isFile && (it.name.startsWith("next-") || it.name == "commit.json") })
+        assertFalse(root.walk().any { it.isFile && (it.name.startsWith("next-") || it.name == "replacement.json") })
         assertEquals(next,ThreadChatStore(root).load())
     }
 }

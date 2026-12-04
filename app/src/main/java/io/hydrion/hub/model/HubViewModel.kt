@@ -1,6 +1,7 @@
 package io.hydrion.hub.model
 
 import android.app.Application
+import java.io.File
 import io.hydrion.hub.timeline.PlainChatTimeline
 import io.hydrion.hub.ui.messages.MessageStyleStore
 import androidx.lifecycle.AndroidViewModel
@@ -26,7 +27,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+
+internal class MissingThreadAssistant : Exception()
 
 internal enum class WorkspaceLoad { Reading, Ready, Unavailable }
 
@@ -36,10 +40,19 @@ class HubViewModel internal constructor(app: Application, internal val timeline:
 
     private val historyFile = if (timeline != null) HistoryFile(app) else null
     internal val threadStore = if (timeline == null) ThreadChatStore(AppRestoreStore.current(app).threads(app.filesDir)) else null
-    private fun writeHistory(batch: HistoryWrite) = threadStore?.write(batch) ?: requireNotNull(historyFile).write(batch)
+    private val threadDocuments: ThreadDocumentTransfer? by lazy { threadStore?.let { ThreadTransfer(app, it) } }
+    // Guarded by historyLock. A scoped import keeps live generations and their receipt waiters intact.
+    private var earliestMergedWrite = 0L
+    private fun writeHistory(batch: HistoryWrite): Boolean {
+        if (batch.order < earliestMergedWrite) return false
+        return threadStore?.write(batch) ?: requireNotNull(historyFile).write(batch)
+    }
     private val changes = HistoryChanges()
     private val writes = Channel<Pair<Long, HistoryWrite>>(Channel.CONFLATED)
     private val historyLock = Mutex()
+    private var importingThread = false
+    internal var needsThreadReopen = false
+        private set
     @Volatile private var storageEpoch = 0L
     private val load = MutableStateFlow(WorkspaceLoad.Reading)
     internal val workspaceLoad = load.asStateFlow()
@@ -161,10 +174,66 @@ class HubViewModel internal constructor(app: Application, internal val timeline:
         return session.snapshot(includeUnsent = true)
     }
 
+    internal suspend fun exportThread(id: String, file: File) = withContext(Dispatchers.Main.immediate) {
+        val store = requireNotNull(threadStore)
+        initialMediaScan.await()
+        historyLock.withLock {
+            check(loaded && state.value.history.any { it.id == id })
+            val pending = changes.full(session.snapshot())
+            withContext(Dispatchers.IO) {
+                check(store.write(pending))
+                requireNotNull(threadDocuments).export(id, file)
+            }
+        }
+    }
+
+    internal suspend fun importThread(file: File): String = withContext(Dispatchers.Main.immediate) {
+        val store = requireNotNull(threadStore)
+        initialMediaScan.await()
+        historyLock.withLock {
+            check(loaded && !appRestores.pendingRestart())
+            val before = session.snapshot()
+            val reserved = session.editorThreadIds()
+            val pending = changes.full(before)
+            // The already committed thread must enter the session even if the picker leaves composition.
+            importingThread = true
+            try {
+                withContext(NonCancellable) {
+                    val (chat, draft) = withContext(Dispatchers.IO) {
+                        check(store.write(pending))
+                        requireNotNull(threadDocuments).importThread(file, reserved) { staged ->
+                            if (state.value.assistants.none { it.id == staged.assistantId }) throw MissingThreadAssistant()
+                        }
+                    }
+                    session.adoptImportedThread(chat, draft)
+                    // Supersede queued pre-import snapshots, leaving the epoch of unrelated
+                    // sessions intact so a pending tool receipt can retry the merged snapshot.
+                    val merged = changes.full(session.snapshot())
+                    earliestMergedWrite = merged.order
+                    writes.trySend(storageEpoch to merged)
+                    chat.id
+                }
+            } catch (uncertain: ThreadCommitUncertain) {
+                // Do not let a queued snapshot erase a thread whose commit could not be inspected.
+                storageEpoch++
+                needsThreadReopen = true
+                load.value = WorkspaceLoad.Unavailable
+                throw uncertain
+            } finally {
+                importingThread = false
+            }
+        }
+    }
+
     internal fun appBackupSettings() = AppBackupSettings(providers.backupCatalog().portableCatalog(),
         MessageStyleStore.shared(getApplication()).style.value)
 
+    // Application ZIPs carry the conversation projection, not SQLite events or deletion markers.
+    internal val canReplaceFromAppBackup get() = threadStore == null
+    internal fun previousAppBackup() = if (canReplaceFromAppBackup) appRestores.previousBackup else null
+
     internal suspend fun replaceFromAppBackup(preview: InspectedChatArchive) {
+        check(canReplaceFromAppBackup) { "Application ZIP cannot restore this thread timeline" }
         initialMediaScan.await()
         val settings = requireNotNull(preview.settings)
         val before = backupSnapshot()
@@ -180,7 +249,7 @@ class HubViewModel internal constructor(app: Application, internal val timeline:
                 val rollback = backups.export(scratch, before, oldSettings)
                 rollback.inputStream().use { backups.inspect(scratch, it, application = true) }
                 backups.withMedia(preview) { incoming ->
-                    appRestores.prepare(dest, incoming, settings, rollback, sqlite = threadStore != null)
+                    appRestores.prepare(dest, incoming, settings, rollback)
                     withContext(Dispatchers.Main.immediate) {
                         check(backupSnapshot() == before && appBackupSettings() == oldSettings)
                         appRestores.publish(dest)
@@ -268,8 +337,8 @@ class HubViewModel internal constructor(app: Application, internal val timeline:
     internal fun hasDrawerDraft(id: String) = session.hasDraft(id)
     internal fun copyAssistant(id: String, name: String) = loaded && session.copyAssistant(id, name)
     internal fun groupAssistant(id: String, group: String) = loaded && session.groupAssistant(id, group)
-    internal fun canRemoveAssistant(id: String) = loaded && session.canRemoveAssistant(id)
-    internal fun removeEmptyAssistant(id: String) { if (loaded) session.removeEmptyAssistant(id) }
+    internal fun canRemoveAssistant(id: String) = loaded && !importingThread && session.canRemoveAssistant(id)
+    internal fun removeEmptyAssistant(id: String) { if (loaded && !importingThread) session.removeEmptyAssistant(id) }
     internal fun setArchived(id: String, archived: Boolean) { if (loaded) session.setArchived(id, archived) }
     internal fun setPinned(ids: Set<String>, pinned: Boolean) { if (loaded) session.setPinned(ids, pinned) }
     internal fun moveConversations(ids: Set<String>, target: String) { if (loaded) session.moveConversations(ids, target) }

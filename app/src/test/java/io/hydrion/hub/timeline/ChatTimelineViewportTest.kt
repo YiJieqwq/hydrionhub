@@ -309,7 +309,7 @@ class ChatTimelineViewportTest : PlainChatFixture() {
         rail()
         assertEquals("", tag("page-search-editor").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
         tag("context-window").assertDoesNotExist()
-        screen.onNodeWithContentDescription("Thread data management unavailable").assertIsNotEnabled().assertHasNoClickAction()
+        screen.onNodeWithContentDescription("Thread data management").assertIsEnabled().assertHasClickAction()
         frame("parked-7-settled")
         tag("conversation-chip").performClick()
         tag("context-window").assertIsDisplayed()

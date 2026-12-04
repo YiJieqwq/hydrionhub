@@ -17,7 +17,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -89,6 +88,7 @@ internal fun Header(
     onMode: (Mode) -> Unit, onDrawer: () -> Unit, onNew: () -> Unit,
     onRename: () -> Unit, onPin: () -> Unit, onFind: () -> Unit, onDelete: () -> Unit,
     contextWindow: ContextWindowState, page: Int = 0, fraction: Float = page.toFloat(), onPage: (Int) -> Unit = {},
+    onExportThread: (() -> Unit)? = null,
 ) {
     BoxWithConstraints(
         Modifier.fillMaxWidth().testTag("floating-header")
@@ -108,7 +108,7 @@ internal fun Header(
                     }
                 }
                 Spacer(Modifier.width(6.dp))
-                if (right > 0.dp) SwipeHeaderEnd(right, fraction, page, locked, onNew) { onPage(1) }
+                if (right > 0.dp) SwipeHeaderEnd(right, fraction, page, locked, onNew, onExportThread) { onPage(1) }
             }
             if (!locked && fraction < 1f) ModePicker(mode, onMode, Modifier.align(Alignment.Center).alpha(1f - fraction))
         } else if (locked) {
@@ -152,9 +152,11 @@ private fun SwipeHeaderStart(width: Dp, f: Float, page: Int, onDrawer: () -> Uni
 
 @Composable
 private fun SwipeHeaderEnd(width: Dp, f: Float, page: Int, locked: Boolean,
-    onNew: () -> Unit, onTimeline: () -> Unit) {
+    onNew: () -> Unit, onExportThread: (() -> Unit)?, onTimeline: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val unavailable = stringResource(R.string.thread_data_unavailable)
+    val dataLabel = stringResource(R.string.thread_data_manage)
+    val unavailable = stringResource(R.string.thread_export_unavailable)
+    var menu by remember(page) { mutableStateOf(false) }
     val tag = if (page == 0) "header-actions-capsule" else "header-thread-data"
     Surface(Modifier.size(width, ChatHeaderLayout.ActionSize).testTag(tag).headerEdge(colors),
         shape = CircleShape, color = colors.capsuleFill(colors.surfaceContainerHigh), contentColor = headerInk(colors.onSurface)) {
@@ -170,10 +172,17 @@ private fun SwipeHeaderEnd(width: Dp, f: Float, page: Int, locked: Boolean,
                 }
             }
             if (f > 0f) Box(Modifier.align(Alignment.CenterEnd).offset(x = lerp((-18).dp, 0.dp, f))
-                .size(44.dp).alpha(((f - .48f) / .52f).coerceIn(0f, 1f)).then(if (page == 1) Modifier.semantics {
-                    contentDescription = unavailable; disabled()
-                } else Modifier), contentAlignment = Alignment.Center) {
+                .size(44.dp).alpha(((f - .48f) / .52f).coerceIn(0f, 1f)).then(if (page == 1 && f == 1f)
+                    Modifier.clickable(enabled = onExportThread != null, role = Role.Button) { menu = true }
+                        .semantics { contentDescription = dataLabel; if (onExportThread == null) stateDescription = unavailable }
+                    else Modifier), contentAlignment = Alignment.Center) {
                 Icon(painterResource(R.drawable.lucide_hard_drive), null, Modifier.size(21.dp))
+                if (page == 1 && f == 1f && onExportThread != null) {
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.thread_export_current)) },
+                            onClick = { menu = false; onExportThread() })
+                    }
+                }
             }
         }
     }

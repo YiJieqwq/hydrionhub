@@ -1,0 +1,135 @@
+package io.hydrion.hub.model
+
+import io.hydrion.hub.timeline.ContextPart
+import io.hydrion.hub.timeline.InputSlice
+import io.hydrion.hub.timeline.Observation
+import io.hydrion.hub.timeline.Origin
+import io.hydrion.hub.timeline.ThreadTimeline
+import io.hydrion.hub.timeline.TimelineFact as Fact
+import io.hydrion.hub.timeline.TimelineSettings
+import io.hydrion.hub.timeline.digest
+import java.io.File
+import java.util.zip.ZipFile
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+class ThreadPackageTest {
+    @get:Rule val files = TemporaryFolder()
+    private val id = "thread-one"
+    private val secret = "synthetic-private-request-header"
+    private val stage get() = File(files.root, id)
+    private fun event(id: String, fact: Fact) = Observation(id, fact, 17)
+
+    private suspend fun fixture() {
+        val settings = TimelineSettings("assistant", "provider-a", "model-one")
+        ThreadTimeline.create(files.root, id, settings).use { store ->
+            val asset = store.registerAsset("owned asset".byteInputStream())
+            val revised = store.registerSettings(settings.copy(model = "two"))
+            store.append(listOf(event("turn", Fact.Turn), event("generation", Fact.Generation("turn")),
+                event("attempt", Fact.Attempt("generation")), event("request", Fact.Request("generation")),
+                event("input", Fact.Input("generation", "input", false)),
+                event("asset", Fact.Asset("input", asset)),
+                event("instructions", Fact.RequestContext("request", ContextPart.SYSTEM, "fixture")),
+                event("dispatch", Fact.Dispatch("request", "attempt", store.initialSettings, listOf(InputSlice("input", "input")))),
+                event("response", Fact.Response("dispatch", "provider-response")),
+                Observation("artifact", Fact.Opaque("response", "compaction", "opaque".toByteArray(), "prefix"), 19, Origin.PROVIDER),
+                event("product", Fact.CompactionProduced("generation", "input", "response", "artifact")),
+                event("applied", Fact.CompactionApplied("product")),
+                event("cursor", Fact.CursorMoved("generation", "applied")),
+                event("send", Fact.Dispatch("request","attempt",store.initialSettings,
+                    listOf(InputSlice("applied",null),InputSlice("instructions","fixture"),InputSlice("asset",null)),"prefix")),
+                event("updated", Fact.SettingsChanged("turn", revised))))
+        }
+        val row = Message(id = "user", role = Role.User, text = "selected input",
+            parameters = mapOf("headers" to secret, "model" to "model-one"))
+        openDb(File(stage, "timeline.db"), false).use { db -> db.transaction {
+            db.installChatTables()
+            db.writeJson("thread", writeConversation(Conversation(id = id, title = "Synthetic")))
+            db.execSQL("INSERT INTO chat_revision VALUES('user','user',0,0,1,'turn')")
+            db.writeJson("body:user", writeMessage(row))
+        } }
+    }
+
+    @Test fun logicalArchivePreservesActualObservedOpaqueAndSettingsWithoutTransportHeaders() = runBlocking {
+        fixture()
+        val pack = File(files.root, "thread.zip")
+        ThreadPackage.pack(stage, id, pack)
+        ZipFile(pack).use { z ->
+            assertNull(z.getEntry("timeline.db"))
+            val saved = z.getInputStream(z.getEntry("rows/saved_part")).readBytes().decodeToString()
+            assertFalse(saved.contains(secret))
+            assertFalse(saved.contains("headers"))
+        }
+        val restored = File(files.root, "restored")
+        assertEquals(id, ThreadPackage.unpack(pack, restored))
+        ThreadTimeline.open(restored, id).use { t ->
+            val cut = t.watermark()
+            assertEquals("two", t.settingsAt(cut).model)
+            assertEquals("applied", t.context("generation",cut).cursor)
+            assertEquals(digest("opaque".toByteArray()), t.inputs("send",cut)[0].opaqueDigest)
+            assertEquals("fixture", t.inputs("send",cut)[1].text)
+            val asset = t.inputs("send",cut)[2].assetDigest!!
+            assertEquals("owned asset", File(restored, "assets/$asset").readText())
+        }
+        openDb(File(restored,"timeline.db")).use { db ->
+            val message = db.readChat(id).first.messages.single()
+            assertEquals(mapOf("model" to "model-one"), message.parameters)
+        }
+    }
+
+    @Test fun untrustedRowsMustRebuildCleanlyEvenWhenTheSenderRecomputesChecksums() = runBlocking {
+        fixture()
+        val archive = File(files.root,"valid.zip")
+        ThreadPackage.pack(stage, id, archive)
+        val broken = File(files.root,"bad.zip")
+        fun mutate(change: (MutableMap<String,ByteArray>) -> Unit) {
+            val data = ZipFile(archive).use { z -> z.entries().asSequence().associate { entry ->
+                entry.name to z.getInputStream(entry).use { it.readBytes() }
+            }.toMutableMap() }
+            val header = JSONObject(data.remove("manifest.json")!!.decodeToString())
+            change(data)
+            val sums = JSONObject().also { m -> data.forEach { (k,v) -> m.put(k,digest(v)) } }
+            data["manifest.json"] = header.put("sha256",sums).toString().toByteArray()
+            ZipOutputStream(broken.outputStream()).use { output ->
+                data.forEach { (name,bytes) -> output.putNextEntry(ZipEntry(name)); output.write(bytes); output.closeEntry() }
+            }
+            val privateStage = File(files.root,"never-published")
+            assertThrows(Exception::class.java) { ThreadPackage.unpack(broken, privateStage) }
+            assertFalse(privateStage.exists())
+        }
+        mutate { rows -> rows["rows/evt"] = rows.getValue("rows/evt").copyOf(10) }
+        mutate { rows -> rows["timeline.db"] = "not a supplied database".toByteArray() }
+        mutate { rows -> rows["../unexpected"] = byteArrayOf(1) }
+        mutate { rows -> rows.remove(rows.keys.single { it.startsWith("assets/") }) }
+        mutate { rows -> rows["rows/provider_body"] = byteArrayOf(0) }
+    }
+    @Test fun settingsAndNestedMetadataHaveExplicitFieldAndDuplicateChecks() = runBlocking {
+        assertThrows(IllegalArgumentException::class.java) {
+            packageJson("""{"outer":{"field":1,"field":2}}""".toByteArray())
+        }
+        fixture()
+        openDb(File(stage, "timeline.db"), false).use { db ->
+            val extra = JSONObject().put("assistant","valid").put("headers",JSONObject().put("private","sentinel")).toString().toByteArray()
+            val hash = digest(extra)
+            File(stage, "settings/$hash.json").writeBytes(extra)
+            db.execSQL("UPDATE evt SET data=? WHERE eid='updated'", arrayOf(JSONObject().put("revision",hash).toString()))
+        }
+        val archive = File(files.root,"unpublished.zip")
+        assertThrows(IllegalArgumentException::class.java) { ThreadPackage.pack(stage,id,archive) }
+        assertFalse(archive.exists())
+    }
+
+}

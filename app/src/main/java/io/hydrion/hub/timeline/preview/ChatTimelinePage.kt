@@ -13,7 +13,6 @@ import io.hydrion.hub.ui.messages.ReplyBlock
 import io.hydrion.hub.ui.messages.replyPlainText
 import io.hydrion.hub.ui.messages.replyBlocks
 import io.hydrion.hub.ui.messages.toolSlots
-import java.nio.file.Files
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -41,9 +40,8 @@ private fun <T> around(anchorAndEarlier: List<T>, successors: List<T>, limit: In
 internal suspend fun ThreadChatStore.page(thread: String, at: Long?, before: Long, resources: Resources,
     zone: ZoneId, limit: Int = 24, move: TurnWindow = TurnWindow.Before(before)): RecordedPage = withContext(Dispatchers.IO) {
     require(limit in 1..128)
-    val folder = directory(thread)
-    if (Files.notExists(folder.toPath())) return@withContext RecordedPage(0, null, null, emptyList())
-    ThreadTurnSnapshot.open(folder, thread, at).use { reader ->
+    val snapshot = snapshot(thread, at) ?: return@withContext RecordedPage(0, null, null, emptyList())
+    snapshot.use { reader ->
         if (reader.readConnection.hasForkIndex()) return@use reader.forkPage(limit, resources, zone, move)
         val heads = when (move) {
             is TurnWindow.Before -> reader.older(move.cursor, limit)

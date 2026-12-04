@@ -58,7 +58,7 @@ private val wireModelId = Regex("""[\p{L}\p{N}@_][\p{L}\p{M}\p{N} ._+@:/-]{0,511
 internal fun String.isPortableChatModelId(): Boolean =
     length in 1..512 && last() != ' ' && "//" !in this && wireModelId.matches(this) && ToolRecordText().display(this) == this
 
-private fun portableChatParameters(value: (String) -> String?): Map<String, String> = buildMap {
+internal fun portableChatParameters(value: (String) -> String?): Map<String, String> = buildMap {
     value(CHAT_PROTOCOL_PARAMETER)?.takeIf { name -> ChatProtocol.entries.any { it.name == name } }
         ?.let { put(CHAT_PROTOCOL_PARAMETER, it) }
     value("model")?.takeIf(String::isPortableChatModelId)?.let { put("model", it) }

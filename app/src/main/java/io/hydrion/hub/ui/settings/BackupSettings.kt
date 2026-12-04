@@ -126,6 +126,10 @@ internal fun BackupSettings(vm: HubViewModel, onBack: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Header(stringResource(R.string.app_backup_page), onBack)
         val available = !busy && !choosing && staging == null && documentSource == null
+        if (vm.threadStore != null) {
+            Text(stringResource(R.string.thread_transfer_scope))
+            ThreadImportButton(vm, enabled = available && !pendingRestart)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(application, { application = true; info = 0; absent = emptySet() },
                 label = { Text(stringResource(R.string.app_backup_label)) }, enabled = available)
@@ -133,6 +137,7 @@ internal fun BackupSettings(vm: HubViewModel, onBack: () -> Unit) {
                 label = { Text(stringResource(R.string.backup_chat_label)) }, enabled = available)
         }
         Text(stringResource(if (application) R.string.app_backup_scope else R.string.backup_scope))
+        if (application && !vm.canReplaceFromAppBackup) Text(stringResource(R.string.app_backup_sqlite_scope))
         if (application && pendingRestart) {
             Text(stringResource(R.string.app_backup_pending))
             TextButton(enabled = available, onClick = { task {
@@ -152,7 +157,7 @@ internal fun BackupSettings(vm: HubViewModel, onBack: () -> Unit) {
         }) {
             Text(stringResource(R.string.backup_preview))
         }
-        if (application && !pendingRestart) vm.appRestores.previousBackup?.let { prior ->
+        if (application && !pendingRestart) vm.previousAppBackup()?.let { prior ->
             TextButton(enabled = available, onClick = { task {
                 stage { dir -> inspected = withContext(Dispatchers.IO) { prior.inputStream().use { store.inspect(dir, it, true) } } }
             } }) { Text(stringResource(R.string.app_backup_previous)) }
@@ -164,8 +169,10 @@ internal fun BackupSettings(vm: HubViewModel, onBack: () -> Unit) {
                     candidate.workspace.assistants.size, settings.catalog.providers.size, candidate.blobs.size))
                 val missing = remember(candidate) { candidate.missingModelReferences() }
                 if (missing > 0) Text(stringResource(R.string.app_backup_missing_models, missing))
-                Text(stringResource(R.string.app_backup_impact))
-                Button(enabled = !busy, onClick = { confirmReplace = true }) { Text(stringResource(R.string.app_backup_restore)) }
+                if (vm.canReplaceFromAppBackup) {
+                    Text(stringResource(R.string.app_backup_impact))
+                    Button(enabled = !busy, onClick = { confirmReplace = true }) { Text(stringResource(R.string.app_backup_restore)) }
+                }
                 TextButton(enabled = !busy, onClick = ::clear) { Text(stringResource(android.R.string.cancel)) }
             } else {
                 ChatBackupPreview(candidate, busy, onImport = { task {
@@ -182,7 +189,7 @@ internal fun BackupSettings(vm: HubViewModel, onBack: () -> Unit) {
         if (info != 0) Text(stringResource(info))
         if (absent.isNotEmpty()) Text(stringResource(R.string.backup_missing, absent.joinToString("\n")))
     }
-    if (confirmReplace) AlertDialog(onDismissRequest = { confirmReplace = false },
+    if (confirmReplace && vm.canReplaceFromAppBackup) AlertDialog(onDismissRequest = { confirmReplace = false },
         title = { Text(stringResource(R.string.app_backup_restore)) }, text = { Text(stringResource(R.string.app_backup_impact)) },
         confirmButton = { TextButton(onClick = {
             confirmReplace = false

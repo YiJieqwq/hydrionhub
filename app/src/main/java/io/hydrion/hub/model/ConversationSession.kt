@@ -78,14 +78,14 @@ internal class ConversationSession(
 
     private var restoredUnsentId: String? = null
 
+    private fun stoppedHistory(item: Conversation) = item.copy(messages = item.messages.map { message ->
+        if (message.status.isActive) message.endUnanswered(Generation.Stopped) else message
+    })
+
     fun restore(saved: SavedWorkspace) {
         // A fast first send can complete before disk I/O returns.
         val liveIds = screen.history.mapTo(mutableSetOf()) { it.id }
-        val restored = saved.history.filterNot { it.id in liveIds }.map { item ->
-            item.copy(messages = item.messages.map { message ->
-                if (message.status.isActive) message.endUnanswered(Generation.Stopped) else message
-            })
-        }
+        val restored = saved.history.filterNot { it.id in liveIds }.map(::stoppedHistory)
         saved.drafts.forEach { (id, draft) -> drafts.putIfAbsent(id, draft) }
         val untouched = liveIds.isEmpty() && restoredUnsentId == null && !screen.modeLocked && screen.draft == Draft() &&
             screen.current.mode == Mode.Chat && !screen.current.hasToolPanelSettings
@@ -125,6 +125,16 @@ internal class ConversationSession(
             .associate { it.assistantId to it.id } else emptyMap()
         return SavedWorkspace(history, savedDrafts, pending.find { it.assistantId == owner }, screen.assistants,
             owner, pending.filter { it.assistantId != owner }.sortedBy { it.assistantId }, resume)
+    }
+
+    /** Even an empty parked editor still owns its identity until the session discards it. */
+    fun editorThreadIds(): Set<String> = parked.values.mapTo(mutableSetOf(screen.current.id)) { it.id }
+
+    /** Merge one published history thread into the live projection without replacing the active editor or generation. */
+    fun adoptImportedThread(chat: Conversation, draft: Draft?) {
+        val item = stoppedHistory(chat)
+        if (draft != null) drafts[item.id] = draft
+        mutable.value = screen.copy(history = (screen.history + item).sortedByDescending { it.updatedAt })
     }
 
     /** Apply a verified local import/undo while keeping an existing open thread selected. */

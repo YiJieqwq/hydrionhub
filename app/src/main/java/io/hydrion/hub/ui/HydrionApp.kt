@@ -88,6 +88,7 @@ import io.hydrion.hub.ui.theme.HydrionTheme
 import io.hydrion.hub.ui.theme.HubStyle
 import io.hydrion.hub.ui.theme.ProviderTheme
 import io.hydrion.hub.ui.theme.forChatText
+import io.hydrion.hub.ui.settings.rememberThreadExport
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -126,11 +127,18 @@ private fun Workspace(vm: HubViewModel) {
     val load by vm.workspaceLoad.collectAsStateWithLifecycle()
     // Do not expose a temporary default chat while the previous assistant is being restored.
     if (load == WorkspaceLoad.Reading) return
+    if (load == WorkspaceLoad.Unavailable && vm.needsThreadReopen) {
+        Box(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text(stringResource(R.string.thread_commit_uncertain))
+        }
+        return
+    }
     // Keep drawer motion in the workspace when the conversation's keyed content is replaced.
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val drawerScope = rememberCoroutineScope()
     val catalog by providers.catalog.collectAsStateWithLifecycle()
     val current = state.current
+    val exportThread = rememberThreadExport(vm)
     val contextWindow = remember(current.id, current.mode) { ContextWindowState() }
     val pager = key(current.id) { rememberPagerState { if (current.mode == Mode.Chat) 2 else 1 } }
     val swipeOwner = remember(pager) { ChatSwipeOwner(pager) }
@@ -406,6 +414,8 @@ private fun Workspace(vm: HubViewModel) {
                                         contextUsage = reading, contextWindow = contextWindow, page = pager.settledPage,
                                         fraction = pager.chromeFraction,
                                         onPage = { openThreadPage(it) },
+                                        onExportThread = if (vm.threadStore != null && load == WorkspaceLoad.Ready &&
+                                            state.history.any { it.id == current.id }) ({ exportThread(current.id) }) else null,
                                         environmentName = environmentName,
                                         onMode = vm::setMode, onNew = ::newChat,
                                         onDrawer = { focus.clearFocus(); drawerScope.launch { drawer.open() } },

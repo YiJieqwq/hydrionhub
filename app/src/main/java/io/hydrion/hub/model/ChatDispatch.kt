@@ -59,7 +59,7 @@ internal val chatProcessClock = newId()
 private fun elapsed() = android.os.SystemClock.elapsedRealtime()
 
 internal fun SQLiteDatabase.hasForkIndex(): Boolean =
-    query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_fork_turn'").use { it.moveToFirst() }
+    hasSharedForkIndex() ?: query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_fork_turn'").use { it.moveToFirst() }
 
 internal fun SQLiteDatabase.reserveForkTurn(turn: String): Long {
     execSQL("INSERT OR IGNORE INTO chat_fork_turn(turn) VALUES(?)", arrayOf(turn))

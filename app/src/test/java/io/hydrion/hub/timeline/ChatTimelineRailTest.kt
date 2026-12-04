@@ -2,10 +2,14 @@ package io.hydrion.hub.timeline
 
 import android.os.Looper
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import io.hydrion.hub.R
 import io.hydrion.hub.timeline.preview.RecordedRailIndex
+import io.hydrion.hub.timeline.preview.TurnWindow
+import io.hydrion.hub.timeline.preview.page
 import io.hydrion.hub.model.*
 import io.hydrion.hub.ui.openConversationTimeline
 import java.time.Instant
@@ -43,18 +47,39 @@ class ChatTimelineRailTest : PlainChatFixture() {
             }
         }
         for (source in listOf(chat, fork)) runBlocking {
-            val at = ThreadTurnSnapshot.open(store.directory(source.id), source.id).use { it.at }
+            val at = requireNotNull(store.snapshot(source.id)).use { it.at }
             val boundaries = RecordedRailIndex(store, source.id).landmarks(at, listOf(1L, count.toLong()))
             assertEquals(listOf(source.messages.first().chatTurnId(), source.messages[source.messages.size - 2].chatTurnId()),
                 boundaries.map { it.point.id })
             assertEquals(listOf(source.id == chat.id, false), boundaries.map { it.complete })
+            val start = System.nanoTime()
+            val first = boundaries.first().point.id
+            val window = store.page(source.id, at, Long.MAX_VALUE, app.resources, ZoneId.systemDefault(),
+                move = TurnWindow.Around(first))
+            assertEquals(first, window.cards.first().turn.id)
+            assertEquals(24, window.cards.size)
+            println("Rail first-window projection: fork=${source.id == fork.id}, cards=${window.cards.size}, " +
+                "elapsedMs=${(System.nanoTime() - start) / 1_000_000}")
         }
         val vm = attach(app, null, ResponsesTransport { error("Navigation opened a transport") })
         fun tag(id: String) = screen.onNodeWithTag(id, true)
         fun awaitTag(id: String) {
-            screen.waitUntil(12_000) {
-                shadowOf(Looper.getMainLooper()).idle()
-                screen.onAllNodesWithTag(id, true).fetchSemanticsNodes().isNotEmpty()
+            try {
+                screen.waitUntil(12_000) {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    screen.onAllNodesWithTag(id, true).fetchSemanticsNodes().isNotEmpty()
+                }
+            } catch (timeout: ComposeTimeoutException) {
+                // Keep the report limited to synthetic fixture ordinals and UI state.
+                val tags = screen.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.TestTag), true)
+                    .fetchSemanticsNodes().mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }.toSet()
+                val ordinals = listOf(chat, fork).map { source -> source.messages.chunked(2).mapIndexedNotNull { n, pair ->
+                    n.takeIf { "preview-card:" + pair.first().chatTurnId() in tags }
+                } }
+                val failed = screen.onAllNodesWithText(app.getString(R.string.recorded_unavailable), useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+                throw AssertionError("Visible rail card indices=$ordinals, error=$failed, held=" +
+                    ("timeline-full-rail" in tags) + ", localRail=" + ("timeline-rail" in tags), timeout)
             }
             tag(id).assertIsDisplayed()
         }

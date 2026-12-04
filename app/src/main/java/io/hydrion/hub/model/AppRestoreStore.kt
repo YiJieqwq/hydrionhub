@@ -34,12 +34,8 @@ internal class AppRestoreStore(private val root: File, private val switchPointer
         return Files.createTempDirectory(root.toPath(), "stage-").toFile()
     }
 
-    fun prepare(stage: File, state: SavedWorkspace, settings: AppBackupSettings, rollback: File, sqlite: Boolean = false) {
-        if (sqlite) {
-            val store = ThreadChatStore(File(stage, "threads"))
-            store.write(HistoryChanges().full(state))
-            check(store.load() == state)
-        } else File(stage, "conversation-history-v1.json").writeSynced(encodeWorkspace(state).toString().toByteArray())
+    fun prepare(stage: File, state: SavedWorkspace, settings: AppBackupSettings, rollback: File) {
+        File(stage, "conversation-history-v1.json").writeSynced(encodeWorkspace(state).toString().toByteArray())
         File(stage, "settings.json").writeSynced(settings.encode().toString().toByteArray())
         rollback.inputStream().use { input -> File(stage, "previous.zip").outputStream().use { out ->
             input.copyTo(out); out.fd.sync()

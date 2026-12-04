@@ -19,11 +19,11 @@ internal data class RailPoint(val number: Long, val id: String, val time: Long?)
 // seeks its private ordinal index and skips retired copies. Neither path walks OFFSET rows.
 internal class RecordedRailIndex(private val store: ThreadChatStore, private val thread: String) {
     suspend fun point(at: Long, number: Long): RailPoint? = withContext(Dispatchers.IO) {
-        ThreadTurnSnapshot.open(store.directory(thread), thread, at).use { it.readRailPoints(listOf(number)).singleOrNull() }
+        store.snapshot(thread, at)?.use { it.readRailPoints(listOf(number)).singleOrNull() }
     }
 
     suspend fun landmarks(at: Long, numbers: List<Long>): List<RailLandmark> = withContext(Dispatchers.IO) {
-        ThreadTurnSnapshot.open(store.directory(thread), thread, at).use { snapshot ->
+        store.snapshot(thread, at)?.use { snapshot ->
             snapshot.readRailPoints(numbers).map { point ->
                 ensureActive()
                 // An undispatched fork copy has no local terminal. Only the selected, published
@@ -37,7 +37,7 @@ internal class RecordedRailIndex(private val store: ThreadChatStore, private val
                 }
                 RailLandmark(point, complete)
             }
-        }
+        }.orEmpty()
     }
 }
 

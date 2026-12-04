@@ -325,8 +325,12 @@ class NormalThreadChatTest : PlainChatFixture() {
             idleUntil { started.count == 0L }
             val sentSource = vm.state.value.current.messages.first().sourceId
             val killed = File(app.cacheDir, "cold-" + newId()).apply { check(mkdir()) }
-            File(store.root, "index.json").copyTo(File(killed, "index.json"))
-            crashImage(store.directory(thread), File(killed, store.directory(thread).name))
+            val original = File(store.root, sharedStoreFolder)
+            val copy = File(killed, sharedStoreFolder).apply { check(mkdir()) }
+            check(File(original, "files").copyRecursively(File(copy, "files")))
+            android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(File(original, "threads.sqlite"), null).use {
+                it.execSQL("VACUUM INTO ?", arrayOf(File(copy, "threads.sqlite").absolutePath))
+            }
             val restart = ThreadChatStore(killed, "different-fixture-process")
             repeat(2) {
                 val disk = restart.load().history.single()

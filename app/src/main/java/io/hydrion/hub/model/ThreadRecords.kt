@@ -38,3 +38,21 @@ internal fun SQLiteDatabase.readOptionalJson(owner: String): JSONObject? =
     }
 
 internal fun SQLiteDatabase.readJson(owner: String) = requireNotNull(readOptionalJson(owner)) { "Missing stored record" }
+
+internal fun SQLiteDatabase.installChatTables() {
+    installParts()
+    execSQL("""CREATE TABLE IF NOT EXISTS chat_revision(source TEXT PRIMARY KEY, slot TEXT NOT NULL,
+        position INTEGER NOT NULL, version INTEGER NOT NULL, selected INTEGER NOT NULL, turn_id TEXT NOT NULL)""")
+    execSQL("CREATE INDEX IF NOT EXISTS chat_layout ON chat_revision(position,version)")
+    execSQL("CREATE INDEX IF NOT EXISTS chat_turn ON chat_revision(turn_id,position,version)")
+    execSQL("""CREATE TABLE IF NOT EXISTS chat_source(source TEXT PRIMARY KEY, event TEXT UNIQUE NOT NULL REFERENCES evt(eid),
+        deleted INTEGER NOT NULL DEFAULT 0)""")
+    execSQL("""CREATE TABLE IF NOT EXISTS chat_input_ref(request TEXT NOT NULL REFERENCES evt(eid),
+        position INTEGER NOT NULL, source TEXT NOT NULL REFERENCES chat_source(source), PRIMARY KEY(request,position))""")
+}
+
+internal fun SQLiteDatabase.installForkIndex() {
+    if (enableSharedForkIndex()) return
+    execSQL("CREATE TABLE IF NOT EXISTS chat_fork_turn(number INTEGER PRIMARY KEY, turn TEXT NOT NULL UNIQUE)")
+    execSQL("CREATE TABLE IF NOT EXISTS chat_fork_source(source TEXT PRIMARY KEY)")
+}
