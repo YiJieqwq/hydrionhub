@@ -8,6 +8,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** One locally observed generation outcome. The request IDs were reserved by this exact dispatch. */
@@ -77,16 +78,47 @@ internal class ChatDispatch(private val store: ThreadChatStore, private val thre
         return key
     }
 
-    suspend fun written(request: String) = withContext(Dispatchers.IO + NonCancellable) {
-        store.finishIfPresent(thread) { db -> db.execSQL("""UPDATE evt SET data=? WHERE eid=? AND kind='REQUEST'
-            AND parent=? AND gen=parent AND clock_run=?""",
-            arrayOf(JSONObject().put("delivery","written").toString(), request, "source:" + reply.sourceId, store.processId)) }
+    suspend fun written(request: String, resultSlots: Set<Int> = emptySet()) = withContext(Dispatchers.IO + NonCancellable) {
+        require(resultSlots.all { it >= 0 })
+        if (!synchronized(this@ChatDispatch) { request in requests }) return@withContext
+        store.finishIfPresent(thread) { db ->
+            val prior = db.query("""SELECT data FROM evt WHERE eid=? AND kind='REQUEST'
+                AND parent=? AND gen=parent AND clock_run=?""", request, "source:" + reply.sourceId, store.processId).use {
+                if (it.moveToFirst()) JSONObject(it.getString(0)) else null
+            }
+            // The first observed write seals this request, including a write with no tool outputs.
+            if (prior?.optString("delivery") != "unconfirmed") return@finishIfPresent
+            prior.put("delivery", "written")
+            db.execSQL("UPDATE evt SET data=? WHERE eid=?", arrayOf(prior.toString(), request))
+            if (resultSlots.isNotEmpty()) {
+                val payload = JSONObject().put(TOOL_RESULT_SLOTS, JSONArray(resultSlots.sorted()))
+                db.execSQL("""INSERT INTO evt(eid,kind,turn,gen,parent,observed,origin,data,clock_run,elapsed)
+                    SELECT ?, 'TOOL_RESULTS_WRITTEN', turn, gen, eid, ?, 'CLIENT', ?, clock_run, ?
+                    FROM evt WHERE eid=?""", arrayOf<Any>("tool-results-written:$request", System.currentTimeMillis(),
+                    payload.toString(), elapsed(), request))
+            }
+        }
     }
 
     suspend fun finish(outcome: Outcome?) {
         val end = outcome?.let { seal(it, forHistory = false) } ?: return
         withContext(NonCancellable + Dispatchers.IO) {
             store.finishIfPresent(thread, end::write)
+        }
+    }
+}
+
+/** Only revision-local slot numbers are portable. The call ID and wire answer stay in memory. */
+internal const val TOOL_RESULT_SLOTS = "toolResultSlots"
+
+internal fun JSONObject.writtenToolSlots(): Set<Int> {
+    val slots = getJSONArray(TOOL_RESULT_SLOTS)
+    require(slots.length() > 0)
+    return buildSet {
+        for (index in 0 until slots.length()) {
+            val value = slots.get(index)
+            val slot = (value as? Number)?.toString()?.toIntOrNull()
+            require(slot != null && slot >= 0 && add(slot)) { "Invalid tool result slot" }
         }
     }
 }

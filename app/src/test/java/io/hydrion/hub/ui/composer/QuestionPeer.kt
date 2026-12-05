@@ -9,7 +9,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** A byte-level HTTP fixture behind both production SSE readers. Both peers deliberately reuse the same call id. */
-internal class QuestionPeer(private val receipt: (Exchange) -> JSONObject? = { null }) {
+internal class QuestionPeer(
+    private val secondResponsesCallId: String? = null,
+    private val receipt: (Exchange) -> JSONObject? = { null },
+) {
     data class Exchange(val host: String, val prompt: String, val body: JSONObject, val answer: JSONObject?)
     val sent = CopyOnWriteArrayList<Exchange>()
     val transport = ResponsesTransport { url ->
@@ -55,19 +58,23 @@ internal class QuestionPeer(private val receipt: (Exchange) -> JSONObject? = { n
             return thought + delta(JSONObject().put("tool_calls", JSONArray().put(head))) +
                 delta(JSONObject().put("tool_calls", JSONArray().put(tail)), "tool_calls") + end
         }
-        val item = if (answer == null) JSONObject().put("type", "function_call").put("id", "function-item")
-            .put("name", ASK_USER).put("call_id", "shared-call").put("arguments", arguments)
+        val secondQuestion = secondResponsesCallId != null && items.count { it.optString("type") == "function_call_output" } == 1
+        val asking = answer == null || secondQuestion
+        val item = if (asking) JSONObject().put("type", "function_call").put("id", if (secondQuestion) "second-item" else "function-item")
+            .put("name", ASK_USER).put("call_id", if (secondQuestion) secondResponsesCallId else "shared-call").put("arguments", arguments)
         else JSONObject().put("type", "message").put("role", "assistant")
             .put("content", JSONArray().put(JSONObject().put("type", "output_text").put("text", text)))
         val output = JSONArray()
-        if (answer != null) output.put(JSONObject().put("type", "reasoning").put("summary",
+        if (!asking) output.put(JSONObject().put("type", "reasoning").put("summary",
             JSONArray().put(JSONObject().put("type", "summary_text").put("text", "After"))))
         output.put(item)
         if (prompt == "Chat A" && answer == null) {
             for (note in listOf("Labels", "Shades")) output.put(JSONObject().put("type", "reasoning").put("summary",
                 JSONArray().put(JSONObject().put("type", "summary_text").put("text", note))))
         }
-        return frame(JSONObject().put("type", "response.completed").put("response",
+        val proposal = if (secondResponsesCallId != null && asking) frame(JSONObject().put("type", "response.output_item.added")
+            .put("output_index", 0).put("item", item)) else ""
+        return proposal.repeat(2) + frame(JSONObject().put("type", "response.completed").put("response",
             JSONObject().put("status", "completed").put("output", output).put("usage", usage)))
     }
 }

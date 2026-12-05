@@ -62,7 +62,13 @@ internal class ResponsesTransport(
                     ensureActive()
                     it.write(bytes)
                 }
-                if (requestId != null) dispatch.written(requestId)
+                if (requestId != null) {
+                    // Observe the bytes just written; provider acknowledgement comes later.
+                    val slots = prepared.questions?.takeIf { it.hasSubmittedAnswers }?.matchingResultSlots(
+                        JSONObject(bytes.toString(Charsets.UTF_8)), protocol == "Chat Completions"
+                    ).orEmpty()
+                    dispatch.written(requestId, slots)
+                }
                 timeline?.dispatched(prepared.body)
                 ensureActive()
                 val status = connection.responseCode

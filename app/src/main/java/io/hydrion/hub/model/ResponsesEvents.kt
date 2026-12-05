@@ -90,9 +90,15 @@ internal class ResponsesEventAccumulator(request: Message, privacy: ToolRecordTe
                 "error" -> return ResponsesUpdate(failure = IOException(
                     responseProblem("响应失败", event.optJSONObject("error") ?: event, "message")
                 ))
-                else -> if (parts.update(type, event)) {
-                    message = parts.applyTo(message)
-                    if (message != before) return ResponsesUpdate(message)
+                else -> {
+                    if (questions != null && (type == "response.output_item.added" || type == "response.output_item.done")) {
+                        val item = event.optJSONObject("item")
+                        if (item?.opt("type") == "function_call") (item.opt("call_id") as? String)?.let(questions::checkCallId)
+                    }
+                    if (parts.update(type, event)) {
+                        message = parts.applyTo(message)
+                        if (message != before) return ResponsesUpdate(message)
+                    }
                 }
             }
         } catch (_: JSONException) {

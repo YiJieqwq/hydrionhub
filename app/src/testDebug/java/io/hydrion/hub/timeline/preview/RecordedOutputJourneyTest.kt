@@ -143,6 +143,7 @@ class RecordedOutputJourneyTest : PlainChatFixture() {
             until { visible("stdout · Output truncated") }
             until { visible("stdout · Sample ready") }
             assertEquals(3, bodies.size)
+            crashImage(File(root, first.id), File(image, first.id))
             crashImage(File(root, held.id), File(image, held.id))
             screen.runOnIdle { owner.viewModelStore.clear() }
 
@@ -161,6 +162,19 @@ class RecordedOutputJourneyTest : PlainChatFixture() {
             assertFalse(visible("stdout · Sample ready"))
             checkDatabase(File(image, held.id))
             runBlocking {
+                // Both snapshots use the same mock producer. Only the first reached its confirmed result.
+                val completed = recovered.readPage(first.id, null, Long.MAX_VALUE, app.resources, java.time.ZoneOffset.UTC)
+                val finishedTool = completed.cards.single().labels.lines.mapNotNull { it.call }.single()
+                assertEquals(final.getString("output"), finishedTool.displayJson)
+                assertTrue(finishedTool.delivered)
+                assertFalse(finishedTool.partial)
+                assertEquals(listOf(1L, 2L, 3L, 4L, 5L), finishedTool.output.map { it.number })
+                assertEquals("Sample ready", finishedTool.output.last().text)
+                val crashed = recovered.readPage(held.id, null, Long.MAX_VALUE, app.resources, java.time.ZoneOffset.UTC)
+                val partialTool = crashed.cards.single().labels.lines.mapNotNull { it.call }.single()
+                assertNull(partialTool.displayJson)
+                assertFalse(partialTool.delivered)
+                assertTrue(partialTool.partial)
                 ThreadTimeline.open(File(image, held.id), held.id).use { db ->
                     val at = db.watermark()
                     val facts = db.events(turn, at)

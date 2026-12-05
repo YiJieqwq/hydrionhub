@@ -127,6 +127,52 @@ class ThreadDispatchTerminalTest {
         assertEquals(3, eventCount(store, "REQUEST"))
     }
 
+    @Test fun requestWritesSealTheirOwnResultSlotsEvenWhenCallbacksRepeatOrArriveLate() = runBlocking {
+        val store = ThreadChatStore(temp.newFolder(), "recording")
+        val answer = reply("selected", Generation.Generating, listOf(
+            ReplyToolCall(ASK_USER, ToolCallState.Completed, slot = 0, delivery = ToolResultDelivery.Unconfirmed)))
+        save(store, answer, emptyList())
+        val owner = dispatch(store, answer)
+        val emptyRequest = owner.beforeWrite()
+        owner.written(emptyRequest)
+        owner.written(emptyRequest, setOf(0))
+        val followA = owner.beforeWrite()
+        owner.written(followA, setOf(0))
+        val followB = owner.beforeWrite()
+        val foreign = dispatch(store, answer)
+        foreign.written(followB, setOf(9))
+        fun records() = store.database(thread).use { db ->
+            db.query("SELECT eid,data FROM evt WHERE kind='REQUEST' ORDER BY seq").use { rows ->
+                buildMap { while (rows.moveToNext()) put(rows.getString(0), JSONObject(rows.getString(1))) }
+            }
+        }
+        assertEquals("unconfirmed", records().getValue(followB).getString("delivery"))
+        store.database(thread).use { it.execSQL("""CREATE TRIGGER hub.reject_fixture_receipt BEFORE INSERT ON s_evt
+            WHEN NEW.kind='TOOL_RESULTS_WRITTEN' BEGIN SELECT RAISE(ABORT,'Fixture receipt failure'); END""") }
+        try {
+            assertThrows(android.database.sqlite.SQLiteException::class.java) {
+                runBlocking { owner.written(followB, setOf(0)) }
+            }
+            assertEquals("unconfirmed", records().getValue(followB).getString("delivery"))
+            assertEquals(1, eventCount(store, "TOOL_RESULTS_WRITTEN"))
+        } finally {
+            store.database(thread).use { it.execSQL("DROP TRIGGER hub.reject_fixture_receipt") }
+        }
+        owner.written(followB, setOf(0))
+        owner.close()
+        owner.written(followB)
+        owner.written(followA, setOf(9))
+        val rows = records()
+        assertEquals(3, rows.size)
+        assertTrue(rows.values.all { it.getString("delivery") == "written" && !it.has(TOOL_RESULT_SLOTS) })
+        store.database(thread).use { db ->
+            val written = db.query("SELECT parent,data FROM evt WHERE kind='TOOL_RESULTS_WRITTEN' ORDER BY seq").use { cursor ->
+                buildList { while (cursor.moveToNext()) add(cursor.getString(0) to JSONObject(cursor.getString(1)).writtenToolSlots()) }
+            }
+            assertEquals(listOf(followA to setOf(0), followB to setOf(0)), written)
+        }
+    }
+
     @Test fun cancellingAnUnsentRevisionCreatesNoTimelineFacts() = runBlocking {
         val root = temp.newFolder()
         val store = ThreadChatStore(root, "before-dispatch")

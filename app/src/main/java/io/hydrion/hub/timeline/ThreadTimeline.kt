@@ -207,7 +207,7 @@ internal class ThreadTimeline private constructor(
                 run.head.id, afterNumber, at, limit).use { rows -> rows.mapRows(::readChunk) }
             val final = db.query("""SELECT data FROM evt WHERE kind='TOOL_RESULT' AND parent=? AND subject='confirmed'
                 AND seq<=? LIMIT 1""", run.head.id, at).use { if (it.moveToFirst()) JSONObject(it.getString(0)) else null }
-            RecordedToolOutput(chunks, final?.getString("outcome")?.let(ToolOutcome::valueOf) ?: ToolOutcome.UNKNOWN,
+            recordedToolOutput(chunks, final?.getString("outcome")?.let(ToolOutcome::valueOf),
                 final?.optional("text") != null)
         }
 

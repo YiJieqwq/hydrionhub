@@ -1,9 +1,6 @@
 package io.hydrion.hub.timeline
 
 internal enum class ItemType { TEXT, REASONING, FUNCTION, OTHER }
-internal enum class OutputDisplay { TEXT, REDACTED, TRUNCATED }
-internal enum class OutputChannel { STDOUT, STDERR }
-internal enum class ToolOutcome { SUCCEEDED, FAILED, UNKNOWN }
 
 internal data class Observation(
     val id: String,
@@ -88,6 +85,3 @@ internal data class FrozenDispatch(
 
 
 internal data class CommittedOutput(val seq: Long, val chunk: OutputChunk)
-internal data class OutputChunk(val number: Long, val channel: OutputChannel, val text: String, val display: OutputDisplay? = null)
-/** Committed chunks only. Final output, if recorded, belongs to the separate result event. */
-internal data class RecordedToolOutput(val chunks: List<OutputChunk>, val outcome: ToolOutcome, val hasFinalOutput: Boolean)

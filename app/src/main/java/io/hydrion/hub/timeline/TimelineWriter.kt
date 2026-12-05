@@ -84,7 +84,7 @@ internal class TimelineWriter(private val db: SQLiteDatabase, private val dir: T
         require(config.provider != null && config.model != null) { "Dispatch requires a bound route" }
         val inputs = f.inputs.map { input ->
             val row = event(input.event, INPUT, ITEM_END, TOOL_RESULT, OPAQUE, COMPACTION_APPLIED, ASSET, REQUEST_CONTEXT)
-            if (row.head.kind == TOOL_RESULT) require(row.data.getString("outcome") != ToolOutcome.UNKNOWN.name)
+            if (row.head.kind == TOOL_RESULT) require(row.head.isConfirmedToolResult)
             if (row.head.kind == INPUT && row.data.getBoolean("steer") && row.head.generation != req.head.generation) {
                 require(db.query("SELECT 1 FROM evt WHERE kind='STEER_APPLIED' AND parent=? LIMIT 1", row.head.id)
                     .use { it.moveToFirst() }) { "Unapplied steer belongs to its original generation" }
@@ -109,7 +109,7 @@ internal class TimelineWriter(private val db: SQLiteDatabase, private val dir: T
         }
         val receipts = f.observedResults.map { id ->
             val result = event(id, TOOL_RESULT)
-            require(result.head.generation == req.head.generation && result.subject == "confirmed")
+            require(result.head.isConfirmedToolResultFor(req.head.generation))
             result.head.id
         }
         val data = json("attempt" to f.attempt, "settings" to f.settings)
@@ -218,24 +218,22 @@ internal class TimelineWriter(private val db: SQLiteDatabase, private val dir: T
                 json("channel" to f.channel.name, "text" to storeText(text), "display" to f.display?.name), singleton = true, sourceNumber = f.chunkNumber)
         }
         is F.ToolResult -> {
-            require(f.outcome != ToolOutcome.UNKNOWN || f.fullOutput == null)
+            val subject = f.outcome.resultSubject(f.fullOutput != null || f.displayJson != null)
             Fact(TOOL_RESULT, event(f.execution, TOOL_EXECUTION),
-                if (f.outcome == ToolOutcome.UNKNOWN) "unknown" else "confirmed",
+                subject,
                 json("outcome" to f.outcome.name, "text" to f.fullOutput?.let(::storeText)).apply {
-                    f.displayJson?.let {
-                        require(f.outcome != ToolOutcome.UNKNOWN)
-                        put("display", storeText(it))
-                    }
+                    f.displayJson?.let { put("display", storeText(it)) }
                 }, singleton = true)
         }
         is F.ToolDelivery -> {
             val result = event(f.result, TOOL_RESULT)
             val send = event(f.dispatch, DISPATCH)
             val receipts = send.data.optJSONArray("observedResults")
-            val observed = receipts != null && (0 until receipts.length()).any { receipts.getString(it) == result.head.id }
-            require(result.subject == "confirmed" && result.head.generation == send.head.generation &&
-                (observed || containsInput(send, f.result)))
-            Fact(TOOL_DELIVERY, result, send.head.id, json("dispatch" to send.head.id), singleton = true)
+            val delivery = toolDeliveryKey(result.head, send.head) { key ->
+                val observed = receipts != null && (0 until receipts.length()).any { receipts.getString(it) == key.resultId }
+                observed || containsInput(send, key.resultId)
+            }
+            Fact(TOOL_DELIVERY, result, delivery.dispatchId, json("dispatch" to delivery.dispatchId), singleton = true)
         }
         is F.SteerAccepted -> {
             val input = event(f.input, INPUT)

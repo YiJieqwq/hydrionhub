@@ -6,8 +6,6 @@ data class ReplyTiming(val firstTokenMs: Long?, val firstBodyMs: Long?, val elap
         if (output != null && output >= 0 && elapsedMs != null && elapsedMs > 0) output * 1000.0 / elapsedMs else null
 }
 
-enum class ToolCallState { Requested, Running, Completed, Failed, Incomplete }
-enum class ToolResultDelivery { Unconfirmed, Acknowledged }
 /** UTF-16 offset into this revision's body, when the protocol supplied an ordering. */
 data class ReplyToolCall(
     val name: String, val state: ToolCallState, val bodyOffset: Int? = null,

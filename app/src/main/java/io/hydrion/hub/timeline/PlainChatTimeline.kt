@@ -2,6 +2,9 @@ package io.hydrion.hub.timeline
 
 import io.hydrion.hub.model.ASK_USER
 import io.hydrion.hub.model.ToolRecordText
+import io.hydrion.hub.model.ToolCallState
+import io.hydrion.hub.model.GenerationToolCalls
+import io.hydrion.hub.model.toolOutputDigests
 import io.hydrion.hub.model.CHAT_PROTOCOL_PARAMETER
 import io.hydrion.hub.model.Generation
 import io.hydrion.hub.model.Conversation
@@ -100,11 +103,12 @@ internal class PlainChatTurn(
     private var questionRound = false
     private var betweenRequests = false
     private var privacy = ToolRecordText()
-    private data class Call(val proposal: String, val streamsOutput: Boolean, var started: Boolean = false, var answerDigest: String? = null) {
+    private data class Call(val proposal: String, val streamsOutput: Boolean, var state: ToolCallState = ToolCallState.Requested) {
         val execution get() = "execute:$proposal"
         val result get() = "result:$proposal"
     }
     private val calls = mutableMapOf<String, Call>()
+    private val receipts = GenerationToolCalls<String>()
     private fun safeId(raw: String) = if ((questionRound || observedOutputTool != null) && (privacy.name(raw) != raw || raw.startsWith("hash:")))
         "hash:" + digest(raw.toByteArray()) else raw
     private val itemScope get() = "generation:$dispatchSuffix"
@@ -199,22 +203,15 @@ internal class PlainChatTurn(
         if (round > 1) {
             // The host appends the tool outputs to the actual wire body. Match IDs AND exact
             // serialized answers in memory. Do not persist raw answers, replay envelopes or arguments.
-            val receipts = linkedSetOf<String>()
-            for (i in 0 until input.length()) {
-                val item = input.optJSONObject(i) ?: continue
-                if (item.optString("type") != "function_call_output") continue
-                val call = calls[item.optString("call_id")] ?: continue
-                val output = item.opt("output") as? String ?: continue
-                if (call.answerDigest == digest(output.toByteArray())) receipts.add(call.result)
-            }
-            if (receipts.isEmpty()) return@record
-            val fact = F.Dispatch(request, attempt, store.registerSettings(settings), emptyList(), observedResults = receipts.toList())
+            val written = receipts.matchingResults(body.toolOutputDigests())
+            if (written.isEmpty()) return@record
+            val fact = F.Dispatch(request, attempt, store.registerSettings(settings), emptyList(), observedResults = written.toList())
             val facts = mutableListOf(Observation(dispatch, fact, sentAt, clockRun = clockRun, elapsedMs = elapsed))
-            for (result in receipts) facts += Observation("sent:$dispatch:$result", F.ToolDelivery(result, dispatch),
+            for (result in written) facts += Observation("sent:$dispatch:$result", F.ToolDelivery(result, dispatch),
                 sentAt, clockRun = clockRun, elapsedMs = elapsed)
             val at = store.append(facts).last()
             val active = output.value[outputOwner]
-            if (active != null && calls.values.any { it.proposal == active.proposal && it.result in receipts })
+            if (active != null && calls.values.any { it.proposal == active.proposal && it.result in written })
                 output.update { it + (outputOwner to active.copy(at = at)) }
             sent = true
             return@record
@@ -238,16 +235,16 @@ internal class PlainChatTurn(
 
     suspend fun toolStarted(callId: String) = record {
         val call = calls[callId] ?: return@record
-        if (call.started) return@record
+        if (call.state != ToolCallState.Requested) return@record
         val at = requireNotNull(db).append(listOf(observation(call.execution, F.ToolExecution(call.proposal)))).single()
         if (call.streamsOutput) output.update { it + (outputOwner to LiveToolOutput(call.proposal, at)) }
-        call.started = true
+        call.state = ToolCallState.Running
     }
 
     /** Display batches have no input reference or delivery. Only an observed execution may own them. */
     suspend fun toolOutput(callId: String, chunks: List<OutputChunk>, flush: Boolean) = record {
         val call = calls[callId] ?: return@record
-        if (!call.streamsOutput || !call.started || call.answerDigest != null || chunks.isEmpty()) return@record
+        if (!call.streamsOutput || call.state != ToolCallState.Running || chunks.isEmpty()) return@record
         require(chunks.size <= 16 && chunks.all { it.display != null && it.text.length <= 256 })
         val current = output.value[outputOwner]?.takeIf { it.proposal == call.proposal } ?: return@record
         val next = if (flush) {
@@ -262,12 +259,13 @@ internal class PlainChatTurn(
 
     suspend fun toolAnswered(callId: String, answer: JSONObject, safeReceipt: String?) = record {
         val call = calls[callId] ?: return@record
-        if (!call.started || call.answerDigest != null) return@record
+        if (call.state != ToolCallState.Running) return@record
         val display = safeReceipt?.takeIf { it.endsWith('}') }
         val at = requireNotNull(db).append(listOf(observation(call.result,
             F.ToolResult(call.execution, ToolOutcome.SUCCEEDED, displayJson = display)))).single()
         if (call.streamsOutput) output.update { it + (outputOwner to LiveToolOutput(call.proposal, at)) }
-        call.answerDigest = digest(answer.toString().toByteArray())
+        receipts.confirm(callId, call.result, digest(answer.toString().toByteArray()))
+        call.state = ToolCallState.Completed
     }
 
     /** Consume the already parsed frame. Raw frames and tool arguments remain transient. */
@@ -302,7 +300,7 @@ internal class PlainChatTurn(
                 if (value.optString("type") == "function_call" && ((questionRound && name == ASK_USER) || name == observedOutputTool)) {
                     val id = (value.opt("call_id") as? String)?.takeIf { it.isNotBlank() && it.length <= 256 && it.none(Char::isISOControl) } ?: return
                     if (name == observedOutputTool) awaitingOutput = true
-                    if (id !in calls) {
+                    if (receipts.claim(listOf(id))) {
                         val call = Call("proposal:$generation:" + digest(id.toByteArray()), name == observedOutputTool)
                         facts += observation(call.proposal, F.ToolProposed(response, safeId(id), name), Origin.PROVIDER)
                         calls[id] = call
@@ -367,7 +365,7 @@ internal class PlainChatTurn(
         if (providerId != null && providerEnd == null) {
             facts += observation("local-end:$response", F.EntityEnd(response, outcome))
         }
-        for (call in calls.values) if (call.started && call.answerDigest == null) {
+        for (call in calls.values) if (call.state == ToolCallState.Running) {
             facts += observation("unknown:${call.proposal}", F.ToolResult(call.execution, ToolOutcome.UNKNOWN))
         }
         if (attempted && !betweenRequests) facts += observation("end:$attempt", F.EntityEnd(attempt, outcome))

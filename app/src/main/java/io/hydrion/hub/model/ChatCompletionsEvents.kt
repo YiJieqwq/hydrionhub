@@ -71,6 +71,7 @@ internal suspend fun readChatCompletionsEvents(
                     for (j in 0 until calls.length()) {
                         val call = calls.getJSONObject(j)
                         val id = call.optionalText("id")
+                        if (id != null) questions?.checkCallId(id)
                         val index = if (call.has("index")) call.getInt("index") else indicesById[id] ?: j
                         if (index < 0) throw JSONException("tool_calls index")
                         if (id != null && indicesById.put(id, index)?.let { it != index } == true) conflictingTool = true

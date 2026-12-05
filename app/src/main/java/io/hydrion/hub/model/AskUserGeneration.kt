@@ -2,6 +2,7 @@ package io.hydrion.hub.model
 
 import io.hydrion.hub.R
 import io.hydrion.hub.timeline.PlainChatTurn
+import io.hydrion.hub.timeline.digest
 import io.hydrion.hub.provider.ChatProtocol
 import io.hydrion.hub.provider.LocalModelRequest
 import kotlinx.coroutines.currentCoroutineContext
@@ -10,16 +11,15 @@ import kotlinx.coroutines.flow.flow
 import org.json.JSONObject
 
 internal fun Message.endUnanswered(final: Generation) = withoutLiveStepTimes().copy(status = final, toolCalls = toolCalls.map { call ->
-    if (call.state == ToolCallState.Requested || call.state == ToolCallState.Running)
-        call.copy(state = ToolCallState.Incomplete)
-    else call
+    val state = call.state.afterInterruption()
+    if (state == call.state) call else call.copy(state = state)
 })
 
 /** Each HTTP response finishes before waiting. Only a submitted answer can initiate a follow-up request. */
 internal fun questionRounds(protocol: ChatProtocol, initial: LocalModelRequest, request: Message, turn: AskUserTurn,
     budget: Int?, stream: ChatStream) = flow {
     val capture = currentCoroutineContext()[PlainChatTurn]
-    val seen = mutableSetOf<String>()
+    val calls = GenerationToolCalls<Int>()
     val privacy = ToolRecordText(initial.headers)
     var body = initial.body
     var prefix: Message? = null
@@ -27,7 +27,8 @@ internal fun questionRounds(protocol: ChatProtocol, initial: LocalModelRequest, 
     while (true) {
         currentCoroutineContext().ensureActive()
         if (!turn.inbox.permitted(turn)) throw AskUserFailure(R.string.ask_disabled)
-        val wire = AskWireRound()
+        val wire = AskWireRound(calls)
+        val sentSlots = wire.matchingResultSlots(body, protocol == ChatProtocol.ChatCompletionsHttp)
         val next = LocalModelRequest(initial.model, initial.headers, body, initial.parameters, initial.url, wire)
         var base = prefix
         var awaitingAcknowledgment = base != null
@@ -38,10 +39,11 @@ internal fun questionRounds(protocol: ChatProtocol, initial: LocalModelRequest, 
         stream(protocol, next, request).collect { part ->
             // The parsers also emit a local, empty Generating row before reading any SSE frames.
             // Only observed content, usage or successful completion confirms the follow-up.
-            if (awaitingAcknowledgment && (part.status == Generation.Completed || part.text.isNotEmpty() ||
-                    part.thought.isNotEmpty() || part.toolCalls.isNotEmpty() || part.reportedUsage != null)) {
+            val responseObserved = part.status == Generation.Completed || part.text.isNotEmpty() ||
+                part.thought.isNotEmpty() || part.toolCalls.isNotEmpty() || part.reportedUsage != null
+            if (awaitingAcknowledgment && responseObserved) {
                 base = base?.let { prior -> prior.copy(toolCalls = prior.toolCalls.map { call ->
-                    if (call.delivery == ToolResultDelivery.Unconfirmed) call.copy(delivery = ToolResultDelivery.Acknowledged) else call
+                    call.copy(delivery = call.delivery?.afterFollowup(call.slot in sentSlots, responseObserved))
                 }) }
                 awaitingAcknowledgment = false
             }
@@ -68,7 +70,6 @@ internal fun questionRounds(protocol: ChatProtocol, initial: LocalModelRequest, 
         emit(live)
         if (budget != null && requests >= budget) throw AskUserFailure(R.string.ask_budget)
         val prompts = wire.calls.map { call ->
-            if (!seen.add(call.id)) throw AskUserFailure(R.string.ask_invalid)
             val safe = privacy.arguments(call.arguments) ?: throw AskUserFailure(R.string.ask_invalid)
             val questions = readQuestions(call.arguments)
             if (readQuestions(safe) != questions) throw AskUserFailure(R.string.ask_invalid)
@@ -102,6 +103,7 @@ internal fun questionRounds(protocol: ChatProtocol, initial: LocalModelRequest, 
                 return@flow
             }
             if (!turn.inbox.permitted(turn)) throw AskUserFailure(R.string.ask_disabled)
+            calls.confirm(call.id, slot, digest(answer.toString().toByteArray()))
             answers[call.id] = answer
             emit(live)
         }

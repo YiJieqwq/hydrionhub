@@ -182,6 +182,43 @@ class ThreadPackageTest {
         }
     }
 
+    @Test fun writtenSlotsMustNameUnambiguousConfirmedCallsInTheirOwningRevision() = runBlocking {
+        fixture()
+        val source = "reply"
+        val call = ReplyToolCall(ASK_USER, ToolCallState.Completed, result = "synthetic", slot = 0,
+            delivery = ToolResultDelivery.Unconfirmed)
+        val reply = Message(id = source, sourceId = source, role = Role.Assistant, toolCalls = listOf(call))
+        val dbFile = File(stage, "timeline.db")
+        openDb(dbFile, false).use { db -> db.transaction {
+            db.execSQL("""INSERT INTO evt(eid,kind,turn,gen,parent,subject,observed,origin,data)
+                VALUES('source:reply','GENERATION','turn','source:reply','turn','reply',40,'CLIENT','{}')""")
+            db.execSQL("INSERT INTO chat_revision VALUES('reply','reply',1,0,1,'turn')")
+            db.execSQL("INSERT INTO chat_source VALUES('reply','source:reply',0)")
+            db.writeJson("body:reply", writeMessage(reply))
+            db.execSQL("""INSERT INTO evt(eid,kind,turn,gen,parent,observed,origin,data,clock_run) VALUES
+                ('followup','REQUEST','turn','source:reply','source:reply',41,'CLIENT','{"delivery":"written"}','fixture'),
+                ('receipt','TOOL_RESULTS_WRITTEN','turn','source:reply','followup',42,'CLIENT','{"toolResultSlots":[0]}','fixture')""")
+        } }
+        val valid = files.newFile("confirmed.zip")
+        ThreadPackage.pack(stage, id, valid)
+        val table = ThreadPackageTable("saved_part", threadRowColumns.getValue("saved_part"))
+        val partial = call.copy(state = ToolCallState.Incomplete, delivery = null, result = null)
+        for (calls in listOf(listOf(partial), listOf(call.copy(slot = 1)), listOf(call, partial))) {
+            val bodyRows = openDb(dbFile, false).use { db ->
+                db.beginTransaction()
+                try {
+                    db.execSQL("DELETE FROM saved_part WHERE owner=?", arrayOf("body:reply"))
+                    db.writeJson("body:reply", writeMessage(reply.copy(toolCalls = calls)))
+                    ByteArrayOutputStream().also { ThreadPackageRows.write(db, table, id, it) }.toByteArray()
+                } finally { db.endTransaction() }
+            }
+            val sample = fixtureArchive(valid) { it[table.path] = bodyRows }
+            val destination = File(files.root, "incoming")
+            assertThrows(IllegalArgumentException::class.java) { ThreadPackage.unpack(sample, destination) }
+            assertFalse(destination.exists())
+        }
+    }
+
     @Test fun settingsAndNestedMetadataHaveExplicitFieldAndDuplicateChecks() = runBlocking {
         assertThrows(IllegalArgumentException::class.java) {
             packageJson("""{"outer":{"field":1,"field":2}}""".toByteArray())

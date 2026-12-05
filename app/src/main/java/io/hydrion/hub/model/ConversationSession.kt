@@ -593,7 +593,7 @@ internal class ConversationSession(
                 val before = previous.toolCalls[index]
                 val after = reply.toolCalls[index]
                 before.slot != after.slot || before.state != after.state || before.delivery != after.delivery ||
-                    (before.result != after.result && (after.state == ToolCallState.Completed || after.state == ToolCallState.Failed))
+                    (before.result != after.result && after.state.hasConfirmedResult)
             }
             if (milestone) {
                 attempt.checkpointTimer?.cancel()
