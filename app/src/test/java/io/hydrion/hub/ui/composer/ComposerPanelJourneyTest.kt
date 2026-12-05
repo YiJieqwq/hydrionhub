@@ -3,6 +3,8 @@
 package io.hydrion.hub.ui.composer
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
@@ -29,6 +31,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -198,6 +201,96 @@ class ComposerPanelJourneyTest {
     }
 
     private fun scrollMax(id: String) = tag(id).fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].maxValue()
+
+    @Test fun chatDraftFileAndPhotoPreviewsScrollAndRemoveIndependently() {
+        val context = ui.activity.applicationContext
+        val copies = File(context.cacheDir, "copies").apply { mkdirs() }
+        val photoFile = File.createTempFile("composer-square-", ".png", copies)
+        try {
+            val bitmap = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+            val leftColor = Color.rgb(90, 164, 176)
+            val rightColor = Color.rgb(241, 185, 100)
+            try {
+                val canvas = Canvas(bitmap)
+                canvas.drawColor(leftColor)
+                val ink = Paint(Paint.ANTI_ALIAS_FLAG)
+                ink.color = rightColor
+                canvas.drawRect(64f, 0f, 128f, 128f, ink)
+                ink.color = Color.rgb(252, 228, 202)
+                canvas.drawCircle(69f, 43f, 19f, ink)
+                photoFile.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally { bitmap.recycle() }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.images", photoFile)
+            val photo = Attachment("square", "Sample square.png", uri = uri.toString(), mimeType = "image/png")
+            val file = Attachment("notes", "Field notes.zip", mimeType = "application/zip")
+            val tail = Attachment("tail", "Last page.pdf", mimeType = "application/pdf")
+            val longFile = tail.copy(id = "long", name = "Reference dataset with a long descriptive title ".repeat(4) + ".pdf")
+            val tray = tag("draft-attachments")
+            val dp = ui.density.density
+            val messages = ui.runOnIdle { vm.state.value.current.messages }
+            fun remove(item: Attachment) = ui.onNode(
+                hasContentDescription(context.getString(R.string.chat_remove_draft_attachment, item.name)) and hasClickAction())
+            fun readPixel(frame: Bitmap, box: Rect, x: Float, y: Float) = frame.getPixel(
+                (box.left + x * box.width).roundToInt(), (box.top + y * box.height).roundToInt())
+
+            editor.performClick().performTextInputSelection(selection)
+            keyboard(260)
+            ui.runOnIdle { vm.addAttachment(file) }
+            val fileBox = tag("draftFile:${file.id}").assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+            assertTrue("File preview has a 40dp touch row", fileBox.height >= 40f * dp - 1f)
+            val filename = ui.onNodeWithText(file.name, useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+            val removeFile = remove(file).assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+            assertTrue("File icon, name and remove action stay on one row",
+                filename.left > fileBox.left && filename.right <= removeFile.left && filename.center.y in removeFile.top..removeFile.bottom)
+            val fileFrame = windowFrame()
+            val backing = backingPixel(shell, fileFrame)
+            assertEquals("File name sits directly on the composer", backing,
+                fileFrame.getPixel(filename.center.x.roundToInt(), (fileBox.top + 3f * dp).roundToInt()))
+            capture("draft-file-ime", fileFrame)
+            remove(file).performTouchInput { click() }
+            tray.assertDoesNotExist()
+            editor.assertIsFocused().assertTextEquals(draft)
+
+            ui.runOnIdle { vm.addAttachment(photo) }
+            val previewTag = "draftImage:${photo.id}"
+            val decoded = hasContentDescription("图片附件") and hasAnyAncestor(hasTestTag(previewTag))
+            ui.waitUntil(10_000) { ui.onAllNodes(decoded, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+            val preview = tag(previewTag).assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+            assertEquals("Square preview reaches its reference size", 120f * dp, preview.width, 1f)
+            assertEquals("Square thumbnail preserves its aspect ratio", preview.width, preview.height, 1f)
+            assertTrue("Text field remains below the image", editor.fetchSemanticsNode().boundsInWindow.top >= preview.bottom)
+            val photoFrame = windowFrame()
+            assertEquals(leftColor, readPixel(photoFrame, preview, .1f, .6f))
+            assertEquals(rightColor, readPixel(photoFrame, preview, .9f, .6f))
+            val close = remove(photo).assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+            assertTrue("Photo remove is accessible from its upper right corner",
+                close.center.x in preview.center.x..preview.right && close.center.y in preview.top..preview.center.y)
+            val closeSurface = photoFrame.getPixel(close.center.x.roundToInt(), (close.center.y - 8f * dp).roundToInt())
+            assertTrue("Dark close surface contrasts with the photo under it", ColorUtils.calculateContrast(closeSurface, rightColor) >= 3.0)
+            capture("draft-square-ime", photoFrame)
+
+            ui.runOnIdle { listOf(longFile, file, tail).forEach(vm::addAttachment) }
+            tray.performScrollToIndex(1)
+            val longName = ui.onNodeWithText(longFile.name, useUnmergedTree = true).assertIsDisplayed()
+            val layout = mutableListOf<TextLayoutResult>()
+            longName.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+            assertEquals(1, layout.single().lineCount)
+            assertTrue("Only the painted filename is shortened", layout.single().isLineEllipsized(0))
+            assertTrue("Multiple attachments overflow the tray",
+                tray.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange].maxValue() > 0f)
+            tray.performScrollToIndex(3)
+            remove(tail).assertIsDisplayed().performTouchInput { click() }
+            ui.runOnIdle { assertEquals(listOf(photo, longFile, file), vm.state.value.draft.attachments) }
+            tray.performScrollToIndex(0)
+            remove(photo).assertIsDisplayed().performTouchInput { click() }
+            ui.runOnIdle {
+                assertEquals(listOf(longFile, file), vm.state.value.draft.attachments)
+                assertEquals(messages, vm.state.value.current.messages)
+            }
+            editor.assertIsFocused().assertTextEquals(draft)
+            assertEquals(selection, editor.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+        } finally { photoFile.delete() }
+    }
 
     @Test fun retiringEffortPickerScalesItsPaintedControlsAndReopensAtMax() {
         val model = ProviderModel("motion-flash", "V4.1 Flash", listOf(Capability("effort", "Effort", listOf("Low", "High", "Max"))))
@@ -1705,7 +1798,12 @@ class ComposerPanelJourneyTest {
         val effortBounds = effort.fetchSemanticsNode().boundsInRoot
         val mic = bounds("chat-composer-dictate")
         val send = bounds("chat-composer-send")
-        assertEquals(6f * density, mic.left - effortBounds.right, 1f)
+        val baseGap = 6f * density
+        val labelWidth = bounds("chat-model-source-label").width
+        val availableShift = (trigger.width - baseGap - labelWidth).coerceIn(0f, baseGap)
+        val micGap = mic.left - effortBounds.right
+        assertEquals("Use up to 6dp of spare space before truncating the label", baseGap + availableShift, micGap, 1f)
+        if (raised) assertEquals("Full shift on the expanded composer", 12f * density, micGap, 1f)
         assertEquals(48f * density, mic.width, 1f)
         assertEquals(48f * density, send.width, 1f)
         assertTrue(mic.right <= send.left)

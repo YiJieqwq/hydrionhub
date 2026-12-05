@@ -39,11 +39,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -111,6 +113,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.roundToIntRect
 import androidx.compose.ui.unit.dp
@@ -628,7 +631,8 @@ internal fun HubComposer(
                                 morphingEditor -> draftFade.clearAndSetSemantics { }.revealHeight(1f - contentProgress, 0.dp)
                                 else -> Modifier
                             })
-                            .padding(start = 8.dp, end = 8.dp, top = 3.dp, bottom = if (imageAndText) 0.dp else 3.dp)) {
+                            .padding(start = 8.dp, end = 8.dp, top = if (chat) 8.dp else 3.dp,
+                                bottom = if (chat || imageAndText) 0.dp else 3.dp)) {
                             val previewWidth = maxWidth
                             val previewHeight = minOf(120.dp, maxHeight)
                             LazyRow(
@@ -637,7 +641,7 @@ internal fun HubComposer(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 items(draft.attachments, key = { it.id }) { attachment ->
-                                    DraftAttachment(attachment, previewWidth, previewHeight) {
+                                    DraftAttachment(attachment, previewWidth, previewHeight, chat) {
                                         if (!morphingEditor && tools?.active != true && chatPicker?.modelListNavigation != true) vm.removeAttachment(attachment.id)
                                     }
                                 }
@@ -809,6 +813,16 @@ internal fun HubComposer(
                                     }
                                     val labelStartPadding = if (chat) 0.dp else 21.dp
                                     val labelEndPadding = if (chat) 6.dp else 4.dp
+                                    val labelArrangement = remember(chat, density) {
+                                        val inset = with(density) { 6.dp.roundToPx() }
+                                        val alignment = if (!chat) Alignment.End else Alignment.Horizontal { size, space, direction ->
+                                            // Shift only into spare space after measurement; long labels keep their full width.
+                                            val slack = (space - size).coerceAtLeast(0)
+                                            val shift = minOf(inset, slack)
+                                            if (direction == LayoutDirection.Ltr) slack - shift else shift
+                                        }
+                                        Arrangement.spacedBy(2.dp, alignment)
+                                    }
                                     val actionLabel = if (chatPicker != null) stringResource(R.string.chat_controls_select_model)
                                         else "配置模型"
                                     val closePickerLabel = stringResource(R.string.chat_picker_close)
@@ -843,7 +857,7 @@ internal fun HubComposer(
                                                 }
                                             }.heightIn(min = 44.dp).then(triggerWidth)
                                                 .padding(start = labelStartPadding, end = labelEndPadding),
-                                            horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
+                                            horizontalArrangement = labelArrangement,
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             if (fast) {
@@ -984,7 +998,7 @@ private val Attachment.hasImagePreview: Boolean
     get() = imageKey != null || (uri != null && mimeType?.startsWith("image/") == true)
 
 @Composable
-private fun DraftAttachment(attachment: Attachment, maxWidth: Dp, maxHeight: Dp, onRemove: () -> Unit) {
+private fun DraftAttachment(attachment: Attachment, maxWidth: Dp, maxHeight: Dp, chat: Boolean, onRemove: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     if (attachment.hasImagePreview) {
         val key = attachment.imageKey
@@ -1002,14 +1016,37 @@ private fun DraftAttachment(attachment: Attachment, maxWidth: Dp, maxHeight: Dp,
         val width = minOf(maxWidth, maxOf(32.dp, maxHeight * ratio))
         val height = minOf(maxHeight, maxOf(32.dp, maxWidth / ratio))
         Box(Modifier.size(width, height)
-            .testTag("draftImage:${attachment.id}").clip(HubShapes.Small)) {
+            .testTag("draftImage:${attachment.id}").clip(if (chat) RoundedCornerShape(16.dp) else HubShapes.Small)) {
             BitmapPreview(preview, if (key != null) "参考图缩略图" else "图片附件", Modifier.matchParentSize(), fit = true)
             IconButton(onClick = onRemove, modifier = Modifier.align(Alignment.TopEnd).size(32.dp)) {
-                Box(Modifier.size(22.dp).capsuleEdge().background(Color.Black.copy(alpha = .68f), CircleShape),
-                    contentAlignment = Alignment.Center) {
-                    Icon(Icons.Outlined.Close, "移除 ${attachment.name}", Modifier.size(15.dp),
-                        tint = Color.White)
+                if (chat) {
+                    Box(Modifier.size(24.dp).background(Color.Black.copy(alpha = .75f), CircleShape),
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Close, stringResource(R.string.chat_remove_draft_attachment, attachment.name),
+                            Modifier.size(21.dp), tint = Color.White)
+                    }
+                } else {
+                    Box(Modifier.size(22.dp).capsuleEdge().background(Color.Black.copy(alpha = .68f), CircleShape),
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.Close, "移除 ${attachment.name}", Modifier.size(15.dp), tint = Color.White)
+                    }
                 }
+            }
+        }
+        return
+    }
+    if (chat) {
+        Row(Modifier.testTag("draftFile:${attachment.id}").heightIn(min = 40.dp).padding(start = 10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            val glyph = if (attachment.isArchivePreview) R.drawable.ic_draft_archive else R.drawable.lucide_file_text
+            Icon(painterResource(glyph), null, Modifier.size(12.dp), tint = colors.onSurfaceVariant)
+            Spacer(Modifier.width(2.dp))
+            Text(attachment.name, modifier = Modifier.widthIn(max = 140.dp),
+                style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.sp),
+                color = colors.onSurface, overflow = TextOverflow.Ellipsis, maxLines = 1)
+            IconButton(onClick = onRemove, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Close, stringResource(R.string.chat_remove_draft_attachment, attachment.name),
+                    Modifier.size(21.dp), tint = colors.onSurface)
             }
         }
         return
@@ -1033,3 +1070,10 @@ private fun DraftAttachment(attachment: Attachment, maxWidth: Dp, maxHeight: Dp,
         }
     }
 }
+
+private val archiveExtensions = setOf("zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar")
+private val archiveMimeTypes = setOf("application/zip", "application/x-zip-compressed", "application/gzip",
+    "application/x-gzip", "application/x-tar", "application/x-bzip2", "application/x-xz",
+    "application/x-7z-compressed", "application/vnd.rar", "application/x-rar-compressed")
+private val Attachment.isArchivePreview: Boolean
+    get() = name.substringAfterLast('.', "").lowercase() in archiveExtensions || mimeType?.lowercase() in archiveMimeTypes

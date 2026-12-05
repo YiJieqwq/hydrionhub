@@ -120,7 +120,7 @@ class DraftImagePreviewTest {
             val normalHeight = checkFullPhoto(tall, .8f, firstIndex + 1)
 
             tray.performScrollToIndex(firstIndex)
-            screen.onNodeWithContentDescription("移除 ${wide.name}").performClick()
+            screen.onNodeWithContentDescription(screen.activity.getString(R.string.chat_remove_draft_attachment, wide.name)).performClick()
             screen.runOnIdle {
                 assertEquals(before.draft.attachments + tall, vm.state.value.draft.attachments)
                 assertEquals(before.current.messages, vm.state.value.current.messages)
@@ -139,7 +139,7 @@ class DraftImagePreviewTest {
             editor.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             val text = layouts.single()
             assertEquals("Actual input size", 16.sp, text.layoutInput.style.fontSize)
-            assertEquals(FontWeight.Normal, text.layoutInput.style.fontWeight)
+            assertEquals(FontWeight(380), text.layoutInput.style.fontWeight)
             assertEquals("Chat draft line height", 24.sp, text.layoutInput.style.lineHeight)
             assertEquals("Chat draft letter spacing", 0.1.sp, text.layoutInput.style.letterSpacing)
             assertTrue("There is room for a complete line of real input",
