@@ -8,6 +8,7 @@ enum class FactKind {
 }
 
 enum class Origin { CLIENT, PROVIDER, RECOVERY }
+enum class Outcome { COMPLETED, CANCELLED, INTERRUPTED, FAILED }
 
 data class EventHead(
     val seq: Long, val id: String, val kind: FactKind, val turn: String, val generation: String?,

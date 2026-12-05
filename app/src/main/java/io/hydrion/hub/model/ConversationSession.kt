@@ -59,6 +59,7 @@ internal class ConversationSession(
     // Present only while a dictated send is active and its cleared draft is still untouched.
     private val dictatedDrafts = mutableMapOf<String, Draft>()
     private class GenerationAttempt(val job: Job, val startingMessages: List<Message>, val capture: PlainChatTurn?, val dispatch: ChatDispatch?) {
+        var terminal: Outcome? = null
         var checkpointTimer: Job? = null
         fun discard() {
             dispatch?.close()
@@ -504,9 +505,9 @@ internal class ConversationSession(
         val capture = if (freshSend && profile != null && profile.systemPrompt.isBlank())
             textTimeline?.turn(chat, response, history) else null
         val dispatch = threadStore?.let { ChatDispatch(it, id, response, commitAnswers) }
+        lateinit var attempt: GenerationAttempt
         val job = scope.launch((dispatch ?: EmptyCoroutineContext) + (meter ?: EmptyCoroutineContext) + (capture ?: EmptyCoroutineContext), start = CoroutineStart.LAZY) {
             val generation = coroutineContext[Job]
-            var localOutcome: Outcome? = null
             try {
                 capture?.begin()
                 if (dispatch != null && response.remoteModel == null) {
@@ -521,68 +522,60 @@ internal class ConversationSession(
                         }, commitAnswers = commitAnswers))
                 } else repository.generate(mode, response, retry, history, profile?.systemPrompt.orEmpty())
                 events.collect { message ->
-                    when (message.status) {
-                        Generation.Error -> localOutcome = Outcome.FAILED
-                        Generation.Stopped -> localOutcome = Outcome.CANCELLED
-                        Generation.Completed -> localOutcome = Outcome.COMPLETED
-                        else -> Unit
-                    }
                     if (attempts[id]?.job === generation) replaceReply(id, response.id, message, fromStream = true)
                 }
             } catch (cancelled: CancellationException) {
-                localOutcome = Outcome.CANCELLED
+                if (attempt.terminal == null) attempt.terminal = Outcome.CANCELLED
                 throw cancelled
             } catch (failure: Exception) {
-                localOutcome = Outcome.INTERRUPTED
                 if (attempts[id]?.job !== generation) return@launch
                 val partial = conversation(id)?.messages?.find { it.id == response.id } ?: return@launch
                 val detail = if (failure is AskUserFailure) describeAskFailure(failure) else failure.localizedMessage?.takeIf { it.isNotBlank() } ?: "生成中断，请重新生成。"
-                replaceReply(id, response.id, partial.endUnanswered(Generation.Error).copy(error = detail), outcome = Outcome.INTERRUPTED)
+                replaceReply(id, response.id, partial.endUnanswered(Generation.Error).copy(error = detail), change = ReplyUpdate.TransportInterrupted)
             } finally {
                 dispatch?.close()
-                capture?.finish(localOutcome)
+                capture?.finish(attempt.terminal)
             }
         }
         // An observer of Sending can stop or retry synchronously, before transport startup.
         if (mode == Mode.Chat && response.remoteModel != null && response.imageInvocation == null)
             observations[id] = ReplyObservation(monotonicMs)
-        attempts[id] = GenerationAttempt(job, chat.messages, capture, dispatch)
+        attempt = GenerationAttempt(job, chat.messages, capture, dispatch)
+        attempts[id] = attempt
         if (openBranch) choose(chat, listOf(chat) + screen.history) else touch(chat)
         save()
         job.start()
     }
 
     private fun replaceReply(conversationId: String, messageId: String, snapshot: Message, fromStream: Boolean = false,
-        outcome: Outcome? = null) {
+        change: ReplyUpdate = ReplyUpdate.reported(snapshot.status)) {
         val item = conversation(conversationId) ?: return
-        val index = item.messages.indexOfFirst { it.id == messageId && it.sourceId == snapshot.sourceId && it.status.isActive }
+        val index = item.messages.indexOfFirst { it.id == messageId && it.sourceId == snapshot.sourceId }
         if (index < 0) return
-        val observed = observations[conversationId]?.record(snapshot, fromStream) ?: snapshot
+        val previous = item.messages[index]
+        val accepted = change.after(previous.status) ?: return
+        val next = if (snapshot.status == accepted.status) snapshot else snapshot.copy(status = accepted.status)
+        val observed = observations[conversationId]?.record(next, fromStream) ?: next
         val meter = inputMeters[conversationId]
         val timeline = if (observed.status.isActive) meter?.reading?.value?.timeline else meter?.finishTimeline()
         val reply = if (timeline.isNullOrEmpty()) observed else observed.copy(requestTimeline = timeline)
-        if (!reply.status.isActive) observations.remove(conversationId)
+        val terminal = accepted.outcome
+        if (terminal != null) observations.remove(conversationId)
         val updated = item.copy(messages = item.messages.toMutableList().apply { set(index, reply) })
-        if (reply.status.isActive) {
+        if (terminal == null) {
             val attempt = attempts[conversationId]
-            val previous = item.messages[index]
             update(updated)
             if (attempt != null && attempts[conversationId] === attempt && item.mode == Mode.Chat)
                 checkpointProgress(conversationId, attempt, previous, reply)
         } else {
             // Release this attempt before observers can start another one for the same reply.
             val attempt = attempts.remove(conversationId)
+            attempt?.terminal = terminal
             attempt?.checkpointTimer?.cancel()
             inputMeters[conversationId]?.finished(reply)
             val restoredDraft = dictatedDrafts.remove(conversationId)?.takeIf { reply.status == Generation.Error }
             if (restoredDraft != null) drafts[conversationId] = restoredDraft
-            val observedOutcome = outcome ?: when (reply.status) {
-                Generation.Stopped -> Outcome.CANCELLED
-                Generation.Error -> Outcome.FAILED
-                Generation.Completed -> Outcome.COMPLETED
-                else -> error("Expected a terminal reply")
-            }
-            attempt?.dispatch?.observeTerminal(observedOutcome)?.let(recordTerminal)
+            attempt?.dispatch?.observeTerminal(terminal)?.let(recordTerminal)
             touch(updated, restoredDraft)
             save()
             if (reply.status == Generation.Error && conversation(conversationId)?.messages?.getOrNull(index) === reply)

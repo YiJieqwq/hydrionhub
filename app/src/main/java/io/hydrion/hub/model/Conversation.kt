@@ -4,10 +4,6 @@ import java.util.UUID
 
 enum class Mode { Chat, Image }
 enum class Role { User, Assistant }
-enum class Generation { Sending, Generating, Completed, Stopped, Error }
-
-internal val Generation.isActive: Boolean
-    get() = this == Generation.Sending || this == Generation.Generating
 
 internal fun newId(): String = UUID.randomUUID().toString()
 
@@ -121,6 +117,8 @@ data class Conversation(
     val archived: Boolean = false,
     val panelActionsDenied: Boolean = false,
     val titleSourceId: String? = null,
+    // Read-only projection from this thread’s durable recovery receipts. Never serialized into chat data.
+    val recoveredInterruptedSources: Set<String> = emptySet(),
 ) {
     internal val hasToolPanelSettings get() = environmentId != null || panelActionsDenied
 }

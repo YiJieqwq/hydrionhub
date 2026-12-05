@@ -1,7 +1,6 @@
 package io.hydrion.hub.timeline
 
 internal enum class ItemType { TEXT, REASONING, FUNCTION, OTHER }
-internal enum class Outcome { COMPLETED, CANCELLED, INTERRUPTED, FAILED }
 internal enum class OutputDisplay { TEXT, REDACTED, TRUNCATED }
 internal enum class OutputChannel { STDOUT, STDERR }
 internal enum class ToolOutcome { SUCCEEDED, FAILED, UNKNOWN }

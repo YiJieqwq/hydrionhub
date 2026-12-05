@@ -438,7 +438,11 @@ internal fun AssistantTurn(msg: Message, chat: Conversation, query: String, vm: 
                     style = MaterialTheme.typography.bodySmall)
                 if (mode == Mode.Image) TextButton(onClick = { vm.regenerate(msg.id) }, enabled = !busy) { Text("重试") }
             }
-            Generation.Stopped -> Text(stringResource(R.string.turn_stopped), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+            Generation.Stopped -> {
+                val label = if (mode == Mode.Chat && msg.sourceId in chat.recoveredInterruptedSources)
+                    R.string.recorded_interrupted else R.string.turn_stopped
+                Text(stringResource(label), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+            }
             Generation.Completed -> Unit
         }
         if (mode == Mode.Chat) ChatTurnActions(msg, chat, vm, busy, open)

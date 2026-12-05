@@ -1,6 +1,7 @@
 package io.hydrion.hub.model
 
 import android.database.sqlite.SQLiteDatabase
+import io.hydrion.hub.timeline.Outcome
 import io.hydrion.hub.timeline.ThreadDirectory
 import io.hydrion.hub.timeline.ThreadTurnSnapshot
 import io.hydrion.hub.timeline.TimelineSchema
@@ -51,10 +52,7 @@ internal class ThreadChatStore(val root: File, internal val processId: String = 
         var unsent: Conversation? = null
         for (entry in index.getJSONArray("threads").rows()) {
             val id = entry.getString("id")
-            val (chat, draft) = shared.database(id).use { db ->
-                val saved = db.readChat(id)
-                if (db.reconcileInterrupted(saved.first, processId)) db.readChat(id) else saved
-            }
+            val (chat, draft) = shared.database(id).use { it.readChat(id, recoverFor = processId) }
             if (draft != null) drafts[id] = draft
             when (entry.getString("collection")) {
                 "history" -> history += chat
@@ -351,29 +349,26 @@ private fun SQLiteDatabase.reconcileInterrupted(chat: Conversation, processId: S
             val gen = "source:" + row.sourceId
             // Only ChatDispatch arms these requests. A generic timeline's generation or an old
             // Stopped projection is insufficient evidence of either a dispatch or a user stop.
-            val orphan = query("""SELECT r.clock_run,r.data FROM evt g JOIN chat_source s ON s.event=g.eid
+            val recovery = query("""SELECT r.clock_run,r.data FROM evt g JOIN chat_source s ON s.event=g.eid
                 JOIN evt r ON r.gen=g.eid AND r.parent=g.eid AND r.turn=g.turn
                 WHERE g.eid=? AND g.kind='GENERATION' AND g.origin='CLIENT' AND g.gen=g.eid AND g.subject=s.source
                 AND s.source=? AND s.deleted=0 AND r.kind='REQUEST' AND r.origin='CLIENT'
                 AND r.clock_run IS NOT NULL AND r.clock_run<>''
                 AND NOT EXISTS (SELECT 1 FROM evt e WHERE e.kind='ENTITY_END' AND e.parent=g.eid)""",
                 gen, row.sourceId).use { requests ->
-                var previousProcess = false
-                while (requests.moveToNext()) {
-                    val delivery = try { JSONObject(requests.getString(1)).optString("delivery") }
-                        catch (_: org.json.JSONException) { continue }
-                    if (delivery != "local" && delivery != "written" && delivery != "unconfirmed") continue
-                    if (requests.getString(0) == processId) return@use false
-                    previousProcess = true
-                }
-                previousProcess
-            }
-            if (!orphan) continue
+                row.status.recoverOrphan(processId, sequence {
+                    while (requests.moveToNext()) {
+                        val delivery = try { JSONObject(requests.getString(1)).optString("delivery") }
+                            catch (_: org.json.JSONException) { continue }
+                        yield(RecordedRequest(requests.getString(0), delivery))
+                    }
+                })
+            } ?: continue
             execSQL("""INSERT INTO evt(eid,kind,turn,gen,parent,observed,origin,data)
                 SELECT ?, 'ENTITY_END', turn, eid, eid, ?, 'RECOVERY', ? FROM evt WHERE eid=?""",
-                arrayOf<Any>("end:" + row.sourceId, System.currentTimeMillis(), JSONObject().put("outcome","INTERRUPTED").toString(), gen))
-            if (row.status.isActive) {
-                replaceRecord("body:" + row.sourceId, writeMessage(row.endUnanswered(Generation.Stopped)))
+                arrayOf<Any>("end:" + row.sourceId, System.currentTimeMillis(), JSONObject().put("outcome",checkNotNull(recovery.outcome).name).toString(), gen))
+            if (row.status != recovery.status) {
+                replaceRecord("body:" + row.sourceId, writeMessage(row.endUnanswered(recovery.status)))
                 bodyChanged = true
             }
         }
@@ -381,11 +376,13 @@ private fun SQLiteDatabase.reconcileInterrupted(chat: Conversation, processId: S
     }
 }
 
-internal fun SQLiteDatabase.readChat(id: String): Pair<Conversation,Draft?> {
+/** Only a normal store load supplies a process identity and reconciles an abandoned dispatch. */
+internal fun SQLiteDatabase.readChat(id: String, recoverFor: String? = null): Pair<Conversation,Draft?> {
     val chat = readConversation(readJson("thread"))
     check(chat.id == id)
     val draft = readOptionalJson("draft")?.let { decodeWorkspace(JSONObject().put("drafts", it)).drafts.getValue(id) }
     val visible = mutableListOf<Message>()
+    val stoppedSources = mutableListOf<String>()
     val revisions = mutableMapOf<String, MessageVersions>()
     val group = mutableListOf<Message>()
     var selected = -1
@@ -412,9 +409,36 @@ internal fun SQLiteDatabase.readChat(id: String): Pair<Conversation,Draft?> {
                 bytes.write(rows.getBlob(5))
             } while (rows.moveToNext() && rows.getString(0) == source)
             rows.moveToPrevious()
-            group += readMessage(JSONObject(bytes.toString(Charsets.UTF_8.name()))).also { check(it.sourceId == source) }
+            val message = readMessage(JSONObject(bytes.toString(Charsets.UTF_8.name())))
+            check(message.sourceId == source)
+            if (chat.mode == Mode.Chat && message.role == Role.Assistant && message.imageInvocation == null &&
+                message.status == Generation.Stopped)
+                stoppedSources += source
+            group += message
         }
     }
     flush()
-    return chat.copy(messages = visible, versions = revisions) to draft
+    val loaded = chat.copy(messages = visible, versions = revisions)
+    if (recoverFor != null && reconcileInterrupted(loaded, recoverFor)) return readChat(id)
+    val interrupted = recoveredInterruptedSources(stoppedSources)
+    return (if (interrupted.isEmpty()) loaded else loaded.copy(recoveredInterruptedSources = interrupted)) to draft
+}
+
+private fun SQLiteDatabase.recoveredInterruptedSources(stoppedSources: List<String>): Set<String> = buildSet {
+    // The read connection is already scoped to one thread. Each batch looks up exact source/event keys.
+    for (batch in stoppedSources.chunked(128)) {
+        val placeholders = batch.joinToString(",") { "?" }
+        query("""SELECT s.source,e.data FROM chat_source s
+            CROSS JOIN evt g ON g.eid=s.event AND g.eid=('source:' || s.source) AND g.kind='GENERATION'
+                AND g.origin='CLIENT' AND g.gen=g.eid AND g.subject=s.source
+            CROSS JOIN evt e ON e.eid=('end:' || s.source) AND e.kind='ENTITY_END' AND e.origin='RECOVERY'
+                AND e.turn=g.turn AND e.gen=g.eid AND e.parent=g.eid
+            WHERE s.deleted=0 AND s.source IN ($placeholders)""", *batch.toTypedArray()).use { rows ->
+            while (rows.moveToNext()) {
+                val outcome = try { JSONObject(rows.getString(1)).optString("outcome") }
+                    catch (_: org.json.JSONException) { continue }
+                if (outcome == Outcome.INTERRUPTED.name) add(rows.getString(0))
+            }
+        }
+    }
 }

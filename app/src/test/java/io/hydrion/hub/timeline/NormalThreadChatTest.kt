@@ -8,6 +8,7 @@ import io.hydrion.hub.model.*
 import io.hydrion.hub.provider.ChatProtocol
 import io.hydrion.hub.provider.Provider
 import io.hydrion.hub.provider.ProviderModel
+import io.hydrion.hub.timeline.preview.PhaseInk
 import io.hydrion.hub.timeline.preview.page
 import io.hydrion.hub.ui.openConversationTimeline
 import java.io.ByteArrayOutputStream
@@ -61,7 +62,9 @@ class NormalThreadChatTest : PlainChatFixture() {
                         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
                             reading.countDown()
                             check(release.await(60, TimeUnit.SECONDS)) { "Test did not release the fixture reader" }
-                            return body.read(buffer, offset, length).also { if (it > 0) lateBytes.countDown() }
+                            return body.read(buffer, offset, length).also {
+                                if (it > 0 && body.available() == 0) lateBytes.countDown()
+                            }
                         }
                     }
                     return SequenceInputStream(frames(kept, false).byteInputStream(), blocked)
@@ -82,7 +85,18 @@ class NormalThreadChatTest : PlainChatFixture() {
             condition()
         }
         fun recorded(target: ThreadChatStore) = target.database(thread).use { it.readChat(thread).first.messages.last() }
-        fun verify(target: ThreadChatStore, source: String): Map<String, String?> {
+        fun freezeDisk(label: String): File {
+            val image = File(app.cacheDir, label + "-" + newId()).apply { check(mkdir()) }
+            val original = File(store.root, sharedStoreFolder)
+            val copy = File(image, sharedStoreFolder).apply { check(mkdir()) }
+            check(File(original, "files").copyRecursively(File(copy, "files")))
+            android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(File(original, "threads.sqlite"), null).use { disk ->
+                disk.execSQL("VACUUM INTO ?", arrayOf(File(copy, "threads.sqlite").absolutePath))
+            }
+            return image
+        }
+        fun verify(target: ThreadChatStore, source: String, origin: Origin = Origin.CLIENT,
+            outcome: Outcome = Outcome.CANCELLED): Map<String, String?> {
             val reply = recorded(target)
             assertEquals(source, reply.sourceId)
             assertEquals(Generation.Stopped, reply.status)
@@ -103,8 +117,8 @@ class NormalThreadChatTest : PlainChatFixture() {
                     }.toMap()
                     assertEquals("source:$source", event["parent"])
                     assertEquals("source:$source", event["gen"])
-                    assertEquals(Origin.CLIENT.name, event["origin"])
-                    assertEquals(Outcome.CANCELLED.name, JSONObject(requireNotNull(event["data"])).getString("outcome"))
+                    assertEquals(origin.name, event["origin"])
+                    assertEquals(outcome.name, JSONObject(requireNotNull(event["data"])).getString("outcome"))
                     assertFalse(rows.moveToNext())
                     event
                 }
@@ -120,16 +134,31 @@ class NormalThreadChatTest : PlainChatFixture() {
             screen.onNodeWithContentDescription("发送消息").performClick()
             await { reading.count == 0L && vm.state.value.current.messages.lastOrNull()?.text == kept }
             val source = vm.state.value.current.messages.last().sourceId
-            val killed = File(app.cacheDir, "stopped-" + newId()).apply { check(mkdir()) }
-            val original = File(store.root, sharedStoreFolder)
-            val copy = File(killed, sharedStoreFolder).apply { check(mkdir()) }
-            check(File(original, "files").copyRecursively(File(copy, "files")))
-            android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(File(original, "threads.sqlite"), null).use { disk ->
-                screen.onNodeWithContentDescription("停止生成").performClick()
-                // A normal load could reconcile records. Observe the persisted message directly and freeze now.
-                await { recorded(store).status == Generation.Stopped }
-                disk.execSQL("VACUUM INTO ?", arrayOf(File(copy, "threads.sqlite").absolutePath))
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1))
+            await { recorded(store).let { it.status.isActive && it.text == kept } }
+
+            // Freeze the committed partial before any Stop or provider completion reaches this image.
+            val activeDisk = freezeDisk("active")
+            val interrupted = ThreadChatStore(activeDisk, "lost-process-cold-1")
+            assertTrue(recorded(interrupted).status.isActive)
+            interrupted.database(thread).use { db ->
+                assertFalse(db.query("SELECT 1 FROM evt WHERE kind='ENTITY_END'").use { it.moveToFirst() })
             }
+            interrupted.load()
+            val recovery = verify(interrupted, source, Origin.RECOVERY, Outcome.INTERRUPTED)
+            val coldAgain = ThreadChatStore(activeDisk, "lost-process-cold-2")
+            coldAgain.load()
+            assertEquals(recovery, verify(coldAgain, source, Origin.RECOVERY, Outcome.INTERRUPTED))
+            val card = runBlocking { coldAgain.page(thread, null, Long.MAX_VALUE, app.resources, ZoneOffset.UTC) }.cards.single()
+            assertEquals(Origin.RECOVERY, card.terminalOrigin)
+            assertEquals(Outcome.INTERRUPTED, card.outcome)
+            assertNull("A cold open cannot observe the time of process death", card.end)
+            assertEquals(kept, card.labels.lines.single { it.stepInk == PhaseInk.TEXT }.body)
+
+            screen.onNodeWithContentDescription("停止生成").performClick()
+            // A normal load could reconcile records. Inspect the recorded message directly before freezing.
+            await { recorded(store).status == Generation.Stopped }
+            val killed = freezeDisk("stopped")
             assertEquals(1L, generationFinished.count)
             val first = ThreadChatStore(killed, "stopped-cold-1")
             // Inspect every terminal column before load can run cold-start reconciliation.
@@ -154,8 +183,18 @@ class NormalThreadChatTest : PlainChatFixture() {
             assertEquals(Generation.Stopped, visible.status)
             assertEquals(kept, visible.text)
             assertTrue(visible.toolCalls.isEmpty())
+            assertTrue(vm.questions.pending.value.isEmpty())
             assertEquals(terminal, verify(store, source))
             assertEquals(terminal, verify(second, source))
+            // Both opens read the live sender's disk after the late response has actually returned.
+            repeat(2) { index ->
+                val reopened = ThreadChatStore(store.root, "after-late-response-$index")
+                reopened.load()
+                assertEquals(terminal, verify(reopened, source))
+                val stopped = runBlocking { reopened.page(thread, null, Long.MAX_VALUE, app.resources, ZoneOffset.UTC) }.cards.single()
+                assertEquals(Origin.CLIENT, stopped.terminalOrigin)
+                assertEquals(Outcome.CANCELLED, stopped.outcome)
+            }
             assertEquals(1, calls.get())
             assertEquals(1, writes.get())
         } finally {

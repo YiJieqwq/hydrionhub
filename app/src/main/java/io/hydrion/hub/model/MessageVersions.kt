@@ -68,7 +68,8 @@ internal fun Conversation.copyThrough(end: Int, name: String, time: Long, keepVe
         ids.getValue(id) to group.copy(others = group.others.map(::independent))
     }.toMap()
     return copy(id = newId(), title = name, titleSourceId = null, pinned = false, updatedAt = time,
-        messages = prefix.map(::independent), contextStart = ids[contextStart], versions = copied)
+        messages = prefix.map(::independent), contextStart = ids[contextStart], versions = copied,
+        recoveredInterruptedSources = emptySet())
 }
 
 /** Removing a prompt must never orphan or silently remove an unselected reply. */
