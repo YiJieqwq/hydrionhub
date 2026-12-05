@@ -1602,9 +1602,9 @@ class ComposerPanelJourneyTest {
 
         val frame = windowFrame()
         val drawable = ui.activity.getDrawable(R.drawable.ic_chat_toolbox)!!
-        assertEquals((23f * density).roundToInt(), drawable.intrinsicWidth)
-        assertEquals((23f * density).roundToInt(), drawable.intrinsicHeight)
-        val unit = density * 23f / 24f
+        assertEquals((22f * density).roundToInt(), drawable.intrinsicWidth)
+        assertEquals((22f * density).roundToInt(), drawable.intrinsicHeight)
+        val unit = density * 22f / 24f
         val left = area.center.x - 3f * density - 12f * unit
         val top = area.center.y - 12f * unit
         fun pixel(x: Int, y: Int) = frame.getPixel((left + x * unit).toInt(), (top + y * unit).toInt())
