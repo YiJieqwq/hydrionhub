@@ -161,7 +161,13 @@ class ChatTimelineRailTest : PlainChatFixture() {
             list.performTouchInput { up() }
             val first = screen.onAllNodesWithTag(card(fork, 0), true).fetchSemanticsNodes().firstOrNull()
             assertTrue(first == null || first.boundsInRoot.top < before)
-            assertEquals(0f, tag("drawer-workspace").fetchSemanticsNode().boundsInWindow.left, .5f)
+            val drawer = screen.onAllNodesWithTag("drawer-sheet", useUnmergedTree = true).fetchSemanticsNodes().singleOrNull()
+            val viewport = screen.onRoot().fetchSemanticsNode().boundsInRoot
+            if (drawer != null) {
+                val left = drawer.positionInRoot.x
+                val visible = minOf(viewport.right, left + drawer.size.width) - maxOf(viewport.left, left)
+                assertTrue("Scrolling beside the rail must not expose the drawer", visible <= 1f)
+            }
             rail.performTouchInput { click(Offset(centerX, height - 1f)) }
             awaitTag(card(fork, count - 1))
             home()

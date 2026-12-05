@@ -12,6 +12,7 @@ import io.hydrion.hub.model.Conversation
 import io.hydrion.hub.ui.sidebar.DrawerActions
 import io.hydrion.hub.ui.sidebar.ConversationDrawer
 import io.hydrion.hub.ui.sidebar.WorkspaceDrawer
+import android.graphics.Color
 import android.view.View
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -33,7 +34,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
-class PushDrawerTest {
+class OverlayDrawerTest {
     @get:Rule val screen = createAndroidComposeRule<MainActivity>()
 
     private val actions = DrawerActions({ false }, { _, _ -> }, { _, _ -> }, { _, _ -> }, {}, { _, _ -> false }, { _, _ -> false }, { false }, {})
@@ -265,7 +266,7 @@ class PushDrawerTest {
         }
     }
 
-    @Test fun dragMovesTheFullWidthChatAndOnlyTheExposedStripDismissesTheDrawer() {
+    @Test fun dragRevealsTheSheetOverAStationaryChatAndATapOutsideDismissesIt() {
         val vm = screen.runOnIdle { ViewModelProvider(screen.activity)[HubViewModel::class.java] }
         val draft = "尚未发送的草稿"
         val (conversation, reply) = screen.runOnIdle {
@@ -291,11 +292,17 @@ class PushDrawerTest {
             val width = chat.size.width
             val rtl = screen.activity.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
             val sign = if (rtl) -1f else 1f
-            // Sample solid menu chrome away from the glyph, border and system bars.
-            val menu = node("header-drawer-capsule").boundsInRoot
-            val sampleX = menu.center.x
-            val sampleY = (menu.top + menu.height * .77f).roundToInt()
-            val originalPixel = root.captureToImage().asAndroidBitmap().getPixel(sampleX.roundToInt(), sampleY)
+            // Sample the lit arrow in the trailing half of the Timeline button, away from the black page.
+            val action = screen.onNodeWithContentDescription(screen.activity.getString(R.string.conversation_timeline))
+                .fetchSemanticsNode().boundsInRoot
+            val arrow = if (rtl) action.left.roundToInt() until action.center.x.roundToInt()
+                else action.center.x.roundToInt() until action.right.roundToInt()
+            val sampleY = action.center.y.roundToInt()
+            val baseline = root.captureToImage().asAndroidBitmap()
+            fun intensity(pixel: Int) = Color.red(pixel) + Color.green(pixel) + Color.blue(pixel)
+            val sampleX = arrow.maxBy { x -> intensity(baseline.getPixel(x, sampleY)) }
+            val originalPixel = baseline.getPixel(sampleX, sampleY)
+            assertTrue("The baseline sample is visibly lit", intensity(originalPixel) > 100)
 
             // Hold the finger still so both sides can be sampled during the very same drag.
             root.performTouchInput {
@@ -307,13 +314,11 @@ class PushDrawerTest {
             try {
                 val sheet = node("drawer-sheet")
                 val middle = node("drawer-workspace")
-                val distance = sign * (middle.positionInRoot.x - origin.x)
-                assertTrue("Drag should expose part of the sheet", distance > 1 && distance < sheet.size.width - 1)
-                val boundary = if (rtl) sheet.positionInRoot.x else sheet.positionInRoot.x + sheet.size.width
-                val chatEdge = middle.positionInRoot.x + if (rtl) width else 0
-                assertEquals("No gap or overlap", boundary, chatEdge, 1f)
+                val sheetLeft = sheet.positionInRoot.x
+                val visibleWidth = minOf(origin.x + width, sheetLeft + sheet.size.width) - maxOf(origin.x, sheetLeft)
+                assertTrue("Drag should expose part of the sheet", visibleWidth > 1 && visibleWidth < sheet.size.width - 1)
+                assertEquals("The chat keeps its origin during the drag", origin, middle.positionInRoot)
                 assertEquals(width, middle.size.width)
-                assertEquals(origin.y, middle.positionInRoot.y, 1f)
             } finally {
                 root.performTouchInput {
                     moveTo(Offset(width * (if (rtl) .08f else .92f), center.y))
@@ -324,24 +329,25 @@ class PushDrawerTest {
             screen.onNodeWithTag("drawer-settings").assertIsDisplayed()
             val sheet = node("drawer-sheet")
             val open = node("drawer-workspace")
-            val openX = open.positionInRoot.x
+            assertEquals("The chat keeps its origin with the sheet open", origin, open.positionInRoot)
             assertEquals(width, open.size.width)
-            assertEquals(sheet.size.width.toFloat(), sign * (openX - origin.x), 1f)
+            val sheetLeft = if (rtl) origin.x + width - sheet.size.width else origin.x
+            assertEquals("The sheet rests at the leading edge", sheetLeft, sheet.positionInRoot.x, 1f)
             val cap = 348f * screen.activity.resources.displayMetrics.density
             assertEquals(minOf(width * .80f, cap), sheet.size.width.toFloat(), 1f)
             val closeLabel = screen.activity.getString(androidx.compose.ui.R.string.close_drawer)
             screen.onNode(hasContentDescription(closeLabel) and hasClickAction()).assertIsDisplayed()
             screen.onNode(hasContentDescription("消息输入框") and hasSetTextAction()).assertDoesNotExist()
-            val translatedX = (sampleX + openX - origin.x).roundToInt()
-            if (translatedX in 0 until width) {
-                val tinted = root.captureToImage().asAndroidBitmap().getPixel(translatedX, sampleY)
-                val expected = androidx.core.graphics.ColorUtils.blendARGB(originalPixel, 0xFFF5F5F5.toInt(), .12f)
-                for (shift in listOf(0, 8, 16)) {
-                    assertEquals((expected ushr shift and 255).toFloat(), (tinted ushr shift and 255).toFloat(), 2f)
-                }
+            assertTrue("The sampled arrow stays outside the drawer",
+                if (rtl) sampleX < sheetLeft else sampleX >= sheetLeft + sheet.size.width)
+            val tinted = root.captureToImage().asAndroidBitmap().getPixel(sampleX, sampleY)
+            assertTrue("The scrim darkens the same foreground pixel", intensity(tinted) < intensity(originalPixel))
+            val expected = androidx.core.graphics.ColorUtils.blendARGB(originalPixel, Color.BLACK, .32f)
+            for (shift in listOf(0, 8, 16)) {
+                assertEquals((expected ushr shift and 255).toFloat(), (tinted ushr shift and 255).toFloat(), 2f)
             }
             screen.onNodeWithText("HydrionHub").performTouchInput { click(center) }
-            assertEquals(openX, node("drawer-workspace").positionInRoot.x, 1f)
+            assertEquals(sheetLeft, node("drawer-sheet").positionInRoot.x, 1f)
 
             root.performTouchInput {
                 val strip = (width - sheet.size.width) / 2f

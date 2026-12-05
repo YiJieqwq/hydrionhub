@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextLayoutResult
@@ -417,6 +418,13 @@ class ContextWindowInteractionTest {
         draft.assertIsNotFocused().assertTextContains("Existing draft")
     }
 
+    private fun exposedDrawerWidth(): Float {
+        val sheet = screen.onAllNodesWithTag("drawer-sheet", useUnmergedTree = true)
+            .fetchSemanticsNodes().singleOrNull()?.boundsInWindow ?: return 0f
+        val windowWidth = screen.activity.window.decorView.width.toFloat()
+        return (minOf(sheet.right, windowWidth) - maxOf(sheet.left, 0f)).coerceAtLeast(0f)
+    }
+
     @Test @Config(application = SqliteNavigationFixture::class, qualifiers = "en-rUS-w407dp-h915dp-mdpi")
     fun aRightSwipeStartingOnTimelineNeverRevealsTheDrawer() {
         openFixture("Reading")
@@ -424,7 +432,6 @@ class ContextWindowInteractionTest {
         val root = screen.onRoot()
         val width = root.fetchSemanticsNode().size.width.toFloat()
         val timeline = screen.activity.getString(R.string.conversation_timeline)
-        fun drawerOffset() = tag("drawer-workspace").fetchSemanticsNode().boundsInWindow.left
         fun enterDuringSlide() {
             screen.onNodeWithContentDescription(timeline).performClick()
             clock.advanceTimeUntil(1_000) {
@@ -439,12 +446,12 @@ class ContextWindowInteractionTest {
                 val x = start + (.96f - start) * (index + 1) / 8
                 root.performTouchInput { moveTo(percentOffset(x, .55f), stepMs) }
                 clock.advanceTimeByFrame()
-                offsets.add(drawerOffset())
+                offsets.add(exposedDrawerWidth())
             }
             root.performTouchInput { up() }
             repeat(30) {
                 clock.advanceTimeByFrame()
-                offsets.add(drawerOffset())
+                offsets.add(exposedDrawerWidth())
             }
             assertTrue("Drawer exposed during Timeline swipe from $start at $stepMs ms/step: $offsets",
                 offsets.all { it == 0f })
@@ -462,11 +469,11 @@ class ContextWindowInteractionTest {
                 moveTo(percentOffset(.51f, .55f), 24)
             }
             clock.advanceTimeByFrame()
-            assertEquals(0f, drawerOffset(), 0f)
+            assertEquals(0f, exposedDrawerWidth(), 0f)
             root.performTouchInput { cancel() }
             repeat(30) {
                 clock.advanceTimeByFrame()
-                assertEquals("Drawer after a cancelled transition", 0f, drawerOffset(), 0f)
+                assertEquals("Drawer after a cancelled transition", 0f, exposedDrawerWidth(), 0f)
             }
             if (screen.onAllNodesWithTag("thread-timeline").fetchSemanticsNodes().isNotEmpty()) {
                 returnSwipe(.19f, 20)
@@ -486,12 +493,12 @@ class ContextWindowInteractionTest {
                 cancel()
             }
             clock.advanceTimeBy(600)
-            assertEquals(0f, drawerOffset(), 0f)
+            assertEquals(0f, exposedDrawerWidth(), 0f)
             tag("thread-timeline").assertIsDisplayed()
             returnSwipe(.22f, 20)
             root.performTouchInput { swipe(percentOffset(.18f, .55f), percentOffset(.94f, .55f), 350) }
             clock.advanceTimeBy(600)
-            assertTrue("A new Chat swipe opens the drawer", drawerOffset() > width * .7f)
+            assertTrue("A new Chat swipe opens the drawer", exposedDrawerWidth() > width * .7f)
         } finally { clock.autoAdvance = true }
     }
 
@@ -708,6 +715,135 @@ class ContextWindowInteractionTest {
             assertArrayEquals(source.readBytes(), activity.contentResolver.openInputStream(Uri.parse(selected.uri))!!.use { it.readBytes() })
         }
         assertEquals("Existing draft", model().state.value.draft.text)
+    }
+
+    @Test fun chatStaysUnderTheMovingDrawerOnFastAndSlowSwipes() {
+        openFixture("Reading")
+        val root = screen.onRoot()
+        val width = root.fetchSemanticsNode().size.width
+        // Keep the actual message's coordinates even when the overlay hides Chat from accessibility.
+        val text = screen.onNodeWithText("A fixture question", useUnmergedTree = true).assertIsDisplayed()
+            .fetchSemanticsNode().layoutInfo.coordinates
+        fun messagePosition() = screen.runOnUiThread { check(text.isAttached); text.localToWindow(Offset.Zero) }
+        val original = messagePosition()
+        navigationFrame("drawer-overlay-closed")
+        val clock = screen.mainClock
+        clock.autoAdvance = false
+        try {
+            for (stepMs in listOf(12L, 90L)) {
+                root.performTouchInput { down(percentOffset(.07f, .5f)) }
+                for (x in listOf(.17f, .32f, .59f, .92f)) {
+                    root.performTouchInput { moveTo(percentOffset(x, .5f), stepMs) }
+                    clock.advanceTimeByFrame()
+                    if (x == .32f) {
+                        assertTrue("Held drawer should be partially visible", exposedDrawerWidth() in 1f..width * .45f)
+                        if (stepMs == 12L) navigationFrame("drawer-overlay-held")
+                    }
+                    assertEquals("The message stays fixed under the moving sheet, step=$stepMs x=$x", original, messagePosition())
+                }
+                root.performTouchInput { up() }
+                clock.advanceTimeBy(600)
+                assertTrue("Swipe opened the visible sheet", exposedDrawerWidth() > width * .7f)
+                assertEquals(original, messagePosition())
+                if (stepMs == 12L) navigationFrame("drawer-overlay-open")
+                root.performTouchInput { click(percentOffset(.95f, .50f)) }
+                clock.advanceTimeBy(600)
+                assertEquals("Tapping the scrim closes the sheet", 0f, exposedDrawerWidth(), 0f)
+                assertEquals(original, messagePosition())
+            }
+        } finally { clock.autoAdvance = true }
+    }
+
+    @Test fun drawerSearchRequiresATapWhenOpeningWithALaggingIme() {
+        openFixture("Reading")
+        val root = screen.onNode(isRoot() and hasAnyDescendant(hasTestTag("drawer-workspace")), useUnmergedTree = true)
+        val field = screen.onNode(hasSetTextAction() and hasContentDescription("消息输入框"))
+        val filter = hasSetTextAction() and hasContentDescription(screen.activity.getString(R.string.drawer_search))
+        val ime = shadowOf(screen.activity.getSystemService(InputMethodManager::class.java))
+        val selection = TextRange(7)
+        val clock = screen.mainClock
+        for (stepMs in listOf(12L, 90L)) {
+            field.performClick().performTextInputSelection(selection)
+            field.assertIsFocused()
+            keyboard(300)
+            screen.waitForIdle()
+            assertTrue("The chat input opened the platform keyboard", ime.isSoftInputVisible)
+            val visibility = mutableListOf<Boolean>()
+            ime.setSoftInputVisibilityHandler { visible -> visibility += visible }
+            fun checkPassive(phase: String) {
+                val nodes = screen.onAllNodes(filter, useUnmergedTree = true).fetchSemanticsNodes()
+                assertFalse("Drawer search stole focus during $phase, step=$stepMs",
+                    nodes.any { it.config.contains(SemanticsProperties.Focused) && it.config[SemanticsProperties.Focused] })
+                assertFalse("Keyboard reopened during $phase, step=$stepMs: $visibility", true in visibility)
+            }
+            clock.autoAdvance = false
+            try {
+                root.performTouchInput { down(percentOffset(.07f, .47f)) }
+                val flick = stepMs == 12L
+                val stops = if (flick) listOf(.13f, .20f, .29f, .40f) else listOf(.21f, .34f, .55f, .73f, .94f)
+                for (x in stops) {
+                    root.performTouchInput { moveTo(percentOffset(x, .47f), stepMs) }
+                    clock.advanceTimeByFrame()
+                    checkPassive("held at $x")
+                }
+                if (flick) {
+                    val sheetWidth = tag("drawer-sheet").fetchSemanticsNode().size.width
+                    assertTrue("Velocity must open the drawer from below its midpoint", exposedDrawerWidth() in 1f..(sheetWidth / 2f - 1f))
+                    field.assertIsFocused()
+                }
+                root.performTouchInput { up() }
+                repeat(28) {
+                    clock.advanceTimeByFrame()
+                    checkPassive("settling frame $it")
+                }
+                assertTrue("Drawer stays open despite the old 300dp IME inset", exposedDrawerWidth() > screen.activity.window.decorView.width * .7f)
+                screen.onNode(hasContentDescription("消息输入框") and hasSetTextAction(), useUnmergedTree = true)
+                    .assertIsNotFocused()
+                assertTrue("Opening the drawer hid the source keyboard: $visibility", false in visibility)
+                assertFalse("The keyboard remains hidden until search is tapped", ime.isSoftInputVisible)
+                keyboard(0)
+                clock.advanceTimeBy(240)
+                checkPassive("after the delayed inset clears")
+            } finally {
+                ime.setSoftInputVisibilityHandler { }
+                clock.autoAdvance = true
+            }
+            val search = screen.onNode(filter)
+            search.assertIsNotFocused().performTouchInput { click() }
+            search.assertIsFocused().performTextReplacement("Reading")
+            search.assertTextContains("Reading")
+            assertEquals("Searching never edits the chat draft", "Existing draft", model().state.value.draft.text)
+            root.performTouchInput { click(percentOffset(.96f, .47f)) }
+            field.assertIsDisplayed().assertTextContains("Existing draft")
+            assertEquals(selection, field.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+        }
+    }
+
+    @Test fun reversingAShallowDrawerDragKeepsTheComposerFocused() {
+        openFixture("Reading")
+        val root = screen.onNode(isRoot() and hasAnyDescendant(hasTestTag("drawer-workspace")), useUnmergedTree = true)
+        val field = screen.onNode(hasSetTextAction() and hasContentDescription("消息输入框"))
+        val selection = TextRange(3, 7)
+        field.performClick().performTextInputSelection(selection)
+        field.assertIsFocused()
+        keyboard(300)
+        val clock = screen.mainClock
+        clock.autoAdvance = false
+        try {
+            root.performTouchInput {
+                down(percentOffset(.07f, .46f))
+                moveTo(percentOffset(.17f, .46f), 120)
+                moveTo(percentOffset(.29f, .46f), 120)
+            }
+            clock.advanceTimeByFrame()
+            assertTrue("Held below the opening threshold", exposedDrawerWidth() in 1f..screen.activity.window.decorView.width * .30f)
+            field.assertIsFocused()
+            root.performTouchInput { moveTo(percentOffset(.08f, .46f), 160); up() }
+            clock.advanceTimeBy(600)
+            assertEquals(0f, exposedDrawerWidth(), 0f)
+            field.assertIsFocused().assertTextContains("Existing draft")
+            assertEquals(selection, field.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+        } finally { clock.autoAdvance = true }
     }
 
     @Test fun drawerSearchHintAndTypedQueryUseTheComposerSize() {
@@ -1478,6 +1614,19 @@ class ContextWindowInteractionTest {
     @Test @Config(qualifiers = "ar-rEG-ldrtl-w393dp-h852dp-xhdpi")
     fun darkDrawerDividerFacesChatInRtl() = checkDrawerDrag(density = 2f, rtl = true)
 
+    private data class ChatPixel(val x: Int, val y: Int, val original: Int) {
+        fun assertUnderScrim(image: Bitmap, fraction: Float) {
+            val drawn = image.getPixel(x, y)
+            val keep = 1f - .32f * fraction
+            for (shift in listOf(16, 8, 0)) {
+                val before = (original ushr shift) and 255
+                val after = (drawn ushr shift) and 255
+                assertEquals("Chat pixel ($x,$y), fraction=$fraction, original=$original drawn=$drawn",
+                    (before * keep).roundToInt().toFloat(), after.toFloat(), 1f)
+            }
+        }
+    }
+
     private fun checkDrawerDrag(density: Float, rtl: Boolean = false) {
         openFixture("Reading")
         assertEquals(density, screen.density.density, 0f)
@@ -1486,23 +1635,36 @@ class ContextWindowInteractionTest {
         val sign = if (rtl) -1 else 1
         val sheetColor = 0xFF212121.toInt()
         val divider = 0xFF424242.toInt()
+        val actions = tag("header-actions-capsule").fetchSemanticsNode().boundsInWindow.roundToIntRect()
+        val sheetWidth = minOf(.8f * width, 348 * density).roundToInt()
+        lateinit var icon: ChatPixel
+        paintedFrame { image ->
+            val xs = if (rtl) actions.left until minOf(actions.right, width - sheetWidth)
+                else maxOf(actions.left, sheetWidth) until actions.right
+            icon = (actions.top until actions.bottom).firstNotNullOf { y ->
+                xs.firstOrNull { x -> Color.green(image.getPixel(x, y)) >= 200 }
+                    ?.let { x -> ChatPixel(x, y, image.getPixel(x, y)) }
+            }
+        }
         fun sample(partial: Boolean) {
             val node = tag("drawer-sheet").assertIsDisplayed().fetchSemanticsNode()
             val visible = node.boundsInWindow.roundToIntRect()
             val seam = if (rtl) visible.left else visible.right
             val chat = tag("drawer-workspace").fetchSemanticsNode().boundsInWindow.roundToIntRect()
-            assertEquals(seam, if (rtl) chat.right else chat.left)
+            assertEquals("The drawer overlays the unchanged Chat viewport", 0, chat.left)
+            assertEquals(width, chat.right)
             assertEquals(minOf(.8f * width, 348 * density), node.size.width.toFloat(), 1f)
             if (partial) assertTrue("Drawer held between anchors: $visible", visible.width in 3 until node.size.width)
             else assertEquals(node.size.width, visible.width)
             val firstChatPixel = if (rtl) seam - 1 else seam
-            val scrim = (245 * .12f * visible.width / node.size.width).roundToInt()
+            val fraction = visible.width.toFloat() / node.size.width
             // The selected conversation paints its highlight all the way to the moving divider.
             val sampleRows = listOf("Over", "Unknown").map { title ->
                 screen.onNode(hasText(title) and hasClickAction() and hasAnyAncestor(hasTestTag("drawer-conversation-list")))
                     .assertIsNotSelected().assertIsDisplayed().fetchSemanticsNode().boundsInWindow.center.y.roundToInt()
             }
             paintedFrame { image ->
+                icon.assertUnderScrim(image, fraction)
                 for (y in sampleRows) {
                     for (distance in -8..5) {
                         val x = firstChatPixel + sign * distance
@@ -1510,10 +1672,7 @@ class ContextWindowInteractionTest {
                         when {
                             distance < -2 -> assertEquals("Sidebar fill at ($x,$y)", sheetColor, pixel)
                             distance < 0 -> assertEquals("Divider at ($x,$y)", divider, pixel)
-                            else -> {
-                                assertEquals(Color.rgb(Color.red(pixel), Color.red(pixel), Color.red(pixel)), pixel)
-                                assertEquals("Chat scrim at ($x,$y)", scrim.toFloat(), Color.red(pixel).toFloat(), 1f)
-                            }
+                            else -> assertEquals("Black chat stays black beside the sheet at ($x,$y)", Color.BLACK, pixel)
                         }
                     }
                 }
@@ -1532,6 +1691,9 @@ class ContextWindowInteractionTest {
             root.performTouchInput { moveTo(Offset(width * (if (rtl) .08f else .92f), center.y)); up() }
         }
         sample(partial = false)
+        back()
+        paintedFrame { image -> assertEquals("Closing restores the same header glyph pixel", icon.original, image.getPixel(icon.x, icon.y)) }
+        tag("header-drawer-capsule").performTouchInput { click() }
         tag("drawer-conversation-list").performScrollToNode(hasText("Over"))
         screen.onNode(hasText("Over") and hasAnyAncestor(hasTestTag("drawer-conversation-list")), useUnmergedTree = true)
             .performTouchInput { click() }
@@ -1546,11 +1708,26 @@ class ContextWindowInteractionTest {
         val original = styles.style.value
         try {
             screen.runOnIdle { styles.update { it.copy(tone = MessageTone.Light) } }
-            tag("header-drawer-capsule").performTouchInput { click() }
+            val root = screen.onRoot()
+            val width = root.fetchSemanticsNode().size.width
+            val x = width - (6 * screen.density.density).roundToInt()
+            val y = tag("floating-header").fetchSemanticsNode().boundsInWindow.bottom.roundToInt() + 2
+            lateinit var background: ChatPixel
+            paintedFrame { image -> background = ChatPixel(x, y, image.getPixel(x, y)) }
+            assertEquals("Confirmed light page before opening", 0xFFFAFAFB.toInt(), background.original)
+            root.performTouchInput { down(percentOffset(.04f, .50f)); moveTo(percentOffset(.32f, .50f), 90) }
+            val sheet = tag("drawer-sheet").assertIsDisplayed().fetchSemanticsNode()
+            val fraction = exposedDrawerWidth() / sheet.size.width
+            assertTrue(fraction > 0f && fraction < 1f)
+            try { paintedFrame { background.assertUnderScrim(it, fraction) } }
+            finally { root.performTouchInput { moveTo(percentOffset(.92f, .5f), 90); up() } }
             val bounds = tag("drawer-sheet").assertIsDisplayed().fetchSemanticsNode().boundsInWindow.roundToIntRect()
             paintedFrame { image ->
-                for (x in bounds.right - 8 until bounds.right) assertEquals(Color.BLACK, image.getPixel(x, bounds.center.y))
+                background.assertUnderScrim(image, 1f)
+                for (edge in bounds.right - 8 until bounds.right) assertEquals(Color.BLACK, image.getPixel(edge, bounds.center.y))
             }
+            back()
+            paintedFrame { assertEquals("Light page restored", background.original, it.getPixel(x, y)) }
         } finally { screen.runOnIdle { styles.update { original } } }
     }
 

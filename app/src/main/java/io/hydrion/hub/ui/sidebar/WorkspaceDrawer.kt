@@ -3,7 +3,6 @@ package io.hydrion.hub.ui.sidebar
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.DrawerDefaults
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
@@ -18,25 +17,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.res.stringResource
 import io.hydrion.hub.R
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.hydrion.hub.model.Mode
 import io.hydrion.hub.ui.messages.LocalMessageStyle
 import io.hydrion.hub.ui.messages.MessageTone
-import kotlin.math.roundToInt
 
 @Composable
 internal fun WorkspaceDrawer(
@@ -53,10 +51,7 @@ internal fun WorkspaceDrawer(
         val visible by remember(drawer, widthPx) { derivedStateOf {
             drawer.isOpen || drawer.targetValue == DrawerValue.Open || drawer.currentOffset > -widthPx + 1f
         } }
-        // Keep the focused editor attached when the mode changes. Only Chat's body
-        // follows the sheet; Image keeps Material's usual overlay and scrim.
         ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = !chat || gesturesEnabled,
-            scrimColor = if (chat) MaterialTheme.colorScheme.onSurface.copy(alpha = .12f) else DrawerDefaults.scrimColor,
             drawerContent = {
                 val edge = if (chat && LocalMessageStyle.current.tone == MessageTone.Dark) Modifier.drawWithContent {
                     drawContent()
@@ -65,19 +60,16 @@ internal fun WorkspaceDrawer(
                     val x = if (layoutDirection == LayoutDirection.Ltr) size.width - stroke else 0f
                     drawRect(Color(0xFF424242), Offset(x, 0f), Size(stroke, size.height))
                 } else Modifier
-                DrawerPane(disabled = chat && !visible, modifier = edge) { drawerContent(width, visible) }
+                // Material requests drawer focus at the open anchor. In touch mode land on the
+                // pane itself; entering an editable search field would start another IME session.
+                val inputMode = LocalInputModeManager.current
+                val touchLanding = if (chat && visible) Modifier.focusProperties {
+                    if (inputMode.inputMode == InputMode.Touch) canFocus = true
+                } else Modifier
+                DrawerPane(disabled = chat && !visible, modifier = edge.then(touchLanding)) { drawerContent(width, visible) }
             },
         ) {
-            Box(Modifier.fillMaxSize().offset {
-                val offset = drawer.currentOffset
-                val reveal = when {
-                    !chat -> 0
-                    offset.isFinite() -> (widthPx + offset.roundToInt()).coerceIn(0, widthPx)
-                    drawer.isOpen -> widthPx
-                    else -> 0
-                }
-                IntOffset(reveal, 0)
-            }.testTag("drawer-workspace")) {
+            Box(Modifier.fillMaxSize().testTag("drawer-workspace")) {
                 val opening = drawer.targetValue == DrawerValue.Open
                 DrawerPane(disabled = chat && (drawer.isOpen || opening || workspaceCovered),
                     modifier = Modifier.fillMaxSize(), content = content)

@@ -246,10 +246,8 @@ class ComposerModeSwitchTest {
                         val (visible, width) = sheetExposure() ?: return@await false
                         width > 0 && visible >= width - 1f && screen.onNode(row).isDisplayed()
                     }
-                    if (sourceMode == Mode.Image) {
-                        assertEquals("Image's modal drawer leaves the editor in place", closedX,
-                            body.fetchSemanticsNode().positionInRoot.x, 1f)
-                    }
+                    assertEquals("$sourceMode drawer leaves the workspace in place", closedX,
+                        body.fetchSemanticsNode().positionInRoot.x, 1f)
                     screen.onNode(row).performTouchInput { click(center) }
                     await("drawer tap selects ${id.take(8)} $mode and its draft") {
                         val current = store.state.value
