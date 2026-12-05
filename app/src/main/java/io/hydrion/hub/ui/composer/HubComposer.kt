@@ -5,6 +5,7 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.EaseOutCubic
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.snap
@@ -172,6 +173,7 @@ private val FoldedEditorMinHeight = 49.25.dp
 private val OpenTextTop = 16.dp
 private val TextBottom = 4.dp
 
+private const val DraftLineResizeMillis = 165
 private const val AttachmentResizeMillis = 80
 private const val AttachmentRevealDelayMillis = 64
 private const val AttachmentFadeMillis = 112
@@ -589,6 +591,12 @@ internal fun HubComposer(
     val controlRowHeight = 47.75.dp
     val editorTextStyle = if (chat) MaterialTheme.typography.bodyLarge.forChatText(ChatMessageWeight) else MaterialTheme.typography.bodyLarge
     val textTop = lerp(FoldedTextTop, OpenTextTop, toolbar)
+    // The toolbar stays docked while wrapping reveals the next line below the first.
+    // Let keyboard, page and panel transitions continue to own their own geometry.
+    val draftLineResize = if (chat && focused && expansion == 1f && timelineFraction == 0f &&
+        !morphingEditor && !pickerOpen && !dictating) {
+        Modifier.animateContentSize(tween(DraftLineResizeMillis, easing = EaseOutCubic), Alignment.TopStart)
+    } else Modifier
     val safeArea = WindowInsets.safeDrawing
     // Keep the same measured node between the capsule and its parent when the picker opens.
     val pickerRoom = Modifier.layout { measurable, limits ->
@@ -733,7 +741,7 @@ internal fun HubComposer(
                                             val visibleTextLine = if (chatPicker != null)
                                                 Modifier.testTag("composer-editable-text").then(if (effortAtEditor) Modifier else editorTap)
                                             else Modifier
-                                            Box(Modifier.fillMaxWidth().trackPickerEditor(chatPicker, textOnly = true)
+                                            Box(Modifier.fillMaxWidth().then(draftLineResize).trackPickerEditor(chatPicker, textOnly = true)
                                                 .then(visibleTextLine).offset(x = (FoldedTextStart - OpenTextStart) * timelineFraction * toolbar,
                                                     y = 3.dp * timelineFraction * toolbar).panelPromptOrigin(), contentAlignment = Alignment.CenterStart) {
                                                 if (editorValue.text.isEmpty()) {

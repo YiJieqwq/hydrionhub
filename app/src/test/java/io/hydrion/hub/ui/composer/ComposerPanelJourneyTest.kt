@@ -22,6 +22,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.unit.roundToIntRect
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -504,6 +505,151 @@ class ComposerPanelJourneyTest {
         }
         assertEquals(listOf(photo), vm.state.value.draft.attachments)
         assertEquals(if (focusedEmpty) "" else draft, vm.state.value.draft.text)
+    }
+
+    private fun draftLayout(): TextLayoutResult {
+        val layouts = mutableListOf<TextLayoutResult>()
+        editor.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        return layouts.single()
+    }
+
+    @Test fun naturalDraftWrapAndBackspaceResizeOnlyTheUpperEdge() {
+        editor.performClick()
+        keyboard(260)
+        // Derive the one-line limit from the actual font and available width.
+        val probe = "今天想沿着河边散步看看傍晚的云和刚刚开花的树".repeat(3)
+        editor.performTextReplacement(probe)
+        val measured = draftLayout()
+        assertTrue(measured.lineCount > 1)
+        val firstLine = probe.take(measured.getLineEnd(0))
+        editor.performTextReplacement(firstLine.dropLast(1))
+        val single = shell
+        val controls = listOf("chat-composer-attach", "chat-model-trigger", "chat-composer-send").associateWith(::bounds)
+        val clock = ui.mainClock
+        fun travel(phase: String, edit: () -> Unit): List<Rect> {
+            val frames = mutableListOf(shell)
+            val prefix = "chat-draft-wrap-$phase"
+            capture("$prefix-00")
+            edit()
+            repeat(18) { i ->
+                clock.advanceTimeByFrame()
+                val box = shell
+                frames += box
+                assertEquals("Dock bottom during $phase", single.bottom, box.bottom, 1f)
+                assertEquals(single.left, box.left, 1f)
+                assertEquals(single.right, box.right, 1f)
+                for ((tag, expected) in controls) assertEquals("$tag during $phase", expected, bounds(tag))
+                if (i < 10 && phase != "within-line") capture("$prefix-${(i + 1).toString().padStart(2, '0')}")
+            }
+            System.getenv("HYDRION_PANEL_PREVIEW_DIR")?.let { dir ->
+                File(dir, "$prefix.csv").writeText("frame,top_px,bottom_px,height_px\n" +
+                    frames.mapIndexed { i, r -> "$i,${r.top},${r.bottom},${r.height}" }.joinToString("\n"))
+            }
+            return frames
+        }
+        fun assertEased(phase: String, frames: List<Rect>) {
+            val heights = frames.map { it.height }
+            val start = heights.first()
+            val end = heights.last()
+            val sign = if (end > start) 1 else -1
+            assertTrue("$phase needs visibly distinct intermediate heights: $heights",
+                heights.filter { (it - start) * sign > 1 && (end - it) * sign > 1 }.distinct().size >= 2)
+            assertTrue("$phase progresses toward its endpoint: $heights", heights.zipWithNext().all { (a, b) ->
+                (b - a) * sign >= -1f && abs(b - a) < abs(end - start) * .75f
+            })
+        }
+        clock.autoAdvance = false
+        try {
+            val within = travel("within-line") { editor.performTextInput(firstLine.last().toString()) }
+            assertEquals(1, draftLayout().lineCount)
+            assertTrue("Typing within a line leaves all bounds unchanged", within.all { it == single })
+            val up = travel("grow") { editor.performTextInput(probe[firstLine.length].toString()) }
+            assertEquals(2, draftLayout().lineCount)
+            assertTrue("Only the upper edge moves upward", up.last().top < single.top - 4f)
+            assertEased("Wrapping", up)
+            val down = travel("shrink") { editor.performKeyInput { pressKey(Key.Backspace) } }
+            assertEquals(1, draftLayout().lineCount)
+            assertEquals(single, down.last())
+            assertEased("Backspace", down)
+        } finally { clock.autoAdvance = true }
+        editor.assertIsFocused().assertTextEquals(firstLine)
+        assertEquals(TextRange(firstLine.length), editor.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+        assertEquals(firstLine, vm.state.value.draft.text)
+    }
+
+    @Test fun draftResizeCanReverseBeforeItsEndpoint() {
+        editor.performClick()
+        keyboard(260)
+        val first = "First"
+        val twoLines = "$first\nSecond"
+        editor.performTextReplacement(twoLines)
+        val tall = shell
+        editor.performTextReplacement(first)
+        val short = shell
+        val clock = ui.mainClock
+        clock.autoAdvance = false
+        try {
+            editor.performTextInput("\nSecond")
+            var height = short.height
+            for (frame in 1..18) {
+                clock.advanceTimeByFrame()
+                height = shell.height
+                if (height > short.height + (tall.height - short.height) * .25f) break
+            }
+            assertTrue("Reverse while still growing: $height between ${short.height} and ${tall.height}",
+                height > short.height + 1 && height < tall.height - 1)
+            editor.performTextReplacement(first)
+            val returning = List(18) { clock.advanceTimeByFrame(); shell.height }
+            assertTrue("Reversal does not finish the previous growth: $height → $returning", returning.max() < tall.height - 1)
+            assertTrue("Reversal animates from the current height: $returning",
+                returning.any { it > short.height && it < tall.height })
+            assertEquals(short, shell)
+        } finally { clock.autoAdvance = true }
+        assertEquals(first, vm.state.value.draft.text)
+    }
+
+    @Test fun fiveLineDraftScrollsInsideTheStationaryComposer() {
+        editor.performClick()
+        keyboard(260)
+        val five = (1..5).joinToString("\n") { "短$it" }
+        val long = five + "\n" + (6..8).joinToString("\n") { "长$it " + "W".repeat(12) }
+        editor.performTextReplacement(five)
+        assertEquals(5, draftLayout().lineCount)
+        val fiveBox = shell
+        val field = tag("composer-editable-text").fetchSemanticsNode().boundsInWindow
+        editor.performTextInput(long.removePrefix(five))
+        assertEquals(8, draftLayout().lineCount)
+        assertEquals("The editor scrolls internally after line five", fiveBox, shell)
+        assertEquals(field, tag("composer-editable-text").fetchSemanticsNode().boundsInWindow)
+        // Only the last three lines have ink in this x-range. Read the actual pixels after scrolling.
+        val layout = draftLayout()
+        val left = (field.left + (0..4).maxOf(layout::getLineRight) + 4 * ui.density.density).roundToInt()
+        val right = (field.left + (5..7).minOf(layout::getLineRight) - 2 * ui.density.density).roundToInt()
+        assertTrue(right > left)
+        fun wideLineInk(position: String): Int {
+            ui.waitForIdle()
+            val frame = windowFrame()
+            capture("chat-draft-five-lines-$position", frame)
+            var ink = 0
+            for (y in field.top.toInt() until field.bottom.toInt()) for (x in left..right) {
+                val color = frame.getPixel(x, y)
+                if (minOf(Color.red(color), Color.green(color), Color.blue(color)) > 160) ink++
+            }
+            return ink
+        }
+        fun scrollTo(start: Boolean) = tag("composer-editable-text").performTouchInput {
+            val top = Offset(centerX, height * .06f)
+            val bottom = Offset(centerX, height * .94f)
+            swipe(if (start) top else bottom, if (start) bottom else top, durationMillis = 340)
+        }
+        assertTrue("Caret at end reveals the long tail lines", wideLineInk("initial-end") > 20)
+        scrollTo(start = true)
+        assertEquals("Dragging to the five short opening lines scrolls the tail away", 0, wideLineInk("start"))
+        scrollTo(start = false)
+        assertTrue("Dragging back shows the long tail lines again", wideLineInk("end") > 20)
+        assertEquals(fiveBox, shell)
+        editor.assertIsFocused().assertTextEquals(long)
+        assertEquals(TextRange(long.length), editor.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
     }
 
     @Test fun immediateCameraResultDoesNotJumpAtThePanelToEditorHandoff() {
