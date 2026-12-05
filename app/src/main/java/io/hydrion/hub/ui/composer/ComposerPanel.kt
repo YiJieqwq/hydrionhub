@@ -99,7 +99,8 @@ private val HandleHeight = 40.dp
 internal fun ComposerPanelBody(
     clock: PanelTravelClock?, requested: Boolean, returningDraft: Boolean,
     sideInset: Dp, expandedSide: Dp, bottomGap: Dp, dockGapChange: Dp, foldedInset: Dp,
-    handleId: String, dismiss: () -> Unit, panel: (@Composable () -> Unit)?, draft: @Composable () -> Unit,
+    returningWithAttachment: Boolean, handleId: String, dismiss: () -> Unit,
+    panel: (@Composable () -> Unit)?, draft: @Composable () -> Unit,
 ) {
     val currentClock by rememberUpdatedState(clock)
     val isRequested by rememberUpdatedState(requested)
@@ -143,7 +144,9 @@ internal fun ComposerPanelBody(
             val sheet = children[1].measure(Constraints(minWidth = targetWidth, maxWidth = targetWidth, maxHeight = cap))
             val handle = children[2].measure(Constraints(maxWidth = limits.maxWidth, maxHeight = sheet.height))
             pull.sourceScale = (1f - 2f * (foldedInset - expandedSide).toPx() / targetWidth.coerceAtLeast(1)).coerceIn(.65f, 1f)
-            val sourceHeight = pull.editorHeight.takeIf { it > 0 } ?: editor.height
+            val entryHeight = pull.editorHeight.takeIf { it > 0 } ?: editor.height
+            // A fast picker may deliver a photo before its panel finishes closing.
+            val sourceHeight = if (returningWithAttachment) maxOf(entryHeight, editor.height) else entryHeight
             pull.expandedHeight = sheet.height
             pull.dragTravel = (sheet.height - sourceHeight - dockGapChange.toPx()).coerceAtLeast(1f)
             val height = (sourceHeight + (sheet.height - sourceHeight) * p).roundToInt().coerceIn(0, limits.maxHeight)

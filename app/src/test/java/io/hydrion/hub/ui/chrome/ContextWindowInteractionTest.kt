@@ -627,6 +627,7 @@ class ContextWindowInteractionTest {
     fun attachmentChoicesUseTheirRealActivityContractsAndPreserveTheDraft() {
         openFixture("Reading")
         val activity = screen.activity
+        requireNotNull(activity.contentResolver.acquireContentProviderClient("${activity.packageName}.images")).close()
         val host = shadowOf(activity)
         fun launch(label: String): Intent {
             tag("chat-composer-attach").performTouchInput { click() }

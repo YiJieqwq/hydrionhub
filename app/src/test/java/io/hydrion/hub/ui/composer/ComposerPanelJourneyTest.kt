@@ -2,12 +2,16 @@
 
 package io.hydrion.hub.ui.composer
 
+import android.app.Activity
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Color
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.view.PixelCopy
 import android.view.View
 import android.view.Window
@@ -92,6 +96,12 @@ class ComposerPanelJourneyTest {
     private val shell get() = bounds("composer-capsule")
     private val editor get() = ui.onNode(hasContentDescription("消息输入框") and hasSetTextAction())
     private fun back() = ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
+
+    private fun startAttachmentProvider() {
+        // Each simulated install has its own filesDir even when Robolectric reuses the JVM.
+        val context = ui.activity.applicationContext
+        requireNotNull(context.contentResolver.acquireContentProviderClient("${context.packageName}.images")).close()
+    }
 
     @Before fun loadOfflineCatalog() {
         vm = ui.runOnIdle { ViewModelProvider(ui.activity)[HubViewModel::class.java] }
@@ -203,6 +213,7 @@ class ComposerPanelJourneyTest {
     private fun scrollMax(id: String) = tag(id).fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].maxValue()
 
     @Test fun chatDraftFileAndPhotoPreviewsScrollAndRemoveIndependently() {
+        startAttachmentProvider()
         val context = ui.activity.applicationContext
         val copies = File(context.cacheDir, "copies").apply { mkdirs() }
         val photoFile = File.createTempFile("composer-square-", ".png", copies)
@@ -290,6 +301,205 @@ class ComposerPanelJourneyTest {
             editor.assertIsFocused().assertTextEquals(draft)
             assertEquals(selection, editor.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
         } finally { photoFile.delete() }
+    }
+
+    private fun sampleAttachmentTravel(capturePrefix: String? = null, action: () -> Unit): List<Rect> {
+        val clock = ui.mainClock
+        val frames = mutableListOf(shell)
+        clock.autoAdvance = false
+        try {
+            if (capturePrefix != null) capture("$capturePrefix-00")
+            action()
+            repeat(32) { i ->
+                clock.advanceTimeByFrame()
+                frames += shell
+                if (capturePrefix != null && (i < 16 || i == 31))
+                    capture("$capturePrefix-" + (i + 1).toString().padStart(2, '0'))
+            }
+        } finally { clock.autoAdvance = true }
+        if (capturePrefix != null) System.getenv("HYDRION_PANEL_PREVIEW_DIR")?.let { directory ->
+            File(directory, "$capturePrefix.csv").writeText(buildString {
+                appendLine("frame,left_px,top_px,right_px,bottom_px,height_px")
+                frames.forEachIndexed { index, box ->
+                    appendLine("$index,${box.left},${box.top},${box.right},${box.bottom},${box.height}")
+                }
+            })
+        }
+        return frames
+    }
+
+    private fun assertAttachmentTravel(label: String, frames: List<Rect>) {
+        val heights = frames.map { it.height }
+        val travel = heights.last() - heights.first()
+        val dp = ui.density.density
+        assertTrue("$label endpoints: $heights", abs(travel) > 40f * dp)
+        val steps = heights.zipWithNext { before, after -> (after - before) * if (travel >= 0) 1f else -1f }
+        assertTrue("$label should pass through several intermediate heights: $heights",
+            heights.distinct().size >= 5)
+        assertTrue("$label should keep travelling in the intended direction: $heights", steps.all { it >= -1f })
+        assertTrue("$label should not jump most of the total distance in a single frame: $heights",
+            steps.max() <= abs(travel) * .5f + 1f)
+    }
+
+    private fun takeFixturePhoto(): Intent {
+        startAttachmentProvider()
+        ui.onNodeWithText(ui.activity.getString(R.string.chat_attach_camera)).performTouchInput { click() }
+        val activity = shadowOf(ui.activity)
+        val request = requireNotNull(activity.nextStartedActivityForResult).intent
+        assertEquals(MediaStore.ACTION_IMAGE_CAPTURE, request.action)
+        @Suppress("DEPRECATION") val output = requireNotNull(request.getParcelableExtra<Uri>(MediaStore.EXTRA_OUTPUT))
+        val bitmap = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(Color.rgb(56, 117, 132))
+            ui.activity.contentResolver.openOutputStream(output)!!.use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        } finally { bitmap.recycle() }
+        return request
+    }
+
+    @Test fun blankChatReturnsSmoothlyToTheFoldedCapsuleAfterRemovingTheCameraResult() {
+        ui.runOnIdle { vm.setDraft("") }
+        val folded = shell
+        val messages = ui.runOnIdle { vm.state.value.current.messages }
+        editor.assertIsNotFocused()
+        tag("chat-composer-attach").performTouchInput { click() }
+        val request = takeFixturePhoto()
+        tag("chat-attachments-page").assertDoesNotExist()
+        assertEquals("The camera opened from the keyboard-hidden folded dock", folded, shell)
+        val beforeShow = shows
+        val adding = sampleAttachmentTravel {
+            ui.runOnUiThread { shadowOf(ui.activity).receiveResult(request, Activity.RESULT_OK, Intent()) }
+        }
+        val attachment = ui.runOnIdle { vm.state.value.draft.attachments.single() }
+        val close = ui.onNodeWithContentDescription(ui.activity.getString(R.string.chat_remove_draft_attachment, attachment.name))
+        tag("draftImage:${attachment.id}").assertIsDisplayed()
+        val removing = sampleAttachmentTravel("draft-last-photo-remove") {
+            close.performTouchInput { click() }
+            assertTrue("Removal commits when tapped", vm.state.value.draft.attachments.isEmpty())
+        }
+        // Capture both complete paths before diagnosing a failure in either direction.
+        assertAttachmentTravel("photo removed from the parked dock", removing)
+        assertAttachmentTravel("camera result added to the parked dock", adding)
+        assertEquals("Same empty capsule bounds on return", folded, removing.last())
+        assertEquals(beforeShow, shows)
+        assertEquals("", editor.assertIsNotFocused().fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        tag("draft-attachments").assertDoesNotExist()
+        tag("chat-composer-send").assertIsNotEnabled()
+        assertEquals(messages, vm.state.value.current.messages)
+    }
+
+    @Test fun immediateCameraResultDoesNotJumpAtThePanelToEditorHandoff() {
+        ui.runOnIdle { vm.setDraft("") }
+        val folded = shell
+        tag("chat-composer-attach").performTouchInput { click() }
+        tag("chat-attachments-handle").assertIsDisplayed()
+        val clock = ui.mainClock
+        val heights = mutableListOf(shell.height)
+        val handle = ui.onAllNodesWithTag("chat-attachments-handle", useUnmergedTree = true)
+        var handoff = -1
+        clock.autoAdvance = false
+        try {
+            val request = takeFixturePhoto()
+            tag("chat-attachments-handle").assertExists()
+            ui.runOnUiThread { shadowOf(ui.activity).receiveResult(request, Activity.RESULT_OK, Intent()) }
+            assertEquals("Camera result is committed before the panel finishes closing", 1, vm.state.value.draft.attachments.size)
+            repeat(56) {
+                clock.advanceTimeByFrame()
+                heights += shell.height
+                if (handoff < 0 && handle.fetchSemanticsNodes().isEmpty()) handoff = heights.lastIndex
+            }
+        } finally { clock.autoAdvance = true }
+        val full = heights.last()
+        val attachmentTravel = full - folded.height
+        assertTrue("Camera photo expands the empty editor", attachmentTravel > 100f * ui.density.density)
+        assertTrue("The handle disappeared during the sampled frames: handoff=$handoff", handoff in 1 until heights.lastIndex)
+        val nearHandoff = heights.drop((handoff - 2).coerceAtLeast(0))
+        assertTrue("No full-size snap at or following handoff=$handoff since heights=$heights",
+            nearHandoff.zipWithNext { a, b -> abs(b - a) }.all { it < attachmentTravel * .5f })
+        val attachment = vm.state.value.draft.attachments.single()
+        tag("draftImage:${attachment.id}").assertIsDisplayed()
+        ui.onNodeWithContentDescription(ui.activity.getString(R.string.chat_remove_draft_attachment, attachment.name))
+            .performTouchInput { click() }
+        tag("draft-attachments").assertDoesNotExist()
+        assertEquals(folded, shell)
+    }
+
+    @Test fun editingADraftKeepsTheImeAndSelectionWhileItsFileTrayResizes() {
+        editor.performClick().performTextInputSelection(selection)
+        keyboard(260)
+        editor.assertIsFocused()
+        val oldDock = shell
+        val showBefore = shows
+        val hideBefore = hides
+        val file = Attachment("motion-file", "Notes.zip", mimeType = "application/zip")
+        val adding = sampleAttachmentTravel { ui.runOnUiThread { vm.addAttachment(file) } }
+        val remove = ui.onNodeWithContentDescription(ui.activity.getString(R.string.chat_remove_draft_attachment, file.name))
+        val removing = sampleAttachmentTravel { remove.performTouchInput { click() } }
+        assertAttachmentTravel("file added above the focused editor", adding)
+        assertAttachmentTravel("file removed above the focused editor", removing)
+        for (frame in adding + removing) {
+            assertEquals("IME dock bottom", oldDock.bottom, frame.bottom, 1f)
+            assertEquals("IME dock width", oldDock.width, frame.width, 1f)
+        }
+        assertEquals(oldDock, removing.last())
+        editor.assertIsFocused().assertTextEquals(draft)
+        assertEquals(selection, editor.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+        assertEquals(showBefore, shows)
+        assertEquals(hideBefore, hides)
+        editor.performTextReplacement("Still editable")
+        tag("chat-composer-send").assertIsEnabled()
+        tag("draft-attachments").assertDoesNotExist()
+    }
+
+    @Test fun mixedAttachmentTrayReversesBeforeItSettlesAndKeepsTheFile() {
+        val file = Attachment("mixed-file", "Still here.txt", mimeType = "text/plain")
+        val photo = Attachment("mixed-photo", "Second image.png", imageKey = "mixed-fixture", width = 128, height = 128)
+        val close = ui.onNodeWithContentDescription(ui.activity.getString(R.string.chat_remove_draft_attachment, photo.name))
+        editor.performClick().performTextInputSelection(selection)
+        keyboard(260)
+        ui.runOnIdle { vm.addAttachment(file) }
+        tag("draftFile:${file.id}").assertIsDisplayed()
+        val fileDock = shell
+        ui.runOnIdle { vm.addAttachment(photo) }
+        close.assertIsDisplayed()
+        val photoDock = shell
+        val travel = photoDock.height - fileDock.height
+        assertTrue("Tall photo contributes height to the mixed tray", travel > 30f * ui.density.density)
+        val clock = ui.mainClock
+        clock.autoAdvance = false
+        try {
+            close.performTouchInput { click() }
+            assertEquals(listOf(file), vm.state.value.draft.attachments)
+            val retreat = mutableListOf(photoDock.height)
+            // Reverse a few frames into the exit, before either child swaps the tray's settled extent.
+            for (i in 1..32) {
+                clock.advanceTimeByFrame()
+                retreat += shell.height
+                if (retreat.last() <= photoDock.height - travel * .25f) break
+            }
+            val reversing = retreat.last()
+            assertTrue("Must reverse from a visible intermediate height: $retreat",
+                reversing > fileDock.height + 1f && reversing < photoDock.height - 1f)
+            ui.runOnUiThread { vm.addAttachment(photo) }
+            val recovery = mutableListOf(reversing)
+            repeat(32) {
+                clock.advanceTimeByFrame()
+                recovery += shell.height
+            }
+            assertTrue("Re-add must grow back through intermediate heights: $recovery",
+                recovery.any { it > reversing + 1f && it < photoDock.height - 1f })
+            assertTrue("Interrupted growth must not jump to either endpoint: $recovery",
+                recovery.zipWithNext { a, b -> abs(b - a) }.all { it < travel * .5f + 1f })
+            assertEquals(photoDock, shell)
+            assertEquals(listOf(file, photo), vm.state.value.draft.attachments)
+        } finally { clock.autoAdvance = true }
+        val finalRemoval = sampleAttachmentTravel { close.performTouchInput { click() } }
+        assertAttachmentTravel("tall photo removed from a mixed tray", finalRemoval)
+        assertEquals(fileDock, finalRemoval.last())
+        tag("draftFile:${file.id}").assertIsDisplayed()
+        tag("draftImage:${photo.id}").assertDoesNotExist()
+        assertEquals(listOf(file), vm.state.value.draft.attachments)
+        editor.assertIsFocused().assertTextEquals(draft)
+        assertEquals(selection, editor.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
     }
 
     @Test fun retiringEffortPickerScalesItsPaintedControlsAndReopensAtMax() {
