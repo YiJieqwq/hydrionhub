@@ -819,7 +819,7 @@ internal fun HubComposer(
                                     val triggerWidth = if (chatPicker != null) {
                                         val width = remember(measurer, modelLabel, labelStyle, fast, density) {
                                             // Keep the usual press margin when space allows. Only the text insets
-                                            // consume scarce room between the gear and microphone.
+                                            // consume scarce room between the Control Panel button and microphone.
                                             (25.dp + with(density) { modelLabel.width(measurer, labelStyle, modelWordGap).toDp() } + if (fast) 17.dp else 0.dp)
                                                 .coerceAtLeast(44.dp)
                                         }

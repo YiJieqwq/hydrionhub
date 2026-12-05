@@ -1593,7 +1593,7 @@ class ComposerPanelJourneyTest {
     }
 
     @Test @Config(qualifiers = "zh-rCN-w393dp-h851dp-night-xxhdpi")
-    fun composerToolGearRendersSixTeethAndOpensTheToolsPanel() {
+    fun composerOrganizerOpensTheControlPanelAndPreservesTheDraft() {
         val tools = toolbox.assertIsEnabled().assertHasClickAction()
         val area = tools.fetchSemanticsNode().boundsInRoot
         val density = ui.density.density
@@ -1602,31 +1602,32 @@ class ComposerPanelJourneyTest {
         assertTrue(bounds("chat-composer-attach").right <= area.left + 1f)
 
         val frame = windowFrame()
-        val cx = area.center.x - 3f * density
-        val cy = area.center.y
+        val drawable = ui.activity.getDrawable(R.drawable.ic_chat_toolbox)!!
+        assertEquals((23f * density).roundToInt(), drawable.intrinsicWidth)
+        assertEquals((23f * density).roundToInt(), drawable.intrinsicHeight)
         val unit = density * 23f / 24f
-        // Sample inside the painted button, including the empty space between adjacent teeth.
-        fun pixel(radius: Double, degrees: Int): Int {
-            val angle = Math.toRadians(degrees.toDouble())
-            val x = (cx + unit * radius * Math.sin(angle)).toInt()
-            val y = (cy - unit * radius * Math.cos(angle)).toInt()
-            return frame.getPixel(x, y)
+        val left = area.center.x - 3f * density - 12f * unit
+        val top = area.center.y - 12f * unit
+        fun pixel(x: Int, y: Int) = frame.getPixel((left + x * unit).toInt(), (top + y * unit).toInt())
+        fun hasInk(x: Int, y: Int): Boolean {
+            val c = pixel(x, y)
+            return Color.red(c) in 160..176 && Color.green(c) == Color.red(c) && Color.blue(c) == Color.red(c)
         }
-        val background = pixel(0.0, 0)
+        fun hasInkIn(xs: IntRange, ys: IntRange) = xs.any { x -> ys.any { y -> hasInk(x, y) } }
         val baseInk = HubStyle.ComposerHint.toArgb()
         assertEquals(Color.rgb(175, 175, 175), baseInk)
-        assertEquals(pixel(11.8, 0), background)
-        for (degrees in 0 until 360 step 60) {
-            val toothInk = when (degrees) {
-                0 -> Color.rgb(173, 173, 173)
-                180 -> Color.rgb(176, 176, 176)
-                else -> baseInk
-            }
-            assertEquals("Tooth at $degrees", toothInk, pixel(9.95, degrees))
-            assertEquals("Gap after tooth $degrees", background, pixel(9.95, degrees + 30))
-            assertEquals("Hollow hub rim at $degrees", baseInk, pixel(3.2, degrees))
-        }
-        capture("composer-tool-gear")
+        assertTrue("Two items rise above the pocket",
+            hasInkIn(4..10, 2..7) && hasInkIn(14..20, 2..7))
+        assertTrue("Both pocket walls are visible",
+            hasInkIn(2..5, 15..18) && hasInkIn(19..22, 15..18))
+        assertTrue("The pocket base spans the center",
+            (19..23).any { y -> (7..17).all { x -> hasInk(x, y) } })
+        assertEquals("The lower pocket is hollow", pixel(0, 12), pixel(12, 18))
+        fun hasTone(rows: IntRange, color: Int) = rows.any { y -> (0..23).any { x -> pixel(x, y) == color } }
+        assertTrue("The main stroke retains the composer hint color", hasTone(6..17, baseInk))
+        assertTrue("The upper stroke is slightly darker", hasTone(1..6, Color.rgb(173, 173, 173)))
+        assertTrue("The lower stroke is slightly lighter", hasTone(19..23, Color.rgb(176, 176, 176)))
+        capture("composer-control-panel-organizer", frame)
         tools.performTouchInput { click(center) }
         tag("chat-tools-page").assertIsDisplayed()
         back()
