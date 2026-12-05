@@ -27,32 +27,13 @@ internal fun ChatTimelinePage(store: ThreadChatStore, thread: String) {
     })
 }
 
-internal sealed interface TurnWindow {
-    data class Around(val turnId: String) : TurnWindow
-    data class After(val cursor: Long) : TurnWindow
-    data class Before(val cursor: Long) : TurnWindow
-}
-
-// Include successors so that the anchor can sit at the reading edge even when reached from an older page.
-private fun <T> around(anchorAndEarlier: List<T>, successors: List<T>, limit: Int): List<T> =
-    anchorAndEarlier.takeLast(limit - successors.size) + successors
-
 internal suspend fun ThreadChatStore.page(thread: String, at: Long?, before: Long, resources: Resources,
     zone: ZoneId, limit: Int = 24, move: TurnWindow = TurnWindow.Before(before)): RecordedPage = withContext(Dispatchers.IO) {
     require(limit in 1..128)
     val snapshot = snapshot(thread, at) ?: return@withContext RecordedPage(0, null, null, emptyList())
     snapshot.use { reader ->
         if (reader.readConnection.hasForkIndex()) return@use reader.forkPage(limit, resources, zone, move)
-        val heads = when (move) {
-            is TurnWindow.Before -> reader.older(move.cursor, limit)
-            is TurnWindow.After -> reader.newer(move.cursor, limit)
-            is TurnWindow.Around -> {
-                val preceding = reader.windowAt(move.turnId, limit)
-                val anchor = preceding.lastOrNull()
-                if (anchor == null) reader.older(Long.MAX_VALUE, limit)
-                else around(preceding, if (limit == 1) emptyList() else reader.newer(anchor.seq, limit - 1), limit)
-            }
-        }
+        val heads = reader.turnPage(move, limit)
         val cards = heads.map { reader.readConnection.projectChatTurn(it, reader.at, resources, zone) }
         fun number(id: String?) = id?.let {
             reader.readConnection.query("SELECT ordinal FROM evt WHERE eid=?", it).use { row ->
@@ -66,7 +47,7 @@ internal suspend fun ThreadChatStore.page(thread: String, at: Long?, before: Lon
     }
 }
 
-private fun ThreadTurnSnapshot.forkPage(limit: Int, resources: Resources, zone: ZoneId, move: TurnWindow): RecordedPage {
+private suspend fun ThreadTurnSnapshot.forkPage(limit: Int, resources: Resources, zone: ZoneId, move: TurnWindow): RecordedPage {
     // Ordinals belong to the branch, including copies that have never been dispatched.
     fun turns(bound: Long, count: Int, ascending: Boolean = false, inclusive: Boolean = false): List<Pair<Long, String>> {
         val order = if (ascending) "ASC" else "DESC"
@@ -77,17 +58,20 @@ private fun ThreadTurnSnapshot.forkPage(limit: Int, resources: Resources, zone: 
             buildList { while (rows.moveToNext()) add(rows.getLong(0) to rows.getString(1)) }
         }
     }
-    val window = when (move) {
-        is TurnWindow.Before -> turns(move.cursor, limit).asReversed()
-        is TurnWindow.After -> turns(move.cursor, limit, ascending = true)
-        is TurnWindow.Around -> {
-            val number = readConnection.query("SELECT number FROM chat_fork_turn WHERE turn=?", move.turnId)
-                .use { if (it.moveToFirst()) it.getLong(0) else null }
-            val preceding = number?.let { turns(it, limit, inclusive = true).asReversed() }.orEmpty()
-            if (number == null || preceding.lastOrNull()?.second != move.turnId) turns(Long.MAX_VALUE, limit).asReversed()
-            else around(preceding, turns(number, limit - 1, ascending = true), limit)
+    val fork = object : TurnPageReader<Pair<Long, String>> {
+        override fun cursorOf(turn: Pair<Long, String>) = turn.first
+        override suspend fun older(beforeCursor: Long, limit: Int) = turns(beforeCursor, limit).asReversed()
+        override suspend fun newer(afterCursor: Long, limit: Int) = turns(afterCursor, limit, ascending = true)
+
+        override suspend fun windowAt(turnId: String, limit: Int): List<Pair<Long, String>> {
+            val number = readConnection.query("SELECT number FROM chat_fork_turn WHERE turn=?", turnId)
+                .use { if (it.moveToFirst()) it.getLong(0) else null } ?: return emptyList()
+            val preceding = turns(number, limit, inclusive = true).asReversed()
+            // A turn may have an ordinal but no visible fact or surviving branch-owned copy at this watermark.
+            return preceding.takeIf { it.lastOrNull()?.second == turnId }.orEmpty()
         }
     }
+    val window = fork.turnPage(move, limit)
     val cards = window.map { (number, id) ->
         val observed = readConnection.query("SELECT * FROM evt WHERE eid=? AND seq<=?", id, at)
             .use { if (it.moveToFirst()) it.stored().head else null }

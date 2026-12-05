@@ -181,5 +181,7 @@ internal class StoredTurnPreview private constructor(
         }
 }
 
-private fun EventHead.measured(): RailTime? = if (origin == Origin.RECOVERY || clockRun == null || elapsedMs == null)
-    null else RailTime(clockRun, elapsedMs)
+private fun EventHead.measured(): RailTime? {
+    if (origin == Origin.RECOVERY) return null
+    return RailTime(clockRun ?: return null, elapsedMs ?: return null)
+}

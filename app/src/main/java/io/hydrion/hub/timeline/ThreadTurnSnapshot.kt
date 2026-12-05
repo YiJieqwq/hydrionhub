@@ -15,7 +15,7 @@ internal class ThreadTurnSnapshot private constructor(
     val at: Long,
     val firstId: String?,
     val lastId: String?,
-) : Closeable {
+) : Closeable, TurnPageReader<EventHead> {
     companion object {
         suspend fun open(directory: File, expectedThread: String, readAt: Long? = null): ThreadTurnSnapshot {
             var connection: SQLiteDatabase? = null
@@ -49,18 +49,20 @@ internal class ThreadTurnSnapshot private constructor(
         }
     }
 
+    override fun cursorOf(turn: EventHead): Long = turn.seq
+
     /** Both directions return chronological display order. Cursor sequences are exclusive and local to this snapshot. */
-    suspend fun older(beforeSeq: Long, limit: Int): List<EventHead> = withContext(Dispatchers.IO) {
-        readConnection.olderTurns(at, beforeSeq, limit).asReversed()
+    override suspend fun older(beforeCursor: Long, limit: Int): List<EventHead> = withContext(Dispatchers.IO) {
+        readConnection.olderTurns(at, beforeCursor, limit).asReversed()
     }
 
-    suspend fun newer(afterSeq: Long, limit: Int): List<EventHead> = withContext(Dispatchers.IO) {
+    override suspend fun newer(afterCursor: Long, limit: Int): List<EventHead> = withContext(Dispatchers.IO) {
         require(limit in 1..128)
-        readConnection.turnHeads("SELECT * FROM evt WHERE kind='TURN' AND seq>? AND seq<=? ORDER BY seq LIMIT ?", afterSeq, at, limit)
+        readConnection.turnHeads("SELECT * FROM evt WHERE kind='TURN' AND seq>? AND seq<=? ORDER BY seq LIMIT ?", afterCursor, at, limit)
     }
 
     /** Bounded window ending at the named turn. A missing or later anchor returns an empty page. */
-    suspend fun windowAt(turnId: String, limit: Int): List<EventHead> = withContext(Dispatchers.IO) {
+    override suspend fun windowAt(turnId: String, limit: Int): List<EventHead> = withContext(Dispatchers.IO) {
         require(limit in 1..128)
         val seq = readConnection.query("SELECT seq FROM evt WHERE eid=? AND kind='TURN' AND seq<=?", turnId, at)
             .use { if (it.moveToFirst()) it.getLong(0) else null } ?: return@withContext emptyList()

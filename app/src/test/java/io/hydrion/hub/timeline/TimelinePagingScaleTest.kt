@@ -125,7 +125,7 @@ class TimelinePagingScaleTest {
                 if (batch == 0) {
                     early = store.watermark()
                     frozen = ThreadTurnSnapshot.open(dir, "scale", early).use { snapshot ->
-                        snapshot.older(Long.MAX_VALUE, 23).asReversed()
+                        snapshot.turnPage(TurnWindow.Before(Long.MAX_VALUE), 23).asReversed()
                     }
                     assertEquals(store.turns(early, limit = 23), frozen)
                     assertEquals((250L downTo 228L).toList(), frozen.map { it.number })
@@ -137,6 +137,8 @@ class TimelinePagingScaleTest {
             val end = reopened.watermark()
             assertEquals(225_000L, end)
             ThreadTurnSnapshot.open(dir, "scale", end).use { snapshot ->
+                val middle = snapshot.turnPage(TurnWindow.Around("t12500"), 23)
+                assertEquals((12_500L..12_522L).toList(), middle.map { it.number })
                 val points = snapshot.readRailPoints(listOf(1, 12_500, 25_000))
                 assertEquals(listOf("t1", "t12500", "t25000"), points.map { it.id })
                 assertEquals(listOf(1L, 12_500L, 25_000L), points.map { it.time })
@@ -149,11 +151,12 @@ class TimelinePagingScaleTest {
                 assertEquals("t1", snapshot.firstId)
                 assertEquals("t250", snapshot.lastId)
                 assertEquals(listOf("t1", "t250"), snapshot.readRailPoints(listOf(1, 250, 251, 25_000)).map { it.id })
-                val page = snapshot.older(Long.MAX_VALUE, 23)
+                val page = snapshot.turnPage(TurnWindow.Before(Long.MAX_VALUE), 23)
                 assertEquals(page, snapshot.windowAt("t250", 23))
-                val older = snapshot.older(page.first().seq, 23)
+                assertEquals(page, snapshot.turnPage(TurnWindow.Around("t251"), 23))
+                val older = snapshot.turnPage(TurnWindow.Before(page.first().seq), 23)
                 assertEquals((205L..227L).toList(), older.map { it.number })
-                assertEquals(page, snapshot.newer(older.last().seq, 23))
+                assertEquals(page, snapshot.turnPage(TurnWindow.After(older.last().seq), 23))
                 assertTrue(snapshot.windowAt("t251", 23).isEmpty())
                 page.asReversed()
             }

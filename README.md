@@ -50,6 +50,8 @@ Image 模式和本机聊天中已启用的图片生成操作使用同一个图�
 
 ## Development guidelines
 
+The Oxidanium module owns the Timeline event headers and the rules for paging turns within one thread snapshot. Its common Kotlin code can be tested with `./gradlew :oxidanium:jvmTest`. The Android app supplies the SQLite readers and renders the cards.
+
 Before implementing a new feature or component, check first-party online documentation and upstream source for an existing solution. Verify that its API works with the project's dependency versions and that its license permits use in HydrionHub's Apache-2.0 distribution.
 
 For UI, prefer official native Jetpack Compose Material 3 components and follow Material 3 Expressive design. If the official components leave a gap, consider a mature solution that fits the project's conventions and dependencies. Implement only the missing behavior. Use AGPL projects as references for behavior and appearance only.

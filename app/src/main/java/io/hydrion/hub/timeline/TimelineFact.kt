@@ -1,13 +1,5 @@
 package io.hydrion.hub.timeline
 
-/** Format 1 uses event IDs for input boundaries and local entity identities. */
-internal enum class FactKind {
-    TURN, GENERATION, ATTEMPT, REQUEST, INPUT, ASSET, REQUEST_CONTEXT, DISPATCH, RESPONSE,
-    ITEM_BEGIN, ITEM_END, TOOL_PROPOSED, TOOL_EXECUTION, TOOL_OUTPUT, TOOL_RESULT, TOOL_DELIVERY,
-    ENTITY_END, GENERATION_SELECTED, SETTINGS_CHANGED, VERSION_DELETED, STEER_ACCEPTED, STEER_APPLIED, OPAQUE, COMPACTION_PRODUCED, COMPACTION_APPLIED, CURSOR_MOVED,
-}
-
-internal enum class Origin { CLIENT, PROVIDER, RECOVERY }
 internal enum class ItemType { TEXT, REASONING, FUNCTION, OTHER }
 internal enum class Outcome { COMPLETED, CANCELLED, INTERRUPTED, FAILED }
 internal enum class OutputDisplay { TEXT, REDACTED, TRUNCATED }
@@ -80,13 +72,6 @@ internal sealed interface TimelineFact {
     data class CursorMoved(val generation: String, val boundary: String) : TimelineFact
 }
 
-internal data class EventHead(
-    val seq: Long, val id: String, val kind: FactKind, val turn: String, val generation: String?,
-    val parent: String?, val number: Long?, val observedAtMs: Long, val origin: Origin,
-    val clockRun: String?, val elapsedMs: Long?, val subject: String?, val outcome: String?, val endedAtMs: Long?,
-    /** Local RESPONSE binding that first supplied this fact. Unknown for legacy and inferred events. */
-    val firstObservedResponse: String? = null,
-)
 internal data class ChatPart(
     val seq: Long, val boundary: String, val input: Boolean, val type: ItemType, val text: String?,
     val outcome: Outcome?, val endedAtMs: Long?, val terminalOrigin: Origin?,

@@ -10,7 +10,7 @@ import io.hydrion.hub.timeline.ThreadDirectory
 import io.hydrion.hub.timeline.TimelineFact
 import io.hydrion.hub.timeline.TimelineSettings
 import io.hydrion.hub.timeline.TimelineWriter
-import io.hydrion.hub.timeline.preview.TurnWindow
+import io.hydrion.hub.timeline.TurnWindow
 import io.hydrion.hub.timeline.preview.page
 import io.hydrion.hub.timeline.query
 import java.io.File

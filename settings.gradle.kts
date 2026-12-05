@@ -21,4 +21,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "HydrionHub"
-include(":app")
+include(":app", ":oxidanium")
