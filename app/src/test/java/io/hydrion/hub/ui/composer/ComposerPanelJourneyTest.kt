@@ -341,7 +341,7 @@ class ComposerPanelJourneyTest {
             steps.max() <= abs(travel) * .5f + 1f)
     }
 
-    private fun takeFixturePhoto(): Intent {
+    private fun takeFixturePhoto(color: Int = Color.rgb(56, 117, 132)): Intent {
         startAttachmentProvider()
         ui.onNodeWithText(ui.activity.getString(R.string.chat_attach_camera)).performTouchInput { click() }
         val activity = shadowOf(ui.activity)
@@ -350,7 +350,7 @@ class ComposerPanelJourneyTest {
         @Suppress("DEPRECATION") val output = requireNotNull(request.getParcelableExtra<Uri>(MediaStore.EXTRA_OUTPUT))
         val bitmap = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
         try {
-            bitmap.eraseColor(Color.rgb(56, 117, 132))
+            bitmap.eraseColor(color)
             ui.activity.contentResolver.openOutputStream(output)!!.use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         } finally { bitmap.recycle() }
         return request
@@ -385,6 +385,125 @@ class ComposerPanelJourneyTest {
         tag("draft-attachments").assertDoesNotExist()
         tag("chat-composer-send").assertIsNotEnabled()
         assertEquals(messages, vm.state.value.current.messages)
+    }
+
+    private data class PhotoPaint(val contrast: Int, val whitePixels: Int)
+    private data class PhotoFrame(val height: Float, val paint: PhotoPaint)
+
+    /** Sample the synthetic magenta photo and the white cross separately, within the current tray. */
+    private fun photoPaint(bitmap: Bitmap, preview: Rect, shellTop: Float): PhotoPaint {
+        val dp = ui.density.density
+        val sampleX = preview.center.x.roundToInt()
+        val crossX = (preview.right - 16 * dp).roundToInt()
+        val radius = (8 * dp).roundToInt()
+        var contrast = 0
+        var white = 0
+        val firstY = (shellTop + 3 * dp).roundToInt()
+        val lastY = (preview.bottom - 2 * dp).roundToInt()
+        for (y in firstY..lastY) {
+            val color = bitmap.getPixel(sampleX, y)
+            contrast = maxOf(contrast, Color.red(color) - Color.green(color))
+            for (x in crossX - radius..crossX + radius) {
+                val c = bitmap.getPixel(x, y)
+                if (minOf(Color.red(c), Color.green(c), Color.blue(c)) > 220) white++
+            }
+        }
+        return PhotoPaint(contrast, white)
+    }
+
+    @Test fun focusedEmptyDraftSeparatesPhotoPaintFromTraySize() = checkFastPhotoTray(focusedEmpty = true)
+
+    @Test fun parkedTextDraftSeparatesPhotoPaintFromTraySize() = checkFastPhotoTray(focusedEmpty = false)
+
+    private fun checkFastPhotoTray(focusedEmpty: Boolean) {
+        val clock = ui.mainClock
+        // Prime the decoder with an actual camera result; this isolates animation time from image IO.
+        tag("chat-composer-attach").performTouchInput { click() }
+        val request = takeFixturePhoto(Color.rgb(250, 48, 190))
+        ui.runOnUiThread { shadowOf(ui.activity).receiveResult(request, Activity.RESULT_OK, Intent()) }
+        val photo = ui.runOnIdle { vm.state.value.draft.attachments.single() }
+        val photoTag = "draftImage:${photo.id}"
+        val decoded = hasContentDescription("图片附件") and hasAnyAncestor(hasTestTag(photoTag))
+        ui.waitUntil(10_000) { ui.onAllNodes(decoded, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        if (focusedEmpty) {
+            editor.performTextReplacement("")
+            editor.performClick()
+            keyboard(260)
+            editor.assertIsFocused()
+        } else editor.assertIsNotFocused()
+        val preview = tag(photoTag).assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+        val expanded = shell
+        fun remove(item: Attachment) = ui.onNodeWithContentDescription(
+            ui.activity.getString(R.string.chat_remove_draft_attachment, item.name)).performTouchInput { click() }
+        fun controls() = listOf(editor.fetchSemanticsNode().boundsInWindow.center.y,
+            bounds("chat-composer-attach").center.y, bounds("chat-composer-send").center.y)
+        val controlYs = controls()
+        val mode = if (focusedEmpty) "focused" else "parked"
+        fun frame(phase: String, number: Int): PhotoFrame {
+            val box = shell
+            assertEquals("Stationary dock bottom", expanded.bottom, box.bottom, 1f)
+            assertEquals("Stationary dock width", expanded.width, box.width, 1f)
+            controls().zip(controlYs).forEach { (actual, expected) ->
+                assertEquals("$mode $phase $number: input and lower buttons stay in place", expected, actual, 1f)
+            }
+            val bitmap = windowFrame()
+            capture("draft-fast-$mode-$phase-${number.toString().padStart(2, '0')}", bitmap)
+            return PhotoFrame(box.height, photoPaint(bitmap, preview, box.top))
+        }
+        fun frames(phase: String, count: Int, action: () -> Unit): List<PhotoFrame> {
+            val start = frame(phase, 0)
+            action()
+            val result = listOf(start) + List(count) { i -> clock.advanceTimeByFrame(); frame(phase, i + 1) }
+            System.getenv("HYDRION_PANEL_PREVIEW_DIR")?.let { directory ->
+                File(directory, "draft-fast-$mode-$phase.csv").writeText(buildString {
+                    appendLine("frame,height_px,photo_red_minus_green,cross_white_pixels")
+                    result.forEachIndexed { i, f -> appendLine("$i,${f.height},${f.paint.contrast},${f.paint.whitePixels}") }
+                })
+            }
+            return result
+        }
+        clock.autoAdvance = false
+        try {
+            val removing = frames("remove", 10) { remove(photo) }
+            val fullInk = removing.first().paint.contrast
+            assertTrue("Fixture must paint both photo and X: ${removing.first()}", fullInk >= 195 && removing.first().paint.whitePixels > 0)
+            assertTrue("The very next draw drops both the image and X: $removing",
+                removing.drop(1).all { it.paint.contrast <= 5 && it.paint.whitePixels == 0 })
+            val compact = shell.height
+            assertTrue("Removal still animates the shell independently: $removing",
+                removing.drop(1).any { it.height > compact + 1 && it.height < expanded.height - 1 })
+            assertEquals("Tray reaches compact height by the seventh frame: $removing", compact, removing[7].height, 1f)
+            val adding = frames("add", 17) { ui.runOnUiThread { vm.addAttachment(photo) } }
+            assertTrue("Shell grows before painting the thumbnail: $adding", adding.any {
+                it.height in (compact + 2)..(expanded.height - 2) && it.paint.contrast <= 5 && it.paint.whitePixels == 0
+            })
+            assertEquals("Tray reaches expanded height by the eighth frame: $adding", expanded.height, adding[8].height, 1f)
+            assertTrue("Fully sized shell contains more than one intermediate photo opacity: $adding",
+                adding.filter { abs(it.height - expanded.height) <= 1 && it.paint.contrast in 6 until fullInk - 3 }
+                    .map { it.paint.contrast }.distinct().size >= 2)
+            assertTrue("Fade reaches original pixels and X: $adding",
+                abs(adding.last().paint.contrast - fullInk) <= 2 && adding.last().paint.whitePixels > 0)
+        } finally { clock.autoAdvance = true }
+        if (focusedEmpty) editor.assertIsFocused() else {
+            editor.assertIsNotFocused().assertTextEquals(draft)
+            val second = photo.copy(id = "second-camera-fixture", name = "Second picture.png")
+            ui.runOnIdle { vm.addAttachment(second) }
+            val secondBox = tag("draftImage:${second.id}").assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+            assertTrue("Both fixture squares fit in the visible row", secondBox.left >= preview.right)
+            assertTrue(photoPaint(windowFrame(), secondBox, shell.top).contrast >= 195)
+            clock.autoAdvance = false
+            try {
+                remove(second)
+                clock.advanceTimeByFrame()
+                val bitmap = windowFrame()
+                assertEquals("Removing one of two equally tall photos keeps the same shell", expanded, shell)
+                assertEquals("Removed square leaves no painted residue", PhotoPaint(0, 0), photoPaint(bitmap, secondBox, shell.top))
+                val remaining = photoPaint(bitmap, preview, shell.top)
+                assertTrue("The other image and X keep full opacity", remaining.contrast >= 195 && remaining.whitePixels > 0)
+            } finally { clock.autoAdvance = true }
+        }
+        assertEquals(listOf(photo), vm.state.value.draft.attachments)
+        assertEquals(if (focusedEmpty) "" else draft, vm.state.value.draft.text)
     }
 
     @Test fun immediateCameraResultDoesNotJumpAtThePanelToEditorHandoff() {

@@ -3,17 +3,13 @@ package io.hydrion.hub.ui.composer
 import android.content.res.Configuration
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.indication
@@ -176,7 +172,10 @@ private val FoldedEditorMinHeight = 49.25.dp
 private val OpenTextTop = 16.dp
 private val TextBottom = 4.dp
 
-private const val AttachmentMorphMillis = 200
+private const val AttachmentResizeMillis = 80
+private const val AttachmentRevealDelayMillis = 64
+private const val AttachmentFadeMillis = 112
+private const val AttachmentToolbarMillis = 144
 
 private val ComposerSecondary = Color(0xFFAFAFAF)
 private val ComposerGlyphSize = 18.dp
@@ -492,13 +491,16 @@ internal fun HubComposer(
     val hasContent = draft.text.isNotEmpty() || draft.attachments.isNotEmpty()
     val pickerEntryCount = if (attachmentsPanel != null) remember { draft.attachments.size } else null
     val returningWithAttachment = pickerEntryCount != null && !panelRequested && draft.attachments.size > pickerEntryCount
-    val attachmentTransition = updateTransition(if (chat) draft.attachments else emptyList(), label = "Chat attachments")
-    val trayPresence by attachmentTransition.animateFloat({ tween(AttachmentMorphMillis) }, label = "Attachment toolbar") {
-        if (it.isEmpty()) 0f else 1f
-    }
+    val attachmentTransition = updateTransition(chat && draft.attachments.isNotEmpty(), label = "Chat attachments")
+    val trayPresence by attachmentTransition.animateFloat({
+        tween(AttachmentToolbarMillis, delayMillis = if (targetState) 0 else 32)
+    }, label = "Attachment toolbar") { if (it) 1f else 0f }
+    val trayAlpha by attachmentTransition.animateFloat({
+        if (targetState) tween(AttachmentFadeMillis, delayMillis = AttachmentRevealDelayMillis) else snap()
+    }, label = "First attachment reveal") { if (it) 1f else 0f }
     val draftRows = rememberDraftRowMotion(if (chat) draft.text.isNotEmpty() else hasContent).fraction
     val rowGate = if (chat) maxOf(trayPresence, draftRows) else draftRows
-    val movingTrayEdge = attachmentTransition.currentState.isEmpty() != attachmentTransition.targetState.isEmpty()
+    val movingTrayEdge = attachmentTransition.currentState != attachmentTransition.targetState
     val chatToolbar = maxOf(expansion, rowGate)
     var lastToolbar by remember { mutableFloatStateOf(chatToolbar) }
     val restoringDock = !morphingEditor && raisedDraft != null
@@ -656,26 +658,16 @@ internal fun HubComposer(
                             if (!morphingEditor && tools?.active != true && chatPicker?.modelListNavigation != true) vm.removeAttachment(id)
                         }
                         if (chat) {
-                            attachmentTransition.AnimatedContent(
-                                modifier = tray,
-                                // Keep a single scrollable row while its items change.
-                                contentKey = { it.isNotEmpty() },
-                                contentAlignment = Alignment.BottomStart,
-                                transitionSpec = {
-                                    (fadeIn(tween(AttachmentMorphMillis)) togetherWith fadeOut(tween(AttachmentMorphMillis)))
-                                        .using(SizeTransform { _, _ -> tween(AttachmentMorphMillis) })
-                                },
-                            ) { shown ->
-                                if (shown.isEmpty()) Spacer(Modifier.fillMaxWidth())
-                                else DraftAttachmentTray(shown, chat = true, hasText = draft.text.isNotEmpty(),
-                                    // Mixed trays can resize even while the toolbar stays fully open.
-                                    modifier = Modifier.animateContentSize(tween(AttachmentMorphMillis), Alignment.BottomStart)
-                                        .then(if (draft.attachments.isEmpty()) Modifier.clearAndSetSemantics { } else Modifier),
-                                    interactive = draft.attachments.isNotEmpty(), onRemove = remove)
+                            // Keep the measured slot as it closes, but only paint the live draft.
+                            Box(tray.animateContentSize(tween(AttachmentResizeMillis), Alignment.CenterStart)) {
+                                if (draft.attachments.isNotEmpty()) {
+                                    DraftAttachmentTray(draft.attachments, chat = true, hasText = draft.text.isNotEmpty(),
+                                        modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = trayAlpha }, onRemove = remove)
+                                }
                             }
                         } else if (draft.attachments.isNotEmpty()) {
                             DraftAttachmentTray(draft.attachments, chat = false, hasText = draft.text.isNotEmpty(),
-                                modifier = tray, interactive = true, onRemove = remove)
+                                modifier = tray, onRemove = remove)
                         }
                     }
                     Box(Modifier.fillMaxWidth()) {
@@ -1032,7 +1024,7 @@ private val Attachment.hasImagePreview: Boolean
 @Composable
 private fun DraftAttachmentTray(
     attachments: List<Attachment>, chat: Boolean, hasText: Boolean, modifier: Modifier,
-    interactive: Boolean, onRemove: (String) -> Unit,
+    onRemove: (String) -> Unit,
 ) {
     val bottom = if (chat || hasText && attachments.any { it.hasImagePreview }) 0.dp else 3.dp
     BoxWithConstraints(modifier.padding(start = 8.dp, end = 8.dp, top = if (chat) 8.dp else 3.dp, bottom = bottom)) {
@@ -1041,8 +1033,11 @@ private fun DraftAttachmentTray(
         LazyRow(Modifier.fillMaxWidth().testTag("draft-attachments"),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             items(attachments, key = { it.id }) { attachment ->
-                DraftAttachment(attachment, previewWidth, previewHeight, chat, interactive,
-                    modifier = if (chat) Modifier.animateItem() else Modifier, onRemove = { onRemove(attachment.id) })
+                val itemMotion = if (chat) Modifier.animateItem(
+                    fadeInSpec = tween(AttachmentFadeMillis, delayMillis = AttachmentRevealDelayMillis),
+                    placementSpec = tween(AttachmentToolbarMillis), fadeOutSpec = null,
+                ) else Modifier
+                DraftAttachment(attachment, previewWidth, previewHeight, chat, itemMotion) { onRemove(attachment.id) }
             }
         }
     }
@@ -1050,7 +1045,7 @@ private fun DraftAttachmentTray(
 
 @Composable
 private fun DraftAttachment(
-    attachment: Attachment, maxWidth: Dp, maxHeight: Dp, chat: Boolean, interactive: Boolean,
+    attachment: Attachment, maxWidth: Dp, maxHeight: Dp, chat: Boolean,
     modifier: Modifier, onRemove: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1072,7 +1067,7 @@ private fun DraftAttachment(
         Box(modifier.size(width, height)
             .testTag("draftImage:${attachment.id}").clip(if (chat) RoundedCornerShape(16.dp) else HubShapes.Small)) {
             BitmapPreview(preview, if (key != null) "参考图缩略图" else "图片附件", Modifier.matchParentSize(), fit = true)
-            IconButton(onClick = onRemove, enabled = interactive, modifier = Modifier.align(Alignment.TopEnd).size(32.dp)) {
+            IconButton(onClick = onRemove, modifier = Modifier.align(Alignment.TopEnd).size(32.dp)) {
                 if (chat) {
                     Box(Modifier.size(24.dp).background(Color.Black.copy(alpha = .75f), CircleShape),
                         contentAlignment = Alignment.Center) {
@@ -1098,7 +1093,7 @@ private fun DraftAttachment(
             Text(attachment.name, modifier = Modifier.widthIn(max = 140.dp),
                 style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.sp),
                 color = colors.onSurface, overflow = TextOverflow.Ellipsis, maxLines = 1)
-            IconButton(onClick = onRemove, enabled = interactive, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onRemove, modifier = Modifier.size(36.dp)) {
                 Icon(Icons.Rounded.Close, stringResource(R.string.chat_remove_draft_attachment, attachment.name),
                     Modifier.size(21.dp), tint = colors.onSurface)
             }
@@ -1119,7 +1114,7 @@ private fun DraftAttachment(
             overflow = TextOverflow.Ellipsis,
             maxLines = 1,
         )
-        IconButton(onClick = onRemove, enabled = interactive, modifier = Modifier.size(36.dp)) {
+        IconButton(onClick = onRemove, modifier = Modifier.size(36.dp)) {
             Icon(Icons.Outlined.Close, "移除 ${attachment.name}", Modifier.size(15.dp))
         }
     }
