@@ -144,23 +144,23 @@ class HostToolPanelTest {
         }
         fun hint(value: String) = screen.onNode(hasAnyAncestor(hasTestTag("composer-capsule")) and hasText(value),
             useUnmergedTree = true)
-        fun assertEditorType(node: SemanticsNodeInteraction) {
+        fun assertEditorType(node: SemanticsNodeInteraction, weight: Int) {
             val layouts = mutableListOf<TextLayoutResult>()
             node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             val style = layouts.single().layoutInput.style
-            assertChatTextStyle(style, weight = 400)
+            assertChatTextStyle(style, weight = weight)
             assertEquals(24.sp, style.lineHeight)
         }
-        assertEditorType(hint("Message HydrionHub").assertIsDisplayed())
+        assertEditorType(hint("Message HydrionHub").assertIsDisplayed(), 400)
         screen.onNodeWithContentDescription("打开侧栏").performClick()
         screen.onNodeWithContentDescription(label(R.string.drawer_assistants)).performClick()
         screen.onNodeWithTag("assistant-row-" + other.id).performClick()
         awaitUi { vm.state.value.current.assistantId == other.id }
-        assertEditorType(hint("Message 月笺").assertIsDisplayed())
+        assertEditorType(hint("Message 月笺").assertIsDisplayed(), 400)
         hint("Message HydrionHub").assertDoesNotExist()
         val editor = hasContentDescription("消息输入框") and hasSetTextAction()
         screen.onNode(editor).performTextReplacement("一段草稿 · Draft")
-        assertEditorType(screen.onNode(editor))
+        assertEditorType(screen.onNode(editor), 380)
         open()
         screen.onNodeWithTag("tools-search-field").assertDoesNotExist()
         hint("Message 月笺").assertDoesNotExist()
@@ -168,7 +168,7 @@ class HostToolPanelTest {
         screen.onNodeWithTag("composer-panel-dismiss").performTouchInput { click(percentOffset(.5f, .06f)) }
         awaitUi { screen.onAllNodesWithTag("chat-tools-page").fetchSemanticsNodes().isEmpty() }
         screen.onNode(editor).assertTextContains("一段草稿 · Draft").performTextClearance()
-        assertEditorType(hint("Message 月笺").assertIsDisplayed())
+        assertEditorType(hint("Message 月笺").assertIsDisplayed(), 400)
         val blank = vm.state.value.copy(assistants = listOf(other.copy(name = "  ")))
         assertEquals(LocalAssistant.Default.name, blank.composerAssistantName)
         assertEquals(LocalAssistant.Default.name, blank.copy(assistants = emptyList()).composerAssistantName)

@@ -452,6 +452,10 @@ class ChatRevisionFlowTest {
         screen.onNodeWithTag("rich-diagram").assertExists()
         screen.onNodeWithTag("rich-display-math").assertExists()
         screen.onAllNodesWithTag("rich-inline-math", useUnmergedTree = true).assertCountEquals(3)
+        val paragraphLayouts = mutableListOf<TextLayoutResult>()
+        screen.onNodeWithText("Two gardens ", substring = true, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(paragraphLayouts) }
+        assertEquals("Completed prose around inline math", 380, paragraphLayouts.single().layoutInput.style.fontWeight?.weight)
         assertEquals(listOf("inline", "mermaid", "inline", "display", "inline", "mermaid"), jobs.single().items.map { it.kind })
         val copy = screen.activity.getString(R.string.turn_copy_code)
         screen.onNodeWithContentDescription(copy).performScrollTo().performClick()

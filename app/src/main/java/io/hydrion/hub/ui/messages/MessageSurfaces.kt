@@ -39,7 +39,8 @@ import kotlin.random.Random
 
 val LocalMessageStyleStore = staticCompositionLocalOf<MessageStyleStore> { error("ProvideMessageStyle is required") }
 internal val LocalMessageStyle = compositionLocalOf { MessageStyle() }
-// Shared message renderers also serve Timeline and Image. Only chat supplies this emphasis.
+// Shared message renderers also serve Timeline and Image. Only chat supplies these weights.
+internal val LocalChatProseWeight = staticCompositionLocalOf<FontWeight?> { null }
 internal val LocalChatStrongWeight = staticCompositionLocalOf<FontWeight?> { null }
 private val LocalChatScheme = compositionLocalOf<ColorScheme?> { null }
 
@@ -82,7 +83,8 @@ internal fun MessageCanvas(style: MessageStyle, modifier: Modifier, scheme: Colo
     }
     MaterialTheme(colorScheme = scheme, typography = type, shapes = MaterialTheme.shapes) {
         CompositionLocalProvider(LocalMessageStyle provides style, LocalContentColor provides scheme.onBackground,
-            LocalChatStrongWeight provides if (chat) ChatStrongWeight else null) {
+            LocalChatStrongWeight provides if (chat) ChatStrongWeight else null,
+            LocalChatProseWeight provides if (chat) ChatMessageWeight else null) {
             Box(modifier.background(scheme.background)) { content() }
         }
     }

@@ -359,14 +359,14 @@ class ReplyBubbleInteractionTest {
         userEditor.performTextReplacement("Edited prompt")
         confirm(R.string.settings_save)
         screen.onNodeWithText("Edited prompt").assertIsDisplayed()
-        assertChatTextStyle(textLayout("Edited prompt").layoutInput.style, weight = 400)
+        assertChatTextStyle(textLayout("Edited prompt").layoutInput.style, weight = 380)
         more()
         tap(R.string.turn_edit)
         val assistantEditor = screen.onNode(hasSetTextAction() and hasText(answer.text)).assertIsDisplayed()
         assertChatTextStyle(layoutOf(assistantEditor).layoutInput.style)
         assistantEditor.performTextReplacement("已编辑 Edited")
         confirm(R.string.settings_save)
-        assertChatTextStyle(textLayout("已编辑 Edited").layoutInput.style, weight = 400)
+        assertChatTextStyle(textLayout("已编辑 Edited").layoutInput.style, weight = 380)
     }
 
     private fun usageChat(reply: Message, vararg revisions: Message) = Conversation(title = "Usage fixture",
@@ -537,7 +537,7 @@ class ReplyBubbleInteractionTest {
                 near(6f, timeBox.left - lastAction.right)
                 near(0f, timeBox.center.y - lastAction.center.y)
                 val layout = textLayout(text)
-                assertChatTextStyle(layout.layoutInput.style, weight = 400)
+                assertChatTextStyle(layout.layoutInput.style, weight = 380)
                 assertEquals(if (user) 21.7.sp else 23.55.sp, layout.layoutInput.style.lineHeight)
                 if (user) {
                     val bubble = node(hasTestTag("message-user-bubble")).fetchSemanticsNode().boundsInWindow
@@ -601,7 +601,7 @@ class ReplyBubbleInteractionTest {
             val bounds = screen.onNodeWithTag("message-user-bubble").getUnclippedBoundsInRoot()
             val paragraph = textLayout(prompt.text)
             assertEquals(1, paragraph.lineCount)
-            assertChatTextStyle(paragraph.layoutInput.style, weight = 400)
+            assertChatTextStyle(paragraph.layoutInput.style, weight = 380)
             val density = screen.activity.resources.displayMetrics.density
             val textWidth = paragraph.getLineRight(0) - paragraph.getLineLeft(0)
             assertEquals("12dp on each side of the shaped Chinese text", textWidth + 24 * density,
@@ -1545,7 +1545,7 @@ class ReplyBubbleInteractionTest {
         open(fontScale = 1.5f, initial = Conversation(messages = listOf(reply)))
         fun size(text: String) = textLayout(text).layoutInput.style.fontSize.value
         val paragraph = textLayout("Paragraph body with inline").layoutInput
-        assertChatTextStyle(paragraph.style, weight = 400)
+        assertChatTextStyle(paragraph.style, weight = 380)
         assertTrue(paragraph.text.spanStyles.any {
             it.item.fontWeight?.weight == 600 &&
                 paragraph.text.text.substring(it.start, it.end) == "body"

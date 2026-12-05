@@ -54,7 +54,7 @@ object HubStyle {
 
 internal val ChatTextWeight = FontWeight(350)
 
-internal val ChatMessageWeight = FontWeight.Normal
+internal val ChatMessageWeight = FontWeight(380)
 internal val ChatLabelWeight = FontWeight.Medium
 internal val ChatStrongWeight = FontWeight.SemiBold
 

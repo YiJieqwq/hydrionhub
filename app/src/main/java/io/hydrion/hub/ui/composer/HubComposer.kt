@@ -103,6 +103,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -710,7 +711,8 @@ internal fun HubComposer(
                                                 .then(visibleTextLine).offset(x = (FoldedTextStart - OpenTextStart) * timelineFraction * toolbar,
                                                     y = 3.dp * timelineFraction * toolbar).panelPromptOrigin(), contentAlignment = Alignment.CenterStart) {
                                                 if (editorValue.text.isEmpty()) {
-                                                    val hintStyle = if (chat) editorTextStyle else editorTextStyle.copy(fontSize = 17.sp)
+                                                    val hintStyle = if (chat) editorTextStyle.copy(fontWeight = FontWeight.Normal)
+                                                        else editorTextStyle.copy(fontSize = 17.sp)
                                                     val hintColor = if (chat && !darkComposer)
                                                         lerpColor(HubStyle.ComposerHint, colors.onSurfaceVariant, editorFraction)
                                                     else HubStyle.ComposerHint

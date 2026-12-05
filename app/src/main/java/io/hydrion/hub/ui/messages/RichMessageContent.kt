@@ -40,7 +40,8 @@ internal fun RichBlock(fragment: RichFragment, block: MarkdownBlock, images: Map
                 if (image == null) CodeBlock(MarkdownBlock.Code("LaTeX", fragment.line.text), query, chat = true)
                 else Image(image.bitmap, fragment.line.text, Modifier.fillMaxWidth().heightIn(max = 400.dp)
                     .aspectRatio(image.width / image.height).testTag("rich-display-math"))
-            } else RichLine(fragment.line, query, style, images)
+            } else RichLine(fragment.line, query, style, images,
+                proseWeight = if (block is MarkdownBlock.Paragraph) LocalChatProseWeight.current else null)
         }
         is RichFragment.Table -> BoxWithConstraints(Modifier.fillMaxWidth().testTag("rich-math-table")) {
             val width = (maxWidth / fragment.rows.first().size).coerceAtLeast(80.dp)
@@ -59,16 +60,17 @@ internal fun RichBlock(fragment: RichFragment, block: MarkdownBlock, images: Map
 }
 
 @Composable
-private fun RichLine(line: MathLine, query: String, style: TextStyle, images: Map<Int, RichImage>) {
+private fun RichLine(line: MathLine, query: String, style: TextStyle, images: Map<Int, RichImage>, proseWeight: FontWeight? = null) {
     val inline = mutableMapOf<String, InlineTextContent>()
+    val codeStyle = SpanStyle(fontSize = .86.em, fontWeight = style.fontWeight)
     val content = buildAnnotatedString {
         var pos = 0
         for (span in line.spans) {
-            append(richText(line.text.substring(pos, span.start), query, true))
+            append(richText(line.text.substring(pos, span.start), query, true, codeStyle))
             val literal = line.text.substring(span.start, span.end)
             val image = images[span.slot]
             if (image == null || image.width > 400) {
-                withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(literal) }
+                withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontWeight = style.fontWeight)) { append(literal) }
             } else {
                 val id = span.slot.toString()
                 inline[id] = InlineTextContent(Placeholder((image.width / 16).em, (image.height / 16).em,
@@ -79,7 +81,7 @@ private fun RichLine(line: MathLine, query: String, style: TextStyle, images: Ma
             }
             pos = span.end
         }
-        append(richText(line.text.substring(pos), query, true))
+        append(richText(line.text.substring(pos), query, true, codeStyle))
     }
-    Text(content, style = style, inlineContent = inline)
+    Text(content, style = style.copy(fontWeight = proseWeight ?: style.fontWeight), inlineContent = inline)
 }

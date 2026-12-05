@@ -1676,7 +1676,7 @@ class ComposerPanelJourneyTest {
         }
         val field = if (raised) ui.onNodeWithText("Message HydrionHub", useUnmergedTree = true) else editor
         val fieldLayout = layout(field.assertIsDisplayed())
-        assertChatTextStyle(fieldLayout.layoutInput.style, weight = 400)
+        assertChatTextStyle(fieldLayout.layoutInput.style, weight = if (raised) 400 else 380)
         assertEquals(1, fieldLayout.lineCount)
         assertFalse(fieldLayout.isLineEllipsized(0))
         assertFalse(fieldLayout.didOverflowHeight)
@@ -1723,6 +1723,10 @@ class ComposerPanelJourneyTest {
         if (raised || screenWidth >= 360) assertFalse("Effort at ${screenWidth}dp", effortLayout.isLineEllipsized(0))
         assertTrue(titleLayout.getLineEnd(0, true) > 0 && effortLayout.getLineEnd(0, true) > 0)
         capture(if (raised || screenWidth == 320) "astra-$state" else "astra-$state-$screenWidth")
+        if (raised) {
+            editor.performTextInput("草稿 Draft")
+            assertChatTextStyle(layout(editor.assertIsFocused().assertTextEquals("草稿 Draft")).layoutInput.style, weight = 380)
+        }
     }
 
     @Test @Config(qualifiers = "zh-rCN-w393dp-h851dp-night-xhdpi")
