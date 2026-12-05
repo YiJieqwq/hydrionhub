@@ -45,7 +45,6 @@ import io.hydrion.hub.ui.openConversationTimeline
 import io.hydrion.hub.ui.HydrionApp
 import io.hydrion.hub.ui.messages.MessageStyleStore
 import io.hydrion.hub.ui.messages.MessageTone
-import io.hydrion.hub.ui.theme.HubStyle
 import java.io.File
 import org.junit.Assert.*
 import org.junit.Before
@@ -1611,11 +1610,9 @@ class ComposerPanelJourneyTest {
         fun pixel(x: Int, y: Int) = frame.getPixel((left + x * unit).toInt(), (top + y * unit).toInt())
         fun hasInk(x: Int, y: Int): Boolean {
             val c = pixel(x, y)
-            return Color.red(c) in 160..176 && Color.green(c) == Color.red(c) && Color.blue(c) == Color.red(c)
+            return Color.red(c) in 170..191 && Color.green(c) > Color.red(c) && Color.blue(c) > Color.green(c)
         }
         fun hasInkIn(xs: IntRange, ys: IntRange) = xs.any { x -> ys.any { y -> hasInk(x, y) } }
-        val baseInk = HubStyle.ComposerHint.toArgb()
-        assertEquals(Color.rgb(175, 175, 175), baseInk)
         assertTrue("Two items rise above the pocket",
             hasInkIn(4..10, 2..7) && hasInkIn(14..20, 2..7))
         assertTrue("Both pocket walls are visible",
@@ -1624,9 +1621,9 @@ class ComposerPanelJourneyTest {
             (19..23).any { y -> (7..17).all { x -> hasInk(x, y) } })
         assertEquals("The lower pocket is hollow", pixel(0, 12), pixel(12, 18))
         fun hasTone(rows: IntRange, color: Int) = rows.any { y -> (0..23).any { x -> pixel(x, y) == color } }
-        assertTrue("The main stroke retains the composer hint color", hasTone(6..17, baseInk))
-        assertTrue("The upper stroke is slightly darker", hasTone(1..6, Color.rgb(173, 173, 173)))
-        assertTrue("The lower stroke is slightly lighter", hasTone(19..23, Color.rgb(176, 176, 176)))
+        assertTrue("The main stroke uses the blue-gray ink", hasTone(6..17, Color.rgb(0xBE, 0xC4, 0xC7)))
+        assertTrue("The upper stroke is slightly darker", hasTone(1..6, Color.rgb(0xBC, 0xC2, 0xC5)))
+        assertTrue("The lower stroke is slightly lighter", hasTone(19..23, Color.rgb(0xBF, 0xC5, 0xC8)))
         capture("composer-control-panel-organizer", frame)
         tools.performTouchInput { click(center) }
         tag("chat-tools-page").assertIsDisplayed()

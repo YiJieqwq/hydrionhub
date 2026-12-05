@@ -14,10 +14,10 @@
             M9.2,14.65 H14.8">
         <aapt:attr name="android:strokeColor">
             <gradient android:startX="12" android:startY="3" android:endX="12" android:endY="21">
-                <item android:offset="0" android:color="#ADADAD" />
-                <item android:offset="0.2" android:color="#AFAFAF" />
-                <item android:offset="0.8" android:color="#AFAFAF" />
-                <item android:offset="1" android:color="#B0B0B0" />
+                <item android:offset="0" android:color="#BCC2C5" />
+                <item android:offset="0.2" android:color="#BEC4C7" />
+                <item android:offset="0.8" android:color="#BEC4C7" />
+                <item android:offset="1" android:color="#BFC5C8" />
             </gradient>
         </aapt:attr>
     </path>
